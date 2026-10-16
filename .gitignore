@@ -1,4 +1,5 @@
 build/
+build-rel/
 version
 *.o
 *.a
@@ -35,3 +36,5 @@ __pycache__/
 # vendors stb the same way.
 third_party/stb/stb_image.h
 third_party/stb/stb_image_write.h
+*.zip
+*.tar.gz
