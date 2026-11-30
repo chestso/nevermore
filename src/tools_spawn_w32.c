@@ -5,14 +5,13 @@
  * run_command runs its cmd through cmd.exe /c so the model gets
  * shell semantics.
  *
- * run_command has two drives over one capture: `execute` is a
- * synchronous spawn + blocking read (direct callers: nm_toolset_execute,
- * tests), and begin/step/source/end is the event-driven path the agent
- * uses in the TUI, where a blocking read would freeze the UI.  The async
- * half rides the process layer (src/proc.c), because on Windows a
- * one-shot command and a long-lived job are the *same* mechanism — a
- * child on anonymous pipes, read by a per-job thread whose auto-reset
- * event is the loop's wait handle (see proc_w32.c).
+ * run_command runs in the hidden tool worker: its body drives one
+ * capture with a blocking pump over the process layer (src/proc.c),
+ * because on Windows a one-shot command and a long-lived job are the
+ * *same* mechanism — a child on anonymous pipes, read by a per-job
+ * thread whose auto-reset event is the wait handle (see proc_w32.c).
+ * The parent only polls the worker's response pipe; the generic runner
+ * owns the parent-side process lifecycle.
  */
 
 #include <stdio.h>
@@ -24,6 +23,7 @@
 #include "proc.h"
 #include "tools.h"
 
+#include "tool_runner.h"
 #include "tools_internal.h"
 
 #include "clock.h" /* nm_monotonic_seconds (the inactivity deadline) */
@@ -44,7 +44,7 @@ static wchar_t *utf8_to_wide(const char *s)
 }
 
 /* The child's stdin is NUL, never the console: a command that reads
- * stdin must not steal the TUI's keystrokes, and STARTF_USESTDHANDLES
+ * stdin must not steal the parent's keystrokes, and STARTF_USESTDHANDLES
  * hands the child whatever handle we name. Inheritable, since a child
  * receives the STARTUPINFO handles by inheritance — the POSIX twin
  * wires /dev/null (see spawn_wire_stdio there). NULL on failure; the
@@ -165,121 +165,7 @@ int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code)
 }
 
 /* ---------------------------------------------------------------- */
-/* run_command tool                                                  */
-/* ---------------------------------------------------------------- */
-
-static NmToolResult run_command_exec(const NmTool *tool, const char *args_json,
-                                     const NmToolCtx *ctx)
-{
-    (void)tool;
-    (void)ctx;
-    const char *jerr = NULL;
-    NmJson *args =
-        nm_json_parse(args_json, strlen(args_json), &jerr);
-    if (!args)
-        return nm_tool_result_error("arguments are not a JSON object");
-
-    const char *cmd_raw = nm_json_str(nm_json_get(args, "cmd"));
-    char *cmd = cmd_raw ? strdup(cmd_raw) : NULL;
-    if (!cmd || !*cmd) {
-        free(cmd);
-        nm_json_free(args);
-        return nm_tool_result_error("missing or empty cmd");
-    }
-    /* workdir: reserved (agent cwd applies), matching the POSIX twin. */
-    const char *workdir = nm_json_str(nm_json_get(args, "workdir"));
-    (void)workdir;
-    nm_json_free(args); /* cmd copied */
-
-    /* Shell semantics: cmd.exe /c cmd, combined capture. */
-    /* nm_spawn_capture_os wraps each argv element in quotes; a quoted
-     * "cmd.exe /c ..." line makes CreateProcessW look for an
-     * executable literally named "cmd.exe /c echo hi". Pass the
-     * command line as the application name instead — the W in
-     * CreateProcessW takes a raw command line. */
-    char cmdline[8192];
-    snprintf(cmdline, sizeof(cmdline), "cmd.exe /d /c %s", cmd);
-    wchar_t *wcmd = utf8_to_wide(cmdline);
-    free(cmd);
-    if (!wcmd)
-        return nm_tool_result_error("out of memory");
-
-    /* Pipe: child's stdout+stderr both write to the write end. */
-    HANDLE rpipe = NULL, wpipe = NULL;
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-    if (!CreatePipe(&rpipe, &wpipe, &sa, 0)) {
-        LocalFree(wcmd);
-        return nm_tool_result_error("failed to start command");
-    }
-    SetHandleInformation(rpipe, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si = { 0 };
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = wpipe;
-    si.hStdError = wpipe;
-    HANDLE nullin = open_null_stdin();
-    si.hStdInput = nullin ? nullin : GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION pi = { 0 };
-    if (!CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si,
-                        &pi)) {
-        if (nullin)
-            CloseHandle(nullin);
-        LocalFree(wcmd);
-        CloseHandle(rpipe);
-        CloseHandle(wpipe);
-        return nm_tool_result_error("failed to start command");
-    }
-    if (nullin)
-        CloseHandle(nullin); /* our copy; the child owns its inherit */
-    LocalFree(wcmd);
-    CloseHandle(wpipe); /* our copy; the child owns its inherit */
-
-    /* Read the child's output into one growable buffer. */
-    size_t cap = 4096, len = 0;
-    char *buf = malloc(cap + 1);
-    if (!buf) {
-        CloseHandle(rpipe);
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-        return nm_tool_result_error("out of memory");
-    }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = realloc(buf, cap + 1);
-            if (!nb)
-                break;
-            buf = nb;
-        }
-        DWORD got = 0;
-        if (!ReadFile(rpipe, buf + len, (DWORD)(cap - len), &got, NULL) || got == 0)
-            break;
-        len += got;
-        if (len >= SPAWN_CAPTURE_MAX)
-            break;
-    }
-    CloseHandle(rpipe);
-
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD st = 0;
-    GetExitCodeProcess(pi.hProcess, &st);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-
-    buf[len] = '\0';
-
-    /* The shared one-shot report (nm_tool_result_run, tools_internal.h):
-     * the exit status AS the status line, then the captured body — the
-     * same bytes the POSIX twin and the async path below produce. */
-    NmToolResult r = nm_tool_result_run((int)st, NULL, buf);
-    free(buf);
-    return r;
-}
-
-/* ---------------------------------------------------------------- */
-/* run_command: the event-driven path (the TUI's)                    */
+/* run_command: the worker-side command capture                     */
 /* ---------------------------------------------------------------- */
 
 /* One call's state. It holds the job **id**, never an NmProc * — the
@@ -315,7 +201,7 @@ static NmToolExec *run_command_begin(const NmTool *tool,
     (void)ctx; /* workdir arg is reserved: the child inherits our cwd */
     NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
     if (!args)
-        return NULL; /* bad args: the synchronous execute reports them */
+        return NULL; /* the worker body refuses with the exact sentence */
     const char *cmd_raw = nm_json_str(nm_json_get(args, "cmd"));
     char *cmd = (cmd_raw && *cmd_raw) ? strdup(cmd_raw) : NULL;
     nm_json_free(args);
@@ -327,13 +213,11 @@ static NmToolExec *run_command_begin(const NmTool *tool,
     NmProc *p = nm_proc_start(cmd, NULL, NULL, &id, err, sizeof(err));
     free(cmd);
     if (!p)
-        return NULL; /* spawn failed: execute reports it verbatim */
-    /* Hidden: on POSIX run_command is a bespoke pipe that never touches
-     * the job registry, so it is invisible to /ps and unkillable there;
-     * on Windows it IS a job (a one-shot command and a long-lived job
-     * are the same mechanism here), so mark it hidden to keep the two
-     * platforms the same from the user's side — a run_command is the
-     * tool's own machinery, never a job the model polls. */
+        return NULL; /* spawn failed; the worker body reports it */
+    /* Hidden: this job lives in the WORKER's own registry (the parent
+     * sees only the worker); marking it hidden keeps /ps clean if a
+     * worker ever renders one. A run_command is the tool's machinery,
+     * never a job the model polls. */
     nm_proc_set_hidden(p, 1);
     /* No stdin, exactly like the synchronous path's NUL handle: the
      * job's stdin is a live pipe, so it must be closed for the child to
@@ -434,22 +318,6 @@ static int run_command_source(NmToolExec *e, NmSource *out)
     return 1;
 }
 
-/* The inactivity deadline on the NmTool.deadline_ms seam (see tools.h):
- * a silent job's readiness event never fires, so without this the loop
- * would never re-step the tool. -1 when there is no deadline or the
- * call is done. */
-static int run_command_deadline_ms(const NmToolExec *e)
-{
-    if (!e || e->done || e->budget_ms <= 0)
-        return -1;
-    double left = (e->deadline - nm_monotonic_seconds()) * 1000.0;
-    if (left <= 0.0)
-        return 0; /* due now: the step stops the child */
-    if (left >= 2147483000.0)
-        return 2147483000;
-    return (int)left;
-}
-
 /* Cancel / teardown: the job is a live child, so closing it kills the
  * group (the same discipline as the synchronous path's child stop). */
 static void run_command_end(NmToolExec *e)
@@ -466,6 +334,45 @@ static void run_command_end(NmToolExec *e)
     free(e);
 }
 
+/* Worker body: drive the job's readiness synchronously. A cancel kills
+ * the worker's Job Object, which owns this child too. */
+NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
+{
+    const char *jerr = NULL;
+    NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
+    if (!args)
+        return nm_tool_result_error("arguments are not a JSON object");
+    const char *cmd = nm_json_str(nm_json_get(args, "cmd"));
+    int bad = !cmd || !*cmd;
+    nm_json_free(args);
+    if (bad)
+        return nm_tool_result_error("missing or empty cmd");
+
+    NmToolExec *e = run_command_begin(NULL, args_json, ctx);
+    if (!e)
+        return nm_tool_result_error("failed to start command");
+    NmToolResult r = { 0 };
+    for (;;) {
+        NmToolStatus st = run_command_step(e, &r);
+        if (st != NM_TOOL_RUNNING)
+            break;
+        NmSource src = { -1, 0, NM_SRC_FD };
+        if (run_command_source(e, &src) && src.handle >= 0)
+            nm_source_wait_any(&src, 1, 100);
+    }
+    run_command_end(e);
+    return r;
+}
+
+/* run_command owns its child's inactivity budget inside the worker; the
+ * generic total budget would cut a chatty long command on wall time, so
+ * the parent declares no deadline and leaves the worker's own clock in
+ * charge (ESC still kills the worker). */
+static int run_command_parent_no_timeout(void)
+{
+    return 0;
+}
+
 static const char run_command_schema[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"cmd\":{\"type\":\"string\",\"description\":\"Short, non-interactive "
@@ -475,11 +382,8 @@ static const char run_command_schema[] =
     "(reserved; the agent's working directory applies).\"}},"
     "\"required\":[\"cmd\"]}";
 
-/* Both drives: `execute` for direct callers (nm_toolset_execute, tests)
- * and the event-driven begin/step/source/end the agent's TUI loop uses —
- * the sync read would otherwise freeze the UI for the whole command
- * (that was the pre-P5b state; the process layer's pipe-reader thread is
- * what made the async half possible). */
+/* The worker body drives the capture; the parent points the vtable at the
+ * one generic process runner, which polls the worker's response pipe. */
 const NmTool nm_tool_run_command = {
     .name = "run_command",
     .description = "Run a short, non-interactive shell command and capture "
@@ -489,10 +393,12 @@ const NmTool nm_tool_run_command = {
     .render = nm_tool_render_run_command,
     .emoji = "🚀",
     .params_schema = run_command_schema,
-    .execute = run_command_exec,
-    .begin = run_command_begin,
-    .step = run_command_step,
-    .source = run_command_source,
-    .deadline_ms = run_command_deadline_ms,
-    .end = run_command_end,
+    .execute = nm_tool_process_exec,
+    .run = nm_tool_run_command_run,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
+    .timeout_ms = run_command_parent_no_timeout,
 };

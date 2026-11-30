@@ -3217,15 +3217,23 @@ static void test_run_command_async_silent_reports_empty(void)
     nm_toolset_free(ts);
 }
 
-/* A bad/empty cmd makes begin decline (NULL), so the agent falls back
- * to execute, which reports the error. */
-static void test_run_command_async_bad_args(void)
+/* Bad/empty args are the worker's refusal now: the parent spawns it and
+ * the worker returns the same status-only result the old synchronous
+ * execute did. */
+static void test_run_command_bad_args(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
-    const NmTool *t = nm_toolset_find(ts, "run_command");
-    ASSERT_NULL(t->begin(t, "{not json", NULL));
-    NmToolExec *e = t->begin(t, "{}", NULL);
-    ASSERT_NULL(e);
+    NmToolResult r =
+        nm_toolset_execute(ts, "run_command", "{not json", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "arguments are not a JSON object") != NULL);
+    nm_tool_result_free(&r);
+
+    r = nm_toolset_execute(ts, "run_command", "{}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    nm_tool_result_free(&r);
     nm_toolset_free(ts);
 }
 
@@ -3718,20 +3726,16 @@ static NmToolResult run_command_driven(const char *cmd, int budget_ms,
     return r;
 }
 
-/* A child that produces nothing is stopped once the budget has passed:
- * without the deadline the turn waits forever (`sleep 30` never makes
- * the pipe readable, so nothing ever re-steps the tool). The budget is
- * crossed on virtual time — the wait it guards is a deadline, not a
- * child's work, so the test no longer pays it. */
+/* A child that produces nothing is stopped by the WORKER's own
+ * inactivity budget (the parent declares no total deadline for
+ * run_command). The worker needs the real clock here, so this one pays
+ * the 250 ms the budget names; the step logic is the same code the old
+ * in-process drive exercised. */
 static void test_run_command_silent_child_is_stopped(void)
 {
-    int dl = -2;
-    NmToolResult r = run_command_driven("sleep 30; printf 'never\\n'", 250,
-                                        &dl, 1);
+    NmToolResult r = run_command_driven("sleep 30; printf 'never\n'", 250,
+                                        NULL, 1);
 
-    /* The budget is declared on the NmTool.deadline_ms seam — the drive a
-     * silent child needs. */
-    ASSERT_TRUE(dl >= 0 && dl <= 250);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(r.output);
     ASSERT_NOT_NULL(strstr(r.output, "timed out"));
@@ -4875,16 +4879,14 @@ static void test_exec_job_roundtrip_on_windows(void)
     nm_toolset_free(ts);
 }
 
-/* run_command's event-driven drive on Windows. The POSIX siblings above
- * cannot cover it (their commands are sh), yet the contract is the same
- * one they pin: begin declares a wait source, a step returns RUNNING
- * while the child works instead of blocking on a synchronous read, the
- * turn still ends with the command's output and exit status, and
- * cancelling a live child is prompt. On Windows the source is the
- * process layer's job event (NM_SRC_HANDLE), because a one-shot command
- * and a long-lived job are the same mechanism here: a child on anonymous
- * pipes read by a per-job thread. */
-static void test_run_command_async_on_windows(void)
+/* run_command's worker drive on Windows. The POSIX siblings above cannot
+ * cover it (their commands are sh), yet the contract is the same: begin
+ * spawns the worker and declares its response pipe, a step returns RUNNING
+ * while the command works, the turn ends with the command's output and
+ * exit status, and cancelling a live child is prompt. On Windows the
+ * worker's response pipe is read by the existing pipe-reader thread whose
+ * event is the loop handle (NM_SRC_HANDLE). */
+static void test_run_command_worker_on_windows(void)
 {
     nm_proc_reset();
     NmToolset *ts = nm_toolset_new_defaults();
@@ -4913,12 +4915,10 @@ static void test_run_command_async_on_windows(void)
     ASSERT_EQ(src.kind, NM_SRC_HANDLE);
     ASSERT_EQ(src.flags, NM_INTEREST_READ);
 
-    /* The job is HIDDEN: on POSIX run_command is a bespoke pipe that
-     * never enters the registry at all, so hiding the Windows job keeps
-     * /ps identical on both platforms — a run_command is the tool's own
-     * machinery, never a job the model polls or the user kills. */
-    ASSERT_EQ(nm_proc_count(), 1);
-    ASSERT_EQ(nm_proc_hidden(nm_proc_at(0)), 1);
+    /* The command is spawned by the tool WORKER now, in the worker's
+     * own process/Job Object; the parent registry sees no run_command
+     * job on either platform. */
+    ASSERT_EQ(nm_proc_count(), 0);
 
     /* First step: the child is asleep, so RUNNING — never a blocking
      * read of the whole command. */
@@ -4989,12 +4989,10 @@ static void test_run_command_silent_child_times_out_on_windows(void)
     NmToolExec *e = t->begin(t, args, NULL);
     free(args);
     ASSERT_NOT_NULL(e);
-    int dl = t->deadline_ms(e);
-    ASSERT_TRUE(dl >= 0 && dl <= 500);
 
-    /* The readiness event never fires (a silent child), so the budget
-     * is the only thing that ends it — crossed on VIRTUAL time, exactly
-     * as the POSIX twin does, instead of waiting the 500 ms out. */
+    /* The worker owns the child's inactivity budget; the parent has no
+     * total deadline. The worker's real clock ends the 500 ms silent
+     * child, so this test pays that slice. */
     NmToolResult r = { 0 };
     ASSERT_EQ(drive_virtual(t, e, &r, 15000, 0), 0);
     t->end(e);
@@ -5562,7 +5560,7 @@ int main(void)
 #ifndef _WIN32
     RUN_TEST(test_run_command_async);
     RUN_TEST(test_run_command_async_silent_reports_empty);
-    RUN_TEST(test_run_command_async_bad_args);
+    RUN_TEST(test_run_command_bad_args);
     RUN_TEST(test_run_command_output_is_clamped);
     RUN_TEST(test_run_command_cancel_is_prompt);
     RUN_TEST(test_run_command_cancel_kills_the_child);
@@ -5610,7 +5608,7 @@ int main(void)
 #endif
 #ifdef _WIN32
     RUN_TEST(test_exec_job_roundtrip_on_windows);
-    RUN_TEST(test_run_command_async_on_windows);
+    RUN_TEST(test_run_command_worker_on_windows);
     RUN_TEST(test_run_command_silent_child_times_out_on_windows);
 #endif
     TEST_SUMMARY();

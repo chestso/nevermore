@@ -4,6 +4,11 @@
  * (stdout+stderr to one pipe) and reports the wait status. The
  * run_command tool runs its cmd through /bin/sh -c so the model
  * gets shell semantics; nm_spawn_capture itself takes an argv.
+ *
+ * The tool's WORKER drives the capture: a blocking read loop with the
+ * inactivity budget, no parent-side state machine. The parent only polls
+ * the worker's response pipe; a SIGTERM handler in the worker kills the
+ * command's process group so a cancel does not orphan a pipeline.
  */
 
 #define _POSIX_C_SOURCE 200809L /* posix_spawn */
@@ -24,6 +29,7 @@
 #include "tools_internal.h"
 
 #include "clock.h" /* nm_monotonic_seconds (the inactivity deadline) */
+#include "tool_runner.h"
 
 #define SPAWN_CAPTURE_MAX (256 * 1024) /* hard cap; clamped result body */
 
@@ -33,6 +39,21 @@
  * bound for a child that closed its output and kept working (`exec
  * 1>&- 2>&-; sleep 300`). */
 #define EXIT_GRACE_MS 100
+
+/* The worker-side run_command child's process group. The parent kills the
+ * WORKER's group on cancel; this handler (installed by
+ * nm_tool_run_command_run) kills the command's own group first, so a
+ * pipeline's grandchildren die with it. Async-signal-safe only. */
+static volatile sig_atomic_t g_command_pgid;
+
+static void run_command_term(int sig)
+{
+    (void)sig;
+    pid_t pg = (pid_t)g_command_pgid;
+    if (pg > 0)
+        kill(-pg, SIGKILL);
+    _exit(128 + SIGTERM);
+}
 
 /* Resolve a bare argv[0] through PATH (posix_spawn's own search is not
  * reliable across platforms: some glibc/SELinux combinations execve the
@@ -73,7 +94,7 @@ static const char *resolve_prog(const char *prog, char *buf, size_t bufsz)
  * both land on the pipe's write end (combined capture), stdin is
  * /dev/null.
  *
- * stdin must NOT be inherited. The async spawn puts the child in its
+ * stdin must NOT be inherited. The spawn puts the child in its
  * own background process group (POSIX_SPAWN_SETPGROUP): a read of the
  * terminal's stdin there gets SIGTTIN and stops the child mid-command,
  * and a command whose stdin is any open pipe (the TUI's, or a test
@@ -179,23 +200,9 @@ int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code)
     return 0;
 }
 
-/* ---------------------------------------------------------------- */
-/* run_command tool                                                  */
-/* ---------------------------------------------------------------- */
-
-/* run_command's report is the shared one-shot shape (nm_tool_result_run,
- * tools_internal.h): "Process exited with code N" over the captured
- * body — or the inactivity stop's note as the status line, because that
- * path SIGKILLs and the wait status would then read 128+SIGKILL, the
- * TOOL's kill rather than the command's own exit. The tool's own
- * description promises "its combined output and exit status"; before
- * this, a bare "Output:" left a model — and the user reading the
- * transcript — with the TUI's `error:` prefix as the only signal that a
- * command had failed, and the code nowhere. */
-
 /* Parse the args and build the /bin/sh -c argv. Returns the heap cmd
- * (caller frees) via *cmd_out, or NULL on bad args (caller then runs
- * the synchronous execute, which reports the error). */
+ * (caller frees) via *cmd_out, or NULL on bad args (the worker body
+ * refuses with the exact sentence). */
 static const char *run_command_argv(const char *args_json, char **cmd_out)
 {
     *cmd_out = NULL;
@@ -219,37 +226,8 @@ static const char *run_command_argv(const char *args_json, char **cmd_out)
     return "/bin/sh";
 }
 
-static NmToolResult run_command_exec(const NmTool *tool, const char *args_json,
-                                     const NmToolCtx *ctx)
-{
-    (void)tool;
-    (void)ctx;
-    char *cmd = NULL;
-    const char *prog = run_command_argv(args_json, &cmd);
-    if (!prog) {
-        NmToolResult r = nm_tool_result_error(
-            cmd ? "missing or empty cmd" : "arguments are not a JSON object");
-        free(cmd);
-        return r;
-    }
-
-    /* Shell semantics: /bin/sh -c cmd, combined capture. */
-    const char *argv[] = { prog, "-c", cmd, NULL };
-    char *output = NULL;
-    int code = -1;
-    if (nm_spawn_capture_os(argv, &output, &code) != 0) {
-        free(cmd);
-        return nm_tool_result_error("failed to start command");
-    }
-    free(cmd); /* argv[] borrowed it only until the spawn consumed it */
-
-    NmToolResult r = nm_tool_result_run(code, NULL, output);
-    free(output);
-    return r;
-}
-
 /* ---------------------------------------------------------------- */
-/* run_command: asynchronous path (the event-driven seam)            */
+/* run_command: the worker-side command capture                     */
 /* ---------------------------------------------------------------- */
 
 struct NmToolExec
@@ -297,7 +275,7 @@ static int exec_reserve(NmToolExec *e, size_t extra)
 }
 
 /* posix_spawn + pipe (NULL on failure); the read end is non-blocking so
- * the agent's step drains only what has arrived. */
+ * the worker's pump drains only what has arrived. */
 static NmToolExec *spawn_begin(const char *const *argv)
 {
     NmToolExec *e = calloc(1, sizeof(*e));
@@ -353,11 +331,12 @@ static NmToolExec *spawn_begin(const char *const *argv)
         return NULL;
     }
     close(fds[1]);
-    /* Non-blocking read end: step must never block the event loop. */
+    /* Non-blocking read end: the worker's pump must not block on a read. */
     int fl = fcntl(fds[0], F_GETFL, 0);
     if (fl >= 0)
         fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
     e->pid = pid;
+    g_command_pgid = (sig_atomic_t)pid;
     e->fd = fds[0];
     return e;
 }
@@ -370,7 +349,7 @@ static NmToolExec *run_command_begin(const NmTool *tool,
     char *cmd = NULL;
     const char *prog = run_command_argv(args_json, &cmd);
     if (!prog) {
-        free(cmd); /* bad args: the synchronous execute reports it */
+        free(cmd); /* the worker body refuses with the exact sentence */
         return NULL;
     }
     const char *argv[] = { prog, "-c", cmd, NULL };
@@ -383,7 +362,7 @@ static NmToolExec *run_command_begin(const NmTool *tool,
             e->deadline = nm_monotonic_seconds() +
                           (double)e->budget_ms / 1000.0;
     }
-    return e; /* NULL falls back to the synchronous execute */
+    return e; /* NULL = spawn failure; the worker body reports it */
 }
 
 /* Stop the child — and, when it leads its own group (the spawn sets
@@ -572,37 +551,6 @@ static int run_command_source(NmToolExec *e, NmSource *out)
     return 1;
 }
 
-/* The inactivity deadline on the NmTool.deadline_ms seam: with no
- * output the socket is never readable, so without this the loop would
- * never re-step the tool (see tools.h's budget note). -1 when there is
- * no deadline (disabled) or nothing left to wait for.
- *
- * The exit grace rides the same seam: the output is over but the
- * child's own exit is not yet a fact, and the pipe that would wake us
- * is closed — so the grace is what tells the loop to come back and
- * look again. */
-static int run_command_deadline_ms(const NmToolExec *e)
-{
-    if (!e)
-        return -1;
-    if (e->exit_grace > 0.0) {
-        double left = (e->exit_grace - nm_monotonic_seconds()) * 1000.0;
-        if (left <= 0.0)
-            return 0; /* due now: the step stops the child */
-        if (left >= 2147483000.0)
-            return 2147483000;
-        return (int)left;
-    }
-    if (e->fd < 0 || e->budget_ms <= 0)
-        return -1;
-    double left = (e->deadline - nm_monotonic_seconds()) * 1000.0;
-    if (left <= 0.0)
-        return 0; /* due now: the step stops the child */
-    if (left >= 2147483000.0)
-        return 2147483000;
-    return (int)left;
-}
-
 static void run_command_end(NmToolExec *e)
 {
     if (!e)
@@ -617,8 +565,61 @@ static void run_command_end(NmToolExec *e)
         kill_child(e);
         reap_child(e);
     }
+    g_command_pgid = 0;
     free(e->buf);
     free(e);
+}
+
+/* Worker body: drive the child's I/O synchronously, with the tool's own
+ * inactivity budget. The worker may block; the parent's generic budget is
+ * only the backstop. SIGTERM from a cancel kills the child's group and
+ * exits (see run_command_term). */
+NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
+{
+    /* Refuse bad arguments with the synchronous path's exact sentences;
+     * begin() itself only ever sees a valid command now. */
+    char *cmd = NULL;
+    const char *prog = run_command_argv(args_json, &cmd);
+    if (!prog) {
+        NmToolResult r = nm_tool_result_error(
+            cmd ? "missing or empty cmd" : "arguments are not a JSON object");
+        free(cmd);
+        return r;
+    }
+    free(cmd);
+
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = run_command_term;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, &old);
+
+    NmToolExec *e = run_command_begin(NULL, args_json, ctx);
+    if (!e) {
+        sigaction(SIGTERM, &old, NULL);
+        return nm_tool_result_error("failed to start command");
+    }
+    NmToolResult r = { 0 };
+    for (;;) {
+        NmToolStatus st = run_command_step(e, &r);
+        if (st != NM_TOOL_RUNNING)
+            break;
+        NmSource src = { -1, 0, NM_SRC_FD };
+        if (run_command_source(e, &src) && src.handle >= 0)
+            nm_source_wait_any(&src, 1, 100);
+    }
+    run_command_end(e);
+    sigaction(SIGTERM, &old, NULL);
+    return r;
+}
+
+/* run_command owns its child's inactivity budget inside the worker; the
+ * generic total budget would cut a chatty long command on wall time, so
+ * the parent declares no deadline and leaves the worker's own clock in
+ * charge (ESC still kills the worker). */
+static int run_command_parent_no_timeout(void)
+{
+    return 0;
 }
 
 static const char run_command_schema[] =
@@ -639,10 +640,12 @@ const NmTool nm_tool_run_command = {
     .render = nm_tool_render_run_command,
     .emoji = "🚀",
     .params_schema = run_command_schema,
-    .execute = run_command_exec,
-    .begin = run_command_begin,
-    .step = run_command_step,
-    .source = run_command_source,
-    .deadline_ms = run_command_deadline_ms,
-    .end = run_command_end,
+    .execute = nm_tool_process_exec,
+    .run = nm_tool_run_command_run,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
+    .timeout_ms = run_command_parent_no_timeout,
 };
