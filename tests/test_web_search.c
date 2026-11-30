@@ -3,10 +3,11 @@
  * Canned loopback HTTP servers only (make-check rule): one response
  * per connection, served by the shared scripted pump (net_server.[ch])
  * - one thread, no timers, serviced between every tool step. The tool
- * is driven on its ASYNC seam (begin/step/source/end), the same path
- * the agent rides; tools.c's own tests own the blocking wrapper's
- * pump. This binary links the fake clock, so the per-request budget
- * is MOVED, never slept out.
+ * is driven on the generic process runner (begin/step/source/end); the
+ * WORKER does the blocking HTTP and the test's pump services its socket
+ * alongside the worker's response pipe. The parent's per-request budget
+ * is VIRTUAL (this binary owns the fake clock); the worker's own
+ * transport budgets are real, as they must be in a separate process.
  *
  * Covers request shaping (the encoded query string), result
  * normalization (score sort, URL dedup, max_results cap,
@@ -92,10 +93,9 @@ static NmTsServer *ws_start(const NmTsRound *rs, int n)
     return s;
 }
 
-/* begin, step, THE wait (the tool's fd with its interest, and the
- * server's fds, in one poll), end. The blocking wrapper's deadline
- * pump lives in tools.c and has its own tests; here the seam is the
- * agent's event-driven path. */
+/* begin, step, THE wait (the worker's response pipe and the server's
+ * fds, in one poll), end. The worker runs the HTTP; the parent's generic
+ * runner parses frames and owns the budget. */
 static NmToolResult ws_run(NmTsServer *s, NmToolset *ts, const char *args)
 {
     const NmTool *t = nm_toolset_find(ts, "web_search");
@@ -142,7 +142,7 @@ static void set_response(char *buf, size_t cap, int status, const char *reason,
 /* Tests                                                             */
 /* ---------------------------------------------------------------- */
 
-static void test_web_search_is_async(void)
+static void test_web_search_is_process_backed(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, "web_search");
@@ -532,10 +532,10 @@ static void test_web_search_args_validation(void)
     nm_toolset_free(ts);
 }
 
-/* The async seam: begin returns a live exec, the first step is
- * PENDING against a stalling server, the fd is valid and the wait
- * interest is a read (the response phase). end() tears it down. */
-static void test_web_search_async_step_seam(void)
+/* The worker seam: begin returns a live exec whose source is the worker's
+ * response pipe; the first step is RUNNING against a stalled server, and
+ * end() kills and reaps the worker. */
+static void test_web_search_worker_step_seam(void)
 {
     static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
     NmTsServer *s = ws_start(rs, 1);
@@ -554,18 +554,11 @@ static void test_web_search_async_step_seam(void)
     NmSource src = { -1, 0, NM_SRC_FD };
     ASSERT_TRUE(t->source(e, &src));
     ASSERT_TRUE(src.handle >= 0);
+    ASSERT_EQ(src.flags, NM_INTEREST_READ); /* the worker response pipe */
 
     NmToolResult out = { 0 };
     NmToolStatus st = t->step(e, &out);
     ASSERT_EQ((int)st, (int)NM_TOOL_RUNNING);
-    /* A live wait target: write while connecting/sending, read while
-     * waiting on the response (loopback may complete the connect in
-     * the first step, so either is legal here). */
-    ASSERT_TRUE(t->source(e, &src));
-    unsigned interest = src.flags;
-    ASSERT_TRUE(interest == NM_INTEREST_READ ||
-                interest == NM_INTEREST_WRITE ||
-                interest == (NM_INTEREST_READ | NM_INTEREST_WRITE));
     t->end(e);
 
     ws_clear_timeout(); /* restore the default */
@@ -573,12 +566,11 @@ static void test_web_search_async_step_seam(void)
     nm_toolset_free(ts);
 }
 
-/* The deadline seam (P0): the fd is only readable when the peer speaks,
- * so an accepted-but-silent instance would never be re-stepped by an
- * event-driven loop. deadline_ms reports the remaining per-request
- * budget, and 0 once it has elapsed - the budget is VIRTUAL here, so
- * the test moves the clock to the deadline instead of sleeping past
- * it. */
+/* The parent's deadline seam: the worker's response pipe is only readable
+ * when the worker writes, and a stalled HTTP read makes it silent forever.
+ * deadline_ms reports the remaining per-request budget, and 0 once it has
+ * elapsed - the budget is VIRTUAL here, so the test moves the clock to the
+ * deadline instead of sleeping past it; the worker is then killed. */
 static void test_web_search_deadline_ms_seam(void)
 {
     static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
@@ -632,6 +624,16 @@ int main(void)
         return 77;
     }
     printf("test_web_search:\n");
+    {
+        char wpath[4096];
+        if (test_worker_path(wpath, sizeof(wpath)) == 0) {
+#ifdef _WIN32
+            _putenv_s("NEVERMORE_TOOL_WORKER", wpath);
+#else
+            setenv("NEVERMORE_TOOL_WORKER", wpath, 1);
+#endif
+        }
+    }
     g_cfg = nm_config_new();
     if (!g_cfg) {
         fprintf(stderr, "  FAIL: config store alloc\n");
@@ -641,7 +643,7 @@ int main(void)
     test_net_pin_keepalive_off(g_cfg);
 
     RUN_TEST(test_keepalive_pin_is_set);
-    RUN_TEST(test_web_search_is_async);
+    RUN_TEST(test_web_search_is_process_backed);
     RUN_TEST(test_web_search_happy_path);
     RUN_TEST(test_web_search_no_results_is_not_untrusted);
     RUN_TEST(test_web_search_dedup_and_cap);
@@ -653,7 +655,7 @@ int main(void)
     RUN_TEST(test_web_search_timeout);
     RUN_TEST(test_web_search_timeout_resolves_from_store);
     RUN_TEST(test_web_search_args_validation);
-    RUN_TEST(test_web_search_async_step_seam);
+    RUN_TEST(test_web_search_worker_step_seam);
     RUN_TEST(test_web_search_deadline_ms_seam);
     TEST_SUMMARY();
 }

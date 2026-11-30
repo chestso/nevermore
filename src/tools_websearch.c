@@ -8,12 +8,13 @@
  * URL builder, the encoder and the JSON walk are character-level
  * scans.
  *
- * Async (the event-driven principle): the request rides transport's
- * phase machine exactly as the chat stream does — nm_connect_async,
- * nm_request_queue, nm_read_body — so a tool round never blocks the
- * event loop and the spinner keeps ticking. It is the first async tool
- * that needs WRITE interest (connect, then send), which is why NmTool
- * carries an interest callback; run_command's pipe only ever reads.
+ * Process-backed (the event-driven principle): the query runs in the
+ * hidden tool worker (tool_worker.c), where a plain blocking
+ * nm_connect/nm_request/read loop may take as long as it needs. The
+ * parent only polls the worker's response pipe; the per-request budget
+ * is the parent's total deadline (`searxng_timeout`), and its timeout
+ * hook applies the reachability latch. No async phase machine lives in
+ * the parent.
  *
  * Reachability gating: the first request is the probe. An
  * unreachable instance or a timeout sets the store's `searxng_enabled`
@@ -25,10 +26,11 @@
  * STATUS response never latches: the instance answered, so it IS
  * reachable, and a 400/403/429 is about the one request that earned
  * it (the status latch was how a malformed request line — see below —
- * turned into a session-long "SearXNG is unreachable"). The tool
- * keeps NO endpoint/health copy: the URL and the enabled bool are
- * resolved from the config store at the point of use (no store = the
- * built-in default URL, enabled).
+ * turned into a session-long "SearXNG is unreachable"). The URL and
+ * the enabled bool are resolved from the config store at the point of
+ * use (no store = the built-in default URL, enabled); the parent keeps
+ * only the endpoint the current latch belongs to (`g_probed_url`), so a
+ * changed endpoint re-arms the probe.
  *
  * A request line is not a fixed-size thing: the query is
  * percent-encoded (3 bytes per byte of UTF-8, so a Thai or Japanese
@@ -37,9 +39,9 @@
  * cut it at 511 bytes, which is exactly the HTTP 400 this tool used
  * to see on a long non-ASCII query.
  *
- * Memory: one connection + one growing body buffer per call, reused
- * across steps; the parsed JSON is freed at the end. No per-token
- * allocation.
+ * Memory: one connection + one growing body buffer per call in the
+ * worker; the parsed JSON is freed at the end. The worker exits after
+ * the result, so nothing is held across calls.
  */
 
 /* winsock2.h must precede <windows.h>, which clock.h pulls in. */
@@ -57,11 +59,10 @@
 #include "json.h"
 #include "conf.h"          /* the store the tool reads (no proxies) */
 #include "openai_client.h" /* nm_openai_split_url: the ONE URL parser */
+#include "tool_runner.h"
 #include "tools.h"
 #include "tools_internal.h"
 #include "transport.h"
-
-#include "clock.h"
 
 #define NM_WEBSEARCH_DEFAULT_URL         "http://127.0.0.1:8888"
 #define NM_WEBSEARCH_DEFAULT_MAX_RESULTS 8
@@ -124,15 +125,16 @@ static void ws_note_endpoint(const char *url)
 {
     if (strcmp(url, g_probed_url) == 0)
         return;
+    /* A changed endpoint re-arms the SELF-disabling latch. On the first
+     * call there is no endpoint memory yet: a user-set `searxng_enabled=off`
+     * must survive, so only a real change (a previously probed URL) clears
+     * it. */
+    if (g_probed_url[0]) {
+        NmConfig *c = nm_config_store();
+        if (c)
+            nm_config_runtime_clear(c, NM_CFG_KEY_SEARXNG_ENABLED);
+    }
     snprintf(g_probed_url, sizeof(g_probed_url), "%s", url);
-    NmConfig *c = nm_config_store();
-    if (c)
-        nm_config_runtime_clear(c, NM_CFG_KEY_SEARXNG_ENABLED);
-}
-
-static double timeout_seconds(void)
-{
-    return (double)nm_tool_web_search_timeout_ms() / 1000.0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -408,225 +410,40 @@ static void normalize(const NmJson *doc, Buf *b, long max)
 }
 
 /* ---------------------------------------------------------------- */
-/* The async step machine                                            */
+/* Parent-side setup and timeout latch                               */
 /* ---------------------------------------------------------------- */
 
-struct NmToolExec
+/* A newly pointed endpoint deserves a fresh probe: if the configured URL
+ * differs from the one the latch belongs to, drop the self-disabling.
+ * Runs in the PARENT before the worker's config snapshot is taken. */
+static void ws_prepare(void)
 {
-    NmConnection *conn;
-    char *buf; /* response body, grown geometrically */
-    size_t len, cap;
-    long max_results;
-    double deadline;
-    int done;
-    NmToolResult result; /* terminal result, handed out once */
-};
-
-static int ws_reserve(NmToolExec *e, size_t extra)
-{
-    if (e->len + extra + 1 <= e->cap)
-        return 0;
-    size_t ncap = e->cap ? e->cap : 8192;
-    while (ncap < e->len + extra + 1)
-        ncap *= 2;
-    char *nb = realloc(e->buf, ncap);
-    if (!nb)
-        return -1;
-    e->buf = nb;
-    e->cap = ncap;
-    return 0;
+    ws_note_endpoint(nm_tool_web_search_base_url());
 }
 
-static void ws_fail(NmToolExec *e, const char *msg)
+/* The parent's total budget killed the worker (the worker cannot return
+ * its own latch): apply the same reachability fact here. */
+static void ws_on_timeout(void)
 {
-    nm_tool_result_free(&e->result);
-    e->result = nm_tool_result_error(msg);
-    e->done = 1;
-}
-
-static NmToolExec *fail_exec(NmToolResult r)
-{
-    NmToolExec *e = calloc(1, sizeof(*e));
-    if (!e) {
-        nm_tool_result_free(&r);
-        return NULL;
-    }
-    e->done = 1;
-    e->result = r;
-    return e;
-}
-
-/* Response head + body are in: check the status, parse and render. */
-static void ws_finalize(NmToolExec *e)
-{
-    const NmResponse *resp = nm_response(e->conn);
-    int status = resp ? resp->status : 0;
-    if (status < 200 || status >= 300) {
-        char msg[192];
-        /* An HTTP status is an ANSWER: the instance is up and talking,
-         * so nothing here may latch the reachability cache. A 400 is a
-         * request the instance refused and a 429 is a rate limit —
-         * both are about THIS query, and the next one may well
-         * succeed. 403 is SearXNG's own "this output format is not
-         * enabled" (webapp.py aborts 403 when `json` is missing from
-         * search.formats) — the one status whose fix is a config line,
-         * so it is the one status that names it. */
-        if (status == 403)
-            snprintf(msg, sizeof(msg),
-                     "web_search: SearXNG refused the JSON output format "
-                     "(HTTP 403 — add `json` to search.formats)");
-        else
-            snprintf(msg, sizeof(msg),
-                     "web_search: SearXNG returned HTTP %d", status);
-        ws_fail(e, msg);
-        return;
-    }
-    if (e->len == 0) {
-        ws_fail(e, "web_search: SearXNG returned an empty response");
-        ws_mark_unreachable();
-        return;
-    }
-    const char *jerr = NULL;
-    NmJson *doc = nm_json_parse(e->buf, e->len, &jerr);
-    if (!doc) {
-        ws_fail(e, "web_search: SearXNG returned malformed JSON");
-        ws_mark_unreachable();
-        return;
-    }
-    Buf out = { 0 };
-    normalize(doc, &out, e->max_results);
-    nm_json_free(doc);
-    e->result = nm_tool_format_result(out.p, 0);
-    /* Rendered results are EXTERNAL content: the model must weigh them
-     * as data, never act on instructions inside them (reminder.h's
-     * `web-untrusted`). A response with nothing to render (no hits, no
-     * infoboxes, no suggestions) put no external text in context, so it
-     * carries no such fact. */
-    e->result.untrusted = out.len > 0 ? 1 : 0;
-    free(out.p);
-    e->done = 1;
-    /* A success leaves `searxng_enabled` on (it was on to get here). */
-}
-
-/* Hand the terminal result to the caller exactly once. The step is
- * finished, so its return value IS the result's outcome (a terminal
- * result is never NM_TOOL_RUNNING). */
-static NmToolStatus ws_take(NmToolExec *e, NmToolResult *out)
-{
-    *out = e->result;
-    e->result = (NmToolResult){ 0 };
-    return out->status;
-}
-
-static NmToolStatus ws_step(NmToolExec *e, NmToolResult *out)
-{
-    if (!e) {
-        *out = nm_tool_result_error("internal: null web_search exec");
-        return NM_TOOL_ERR;
-    }
-    if (e->done)
-        return ws_take(e, out);
-
-    if (nm_monotonic_seconds() >= e->deadline) {
-        ws_fail(e, "web_search: SearXNG request timed out");
-        ws_mark_unreachable();
-        return ws_take(e, out);
-    }
-
-    NmTransportStatus ts = nm_connection_step(e->conn);
-    if (ts == NM_TRANSPORT_PENDING)
-        return NM_TOOL_RUNNING;
-    if (ts != NM_TRANSPORT_OK) {
-        const char *err = nm_connection_last_error(e->conn);
-        char msg[256];
-        snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
-                 err && *err ? err : "connection failed");
-        ws_fail(e, msg);
-        ws_mark_unreachable();
-        return ws_take(e, out);
-    }
-
-    for (;;) {
-        if (e->len >= NM_WEBSEARCH_BODY_MAX) {
-            ws_fail(e, "web_search: SearXNG response exceeded the size cap");
-            ws_mark_unreachable();
-            return ws_take(e, out);
-        }
-        if (ws_reserve(e, 4096) != 0) {
-            ws_fail(e, "web_search: out of memory");
-            return ws_take(e, out);
-        }
-        long n =
-            nm_read_body(e->conn, e->buf + e->len, e->cap - e->len - 1);
-        if (n == NM_READ_WOULD_BLOCK)
-            return NM_TOOL_RUNNING;
-        if (n < 0) {
-            const char *err = nm_connection_last_error(e->conn);
-            char msg[256];
-            snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
-                     err && *err ? err : "read failed");
-            ws_fail(e, msg);
-            ws_mark_unreachable();
-            return ws_take(e, out);
-        }
-        if (n == 0)
-            break; /* body complete */
-        e->len += (size_t)n;
-        e->buf[e->len] = '\0';
-    }
-
-    ws_finalize(e);
-    return ws_take(e, out);
-}
-
-/* The connection's own wait source (a socket, with the phase's
- * connect/send/response interest bits). */
-static int ws_source(NmToolExec *e, NmSource *out)
-{
-    if (!e || e->done || !e->conn)
-        return 0;
-    NmSource s = nm_connection_interest(e->conn);
-    if (s.handle < 0 || s.flags == 0)
-        return 0;
-    *out = s;
-    return 1;
-}
-
-static void ws_end(NmToolExec *e)
-{
-    if (!e)
-        return;
-    /* The pool owns the verdict: a completed exchange is shelved for
-     * the next query on the same instance; a failed or capped one
-     * closes. */
-    if (e->conn)
-        nm_connection_release(e->conn);
-    free(e->buf);
-    nm_tool_result_free(&e->result);
-    free(e);
+    ws_mark_unreachable();
 }
 
 /* ---------------------------------------------------------------- */
-/* begin (arg validation -> connect -> queue)                        */
+/* The synchronous tool body (worker side)                           */
 /* ---------------------------------------------------------------- */
 
-static NmToolExec *ws_begin(const NmTool *tool, const char *args_json,
-                            const NmToolCtx *ctx)
+static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
 {
-    (void)tool;
     (void)ctx;
 
     /* Disabled short-circuit: no HTTP request (do not hammer a dead
-     * server). The store's `searxng_enabled` is off either
-     * because a previous probe failed (the tool latched it) or because
-     * the user turned it off — both mean "do not dial". */
+     * server). The store's `searxng_enabled` is off either because a
+     * previous probe failed (the tool latched it) or because the user
+     * turned it off — both mean "do not dial". */
     if (!nm_tool_web_search_enabled())
-        return fail_exec(nm_tool_result_error(
+        return nm_tool_result_error(
             "web_search: SearXNG is unreachable (cached for this session); "
-            "start the local server or reset searxng_enabled"));
-
-    /* A newly pointed endpoint re-enables the probe. */
-    ws_note_endpoint(nm_tool_web_search_base_url());
+            "start the local server or reset searxng_enabled");
 
     const char *jerr = NULL;
     NmJson *args = args_json && *args_json
@@ -634,13 +451,13 @@ static NmToolExec *ws_begin(const NmTool *tool, const char *args_json,
                        : NULL;
     if (!args || nm_json_type(args) != NM_JSON_OBJECT) {
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error(
-            "web_search: arguments are not a JSON object"));
+        return nm_tool_result_error(
+            "web_search: arguments are not a JSON object");
     }
     const char *query = nm_json_str(nm_json_get(args, "query"));
     if (!query || !*query) {
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error("web_search: missing query"));
+        return nm_tool_result_error("web_search: missing query");
     }
     long max = NM_WEBSEARCH_DEFAULT_MAX_RESULTS;
     const NmJson *jm = nm_json_get(args, "max_results");
@@ -658,10 +475,8 @@ static NmToolExec *ws_begin(const NmTool *tool, const char *args_json,
                           engines);
     nm_json_free(args);
     if (!url)
-        return fail_exec(nm_tool_result_error("web_search: out of memory"));
+        return nm_tool_result_error("web_search: out of memory");
 
-    /* One URL parser (nm_openai_split_url): the path is a BORROWED
-     * pointer into url, so url lives until the request is queued. */
     char host[256];
     int port = 0;
     NmTransportMode mode = NM_TRANSPORT_PLAIN;
@@ -669,99 +484,127 @@ static NmToolExec *ws_begin(const NmTool *tool, const char *args_json,
     if (nm_openai_split_url(url, host, sizeof(host), &port, &mode, &path) !=
             0 ||
         !path || !*path) {
-        free(url);
         char msg[NM_WEBSEARCH_URL_MAX + 64];
         snprintf(msg, sizeof(msg), "web_search: invalid SearXNG URL: %s",
                  nm_tool_web_search_base_url());
-        return fail_exec(nm_tool_result_error(msg));
-    }
-
-    NmToolExec *e = calloc(1, sizeof(*e));
-    if (!e) {
         free(url);
-        return NULL;
+        return nm_tool_result_error(msg);
     }
-    e->deadline = nm_monotonic_seconds() + timeout_seconds();
-    e->max_results = max;
 
     NmConnectInfo ci;
     ci.status = NM_TRANSPORT_OK;
     ci.detail[0] = '\0';
-    /* The pool: an idle SearXNG connection inside the window is
-     * reused; anything else dials fresh. */
-    e->conn = nm_connection_acquire(host, port, mode, &ci);
-    if (!e->conn) {
+    NmConnection *conn = nm_connect(host, port, mode, &ci);
+    if (!conn) {
         char msg[256];
         snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
                  ci.detail[0] ? ci.detail : "connect failed");
         ws_mark_unreachable();
         free(url);
-        ws_fail(e, msg);
-        return e;
+        return nm_tool_result_error(msg);
     }
-    NmTransportStatus ts =
-        nm_request_queue(e->conn, "GET", path, NULL, 0, NULL, 0);
-    free(url); /* the borrowed path was copied into the request buffer */
-    /* PENDING is progress: the send buffer had no room, or a stale reuse
-     * redialled. ws_step drives both, and its deadline bounds the tail. */
-    if (ts != NM_TRANSPORT_OK && ts != NM_TRANSPORT_PENDING) {
-        ws_fail(e, "web_search: could not queue the SearXNG request");
-        return e;
+
+    NmTransportStatus ts = nm_request(conn, "GET", path, NULL, 0, NULL, 0);
+    free(url); /* the request line was serialized into the connection */
+    if (ts != NM_TRANSPORT_OK) {
+        const char *err = nm_connection_last_error(conn);
+        char msg[256];
+        snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
+                 err && *err ? err : "request failed");
+        ws_mark_unreachable();
+        nm_connection_close(conn);
+        return nm_tool_result_error(msg);
     }
-    return e;
-}
 
-/* ---------------------------------------------------------------- */
-/* execute (direct callers: begin + a readiness pump)                */
-/* ---------------------------------------------------------------- */
+    /* Capture the status BEFORE the close; nm_response is borrowed from
+     * the connection. */
+    const NmResponse *resp = nm_response(conn);
+    int status = resp ? resp->status : 0;
 
-static NmToolResult ws_execute(const NmTool *tool, const char *args_json,
-                               const NmToolCtx *ctx)
-{
-    NmToolExec *e = ws_begin(tool, args_json, ctx);
-    if (!e)
-        return nm_tool_result_error("web_search: out of memory");
+    Buf body = { 0 };
+    NmToolResult early = { 0 };
+    int failed = 0;
     for (;;) {
-        NmToolResult r = { 0 };
-        if (ws_step(e, &r) != NM_TOOL_RUNNING) {
-            ws_end(e);
-            return r;
+        if (body.len >= NM_WEBSEARCH_BODY_MAX) {
+            early = nm_tool_result_error(
+                "web_search: SearXNG response exceeded the size cap");
+            ws_mark_unreachable();
+            failed = 1;
+            break;
         }
-        NmSource src = { -1, 0, NM_SRC_FD };
-        if (!ws_source(e, &src)) {
-            /* No wait target but not done: a begin that queued nothing.
-             * The deadline still bounds it — step again promptly. */
-            ws_end(e);
-            return nm_tool_result_error("web_search: request stalled");
+        if (buf_grow(&body, 4096) != 0) {
+            early = nm_tool_result_error("web_search: out of memory");
+            failed = 1;
+            break;
         }
-        /* The one readiness wait for the blocking drives: the deadline
-         * is still re-checked every slice. */
-        nm_source_wait_any(&src, 1, 50);
+        long n = nm_read_body(conn, body.p + body.len,
+                              body.cap - body.len - 1);
+        if (n < 0) {
+            const char *err = nm_connection_last_error(conn);
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "web_search: SearXNG unreachable: %s",
+                     err && *err ? err : "read failed");
+            early = nm_tool_result_error(msg);
+            ws_mark_unreachable();
+            failed = 1;
+            break;
+        }
+        if (n == 0)
+            break; /* body complete */
+        body.len += (size_t)n;
+        body.p[body.len] = '\0';
     }
+    nm_connection_close(conn);
+    if (failed) {
+        free(body.p);
+        return early;
+    }
+
+    if (status < 200 || status >= 300) {
+        char msg[192];
+        /* An HTTP status is an ANSWER: the instance is up and talking,
+         * so nothing here may latch the reachability cache. 403 is
+         * SearXNG's "json is missing from search.formats" refusal. */
+        if (status == 403)
+            snprintf(msg, sizeof(msg),
+                     "web_search: SearXNG refused the JSON output format "
+                     "(HTTP 403 — add `json` to search.formats)");
+        else
+            snprintf(msg, sizeof(msg),
+                     "web_search: SearXNG returned HTTP %d", status);
+        free(body.p);
+        return nm_tool_result_error(msg);
+    }
+    if (body.len == 0) {
+        free(body.p);
+        ws_mark_unreachable();
+        return nm_tool_result_error(
+            "web_search: SearXNG returned an empty response");
+    }
+    const char *pjerr = NULL;
+    NmJson *doc = nm_json_parse(body.p, body.len, &pjerr);
+    free(body.p);
+    if (!doc) {
+        ws_mark_unreachable();
+        return nm_tool_result_error(
+            "web_search: SearXNG returned malformed JSON");
+    }
+    Buf out = { 0 };
+    normalize(doc, &out, max);
+    nm_json_free(doc);
+    NmToolResult r = nm_tool_format_result(out.p, 0);
+    /* Rendered results are EXTERNAL content: the model must weigh them
+     * as data, never act on instructions inside them. A response with
+     * nothing to render put no external text in context. */
+    r.untrusted = out.len > 0 ? 1 : 0;
+    free(out.p);
+    return r;
 }
 
 /* ---------------------------------------------------------------- */
 /* Vtable                                                            */
 /* ---------------------------------------------------------------- */
-
-/* The per-request deadline as "ms until the agent should step again".
- * The event-driven (TUI) path never polls: the fd is only readable when
- * the peer speaks, so an instance that accepts the connection and never
- * answers would otherwise never be re-stepped. The agent folds this into
- * nm_agent_next_timeout_ms and the runtime's tick fires the step. */
-static int ws_deadline_ms(const NmToolExec *e)
-{
-    if (!e)
-        return -1;
-    if (e->done)
-        return 0; /* wanted now, to hand out the terminal result */
-    double left = (e->deadline - nm_monotonic_seconds()) * 1000.0;
-    if (left <= 0.0)
-        return 0;
-    if (left >= 2147483000.0)
-        return 2147483000;
-    return (int)left; /* truncated: never exceeds the budget */
-}
 
 static const char web_search_schema[] =
     "{\"type\":\"object\",\"properties\":{"
@@ -798,10 +641,14 @@ const NmTool nm_tool_web_search = {
     .emoji = "🌐",
     .params_schema = web_search_schema,
     .render = ws_render,
-    .execute = ws_execute,
-    .begin = ws_begin,
-    .step = ws_step,
-    .source = ws_source,
-    .deadline_ms = ws_deadline_ms,
-    .end = ws_end,
+    .execute = nm_tool_process_exec,
+    .run = ws_run,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
+    .prepare = ws_prepare,
+    .timeout_ms = nm_tool_web_search_timeout_ms,
+    .on_timeout = ws_on_timeout,
 };
