@@ -4327,10 +4327,15 @@ static void test_connect_walk_notice_is_printed(void)
                         "walk to; notice line not exercised\n");
         return;
     }
-    close(probe); /* the port is free again: nothing must answer */
+    close(probe); /* the probe only proved there is a second address */
 
+    /* Port 1 needs privileges to bind, so no runner service listens
+     * there; using it instead of the probe's ephemeral port removes the
+     * race where another process takes the just-freed port and the round
+     * fails AFTER the walk — with no abandoned address and so no notice
+     * to print. */
     char base[64];
-    snprintf(base, sizeof(base), "http://localhost:%d/v1", port);
+    snprintf(base, sizeof(base), "http://localhost:1/v1");
     AppHarness *h = harness_new("ollama:local", "test-model", base);
     ASSERT_NOT_NULL(h);
 

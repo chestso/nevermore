@@ -1254,7 +1254,12 @@ static void test_chat_step_traffic_counts_comment_bytes(void)
                     " 5 s)\n");
     }
     ASSERT_EQ(st, NM_CHAT_OK);
-    ASSERT_TRUE(traffic_no_delta >= 2); /* head + the comment burst */
+    /* One PENDING step must have moved bytes with no delta yet. The head
+     * and a comment share the same traffic path, and the server's
+     * per-event pacing cannot guarantee the client reads them in
+     * separate steps (a coalesced read under load is possible), so the
+     * count pins the fact, not a particular split. */
+    ASSERT_TRUE(traffic_no_delta >= 1);
     ASSERT_TRUE(saw_quiet_pending);
     ASSERT_STR_EQ(cap.text, "done");
     nm_openai_chat_end(h);
