@@ -177,6 +177,7 @@ nevermore_SOURCES = \
     tools_exec.c \
     tool_protocol.h \
     tool_protocol.c \
+    tool_proc.h \
     tool_runner.h \
     tool_runner.c \
     tool_worker.h \
