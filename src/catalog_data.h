@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 381 models.
+/* openrouter: 378 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -117,7 +117,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "inclusionai/ling-3.0-flash-vl", "inclusionAI: Ling 3.0 Flash VL", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/ling-3.0-tiny", "inclusionAI: Ling 3.0 Tiny", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/ling-3.1-flash", "inclusionAI: Ling 3.1 Flash", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "inclusionai/ling-3.2-flash:free", "inclusionAI: Ling 3.2 Flash (free)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
+    { "inclusionai/ling-3.2-flash", "inclusionAI: Ling 3.2 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/lingsante-3.1-air-vl", "inclusionAI: LingSante 3.1 Air VL", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inference-net/schematron-v2-small", "Inference.net: Schematron V2 Small", 0, 0, 128000, -1, NULL, NULL },
     { "inference-net/schematron-v2-turbo", "Inference.net: Schematron V2 Turbo", 0, 0, 128000, -1, NULL, NULL },
@@ -168,7 +168,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "mistralai/voxtral-small-24b-2507", "Mistral: Voxtral Small 24B 2507", 0, 0, 32768, 1, NULL, NULL },
     { "moondream/moondream3-preview", "Moondream: Moondream 3 Preview", 1, 0, 32000, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "moondream/moondream3.1-9b-a2b", "Moondream: Moondream 3.1", 1, 0, 32000, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "moonshotai/kimi-k2", "MoonshotAI: Kimi K2 0711", 0, 0, 131072, 1, NULL, NULL },
     { "moonshotai/kimi-k2-0905", "MoonshotAI: Kimi K2 0905", 0, 0, 262144, 1, NULL, NULL },
     { "moonshotai/kimi-k2.5", "MoonshotAI: Kimi K2.5", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "moonshotai/kimi-k2.6", "MoonshotAI: Kimi K2.6", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -187,7 +186,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "nvidia/nemotron-3-super-120b-a12b", "NVIDIA: Nemotron 3 Super", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA: Nemotron 3 Ultra", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "nvidia/nemotron-3-ultra-550b-a55b:free", "NVIDIA: Nemotron 3 Ultra (free)", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
-    { "nvidia/nemotron-3.5-content-safety", "NVIDIA: Nemotron 3.5 Content Safety", 1, 0, 131072, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "nvidia/nemotron-3.5-lightning", "NVIDIA: Nemotron 3.5 Lightning", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "nvidia/nemotron-3.5-lightning:free", "NVIDIA: Nemotron 3.5 Lightning (free)", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "nvidia/nemotron-3.5-super-vl", "NVIDIA: Nemotron 3.5 Super VL", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -279,7 +277,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "qwen/qwen2.5-vl-72b-instruct", "Qwen: Qwen2.5 VL 72B Instruct", 1, 0, 128000, -1, NULL, NULL },
     { "qwen/qwen3-14b", "Qwen: Qwen3 14B", 0, 0, 40960, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3-235b-a22b-2507", "Qwen: Qwen3 235B A22B Instruct 2507", 0, 0, 262144, 1, NULL, NULL },
-    { "qwen/qwen3-235b-a22b-thinking-2507", "Qwen: Qwen3 235B A22B Thinking 2507", 0, 0, 128000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3-30b-a3b", "Qwen: Qwen3 30B A3B", 0, 0, 40960, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3-30b-a3b-instruct-2507", "Qwen: Qwen3 30B A3B Instruct 2507", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-32b", "Qwen: Qwen3 32B", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -306,7 +303,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "qwen/qwen3.7-flash", "Qwen: Qwen3.7 Flash", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3.7-max", "Qwen: Qwen3.7 Max", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3.7-plus", "Qwen: Qwen3.7 Plus", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "qwen/qwen3.8-2.4t-a95b", "Qwen: Qwen3.8 2.4T A95B", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
+    { "qwen/qwen3.8-2.4t-a95b", "Qwen: Qwen3.8 2.4T A95B", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-27b", "Qwen: Qwen3.8 27B", 1, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-flash", "Qwen: Qwen3.8 Flash", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3.8-max-0902", "Qwen: Qwen3.8 Max (0902)", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
