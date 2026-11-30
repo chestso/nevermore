@@ -2062,6 +2062,26 @@ static NmToolResult search_dir_exec(const NmTool *tool, const char *args_json,
     return r;
 }
 
+/* Worker-side entries: the synchronous bodies the hidden __tool process
+ * runs. The parent's vtable below points every file tool at the one
+ * generic process runner. */
+static NmToolResult read_file_run(const char *args_json, NmToolCtx *ctx)
+{
+    return read_file_exec(NULL, args_json, ctx);
+}
+static NmToolResult write_file_run(const char *args_json, NmToolCtx *ctx)
+{
+    return write_file_exec(NULL, args_json, ctx);
+}
+static NmToolResult edit_file_run(const char *args_json, NmToolCtx *ctx)
+{
+    return edit_file_exec(NULL, args_json, ctx);
+}
+static NmToolResult search_dir_run(const char *args_json, NmToolCtx *ctx)
+{
+    return search_dir_exec(NULL, args_json, ctx);
+}
+
 /* ---------------------------------------------------------------- */
 /* vtables                                                           */
 /* ---------------------------------------------------------------- */
@@ -2219,6 +2239,11 @@ static NmToolResult load_skill_exec(const NmTool *tool,
     return r;
 }
 
+static NmToolResult load_skill_run(const char *args_json, NmToolCtx *ctx)
+{
+    return load_skill_exec(NULL, args_json, ctx);
+}
+
 const NmTool nm_tool_read_file = {
     .name = "read_file",
     /* The image case comes FIRST: the model reads this list to find out
@@ -2249,7 +2274,14 @@ const NmTool nm_tool_read_file = {
                    "windowed (offset/limit)",
     .emoji = "📖",
     .params_schema = read_file_schema,
-    .execute = read_file_exec,
+    .execute = nm_tool_process_exec,
+    .run = read_file_run,
+    .ctx_flags = NM_TOOL_CTX_LEDGER,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };
 const NmTool nm_tool_load_skill = {
     .name = "load_skill",
@@ -2260,7 +2292,14 @@ const NmTool nm_tool_load_skill = {
                    "reference resolve",
     .emoji = "📜",
     .params_schema = load_skill_schema,
-    .execute = load_skill_exec,
+    .execute = nm_tool_process_exec,
+    .run = load_skill_run,
+    .ctx_flags = NM_TOOL_CTX_SKILLS,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };
 const NmTool nm_tool_edit_file = {
     .name = "edit_file",
@@ -2269,7 +2308,14 @@ const NmTool nm_tool_edit_file = {
                    "creation or a complete rewrite, use write_file",
     .emoji = "✏️",
     .params_schema = edit_file_schema,
-    .execute = edit_file_exec,
+    .execute = nm_tool_process_exec,
+    .run = edit_file_run,
+    .ctx_flags = NM_TOOL_CTX_LEDGER,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };
 const NmTool nm_tool_write_file = {
     .name = "write_file",
@@ -2279,7 +2325,14 @@ const NmTool nm_tool_write_file = {
                    "ambiguous",
     .emoji = "📝",
     .params_schema = write_file_schema,
-    .execute = write_file_exec,
+    .execute = nm_tool_process_exec,
+    .run = write_file_run,
+    .ctx_flags = NM_TOOL_CTX_LEDGER,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };
 const NmTool nm_tool_list_dir = {
     .name = "list_dir",
@@ -2301,5 +2354,11 @@ const NmTool nm_tool_search_dir = {
                    "reports path:line:content",
     .emoji = "🔍",
     .params_schema = search_dir_schema,
-    .execute = search_dir_exec,
+    .execute = nm_tool_process_exec,
+    .run = search_dir_run,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };

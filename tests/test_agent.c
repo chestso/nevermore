@@ -5652,10 +5652,15 @@ static void test_agent_cancel_drops_pending_image_fanout(void)
     }
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_RUNNING_TOOL);
 
-    /* One step runs the call: the image is attached (id 0) and queued
-     * for the round's fan-out; the state stays RUNNING_TOOL (the tail
-     * fan-out runs on the NEXT step). */
-    ASSERT_EQ(nm_agent_step(agent), 0);
+    /* Drive the worker to its result: the image is attached (id 0) and
+     * queued for the round's fan-out; the state stays RUNNING_TOOL (the
+     * tail fan-out runs on the NEXT step). */
+    for (int i = 0; i < 2000 && g_end_image_id < 0; i++) {
+        int fd = agent_fd(agent);
+        if (fd >= 0)
+            nm_ts_wait(s, fd, agent_interest(agent), 10);
+        ASSERT_EQ(nm_agent_step(agent), 0);
+    }
     ASSERT_EQ(g_end_image_id, 0);
     ASSERT_EQ(nm_agent_image_count(agent), 1u);
 
@@ -7677,6 +7682,13 @@ int main(void)
     if (test_wsa_init() != 0) {
         fprintf(stderr, "  FAIL: WSAStartup\n");
         return 1;
+    }
+    /* Worker-backed tools spawn the helper built next to this binary.
+     * Absolute: the app tests chdir to scratch before their first tool. */
+    {
+        char wpath[4096];
+        if (test_worker_path(wpath, sizeof(wpath)) == 0)
+            test_setenv("NEVERMORE_TOOL_WORKER", wpath);
     }
     /* No default-base catalog probes: agent construction reads the
      * provider catalog for the model's vision flag, and a live fetch

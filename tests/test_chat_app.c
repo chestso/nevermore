@@ -90,9 +90,11 @@ static void test_unsetenv(const char *name)
  * slashes on Windows keep the JSON string escape-free, per the house
  * lessons). */
 #ifdef _WIN32
-#define FIXTURE_PATH "C:/Users/Public/nm-test-chat.txt"
+#define FIXTURE_PATH        "C:/Users/Public/nm-test-chat.txt"
+#define SEARCH_FIXTURE_PATH "C:/Users/Public/nm-test-chat-search.txt"
 #else
-#define FIXTURE_PATH "/tmp/nm-test-chat.txt"
+#define FIXTURE_PATH        "/tmp/nm-test-chat.txt"
+#define SEARCH_FIXTURE_PATH "/tmp/nm-test-chat-search.txt"
 #endif
 
 /* mkdir shim for the config scratch dirs (MinGW has no mkdir(d, mode)). */
@@ -701,8 +703,8 @@ static int harness_drive(AppHarness *h, int max_spins)
             app_wait(h, 10);
             harness_step_ack(h);
         } else if (s.handle < 0) {
-            /* Tool phase (announce/execute): no source, step makes
-             * progress immediately. */
+            /* No source (the announce gap, a finished/failed exec, a job
+             * control): step makes progress immediately. */
             harness_step_ack(h);
         } else {
             usleep(10 * 1000);
@@ -5089,6 +5091,153 @@ static void test_escape_cancels_the_running_tool(void)
 }
 #endif /* !_WIN32 */
 
+/* The async-search fixture: several slices' worth of text, with the
+ * needle past the first slice so a single step cannot finish it. */
+static int search_fixture_write(void)
+{
+    FILE *f = fopen(SEARCH_FIXTURE_PATH, "wb");
+    if (!f)
+        return -1;
+    for (int i = 0; i < 200000; i++)
+        fputs("filler line\n", f); /* ~2.4 MiB */
+    fputs("the NEEDLE here\n", f);
+    fclose(f);
+    return 0;
+}
+
+/* One chat round asking search_dir for the fixture. */
+static void script_search_round(char *sse, size_t cap)
+{
+    snprintf(sse, cap,
+             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+             "\"id\":\"call_s\",\"type\":\"function\",\"function\":"
+             "{\"name\":\"search_dir\",\"arguments\":"
+             "\"{\\\"path\\\":\\\"%s\\\",\\\"needle\\\":\\\"NEEDLE\\\"}\"}}]}}]}\n\n"
+             "data: [DONE]\n\n",
+             SEARCH_FIXTURE_PATH);
+}
+
+/* search_dir runs its walk in a worker process; its response pipe is
+ * the agent's real wait source. The runtime therefore keeps servicing
+ * the spinner's own clock and the tty while the worker reads, and the
+ * old in-process walk — which froze both for the length of the search —
+ * is gone. */
+static void test_search_tool_yields_to_the_loop(void)
+{
+    ASSERT_EQ(search_fixture_write(), 0);
+
+    char sse[2048];
+    script_search_round(sse, sizeof(sse));
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 2;
+    sc.sse[0] = sse;
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    ASSERT_TRUE(chat_server_start(&sc) != NULL);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
+    AppHarness *h = harness_new("ollama:local", "test-model", base);
+    ASSERT_NOT_NULL(h);
+
+    harness_type(h, "find it");
+    harness_enter(h);
+
+    /* Step until the round's stream is done and the tool is announced:
+     * the state settles in RUNNING_TOOL the moment begin returns, and
+     * nm_chat_app_step hands the loop back instead of reading the whole
+     * tree inside this call. */
+    int spins = 0;
+    while (spins++ < 2000) {
+        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL)
+            break;
+        app_wait(h, 10);
+        harness_step_ack(h);
+        tui_runtime_flush(h->rt);
+    }
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(app_fd(h->app) >= 0); /* the worker's response pipe */
+
+    /* The spinner's executing frame is painted while the search worker
+     * is still in flight; the tick does not step the agent (its worker
+     * deadline is far away), it only animates. */
+    nm_chat_app_tick(h->app);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    const char *frame = tui_runtime_render(h->rt);
+    ASSERT_NOT_NULL(frame);
+    char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
+    ASSERT_NOT_NULL(glyph);
+    ASSERT_TRUE(strstr(frame, glyph) != NULL);
+    free(glyph);
+
+    /* And the turn completes, with the hit in the tool result. */
+    ASSERT_EQ(harness_drive(h, 2000), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    char *clean = strip_frames(harness_read(h));
+    ASSERT_NOT_NULL(clean);
+    ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") != NULL);
+    ASSERT_TRUE(strstr(clean, "all done") != NULL);
+    free(clean);
+
+    harness_free(h);
+    chat_server_stop(&sc);
+}
+
+/* Escape arrives while the search worker is in flight: the runner kills
+ * the worker's process group, the turn stops, and the walk never has to
+ * finish before the user can stop it. */
+static void test_search_tool_cancels_in_flight(void)
+{
+    ASSERT_EQ(search_fixture_write(), 0);
+
+    char sse[2048];
+    script_search_round(sse, sizeof(sse));
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] = sse;
+    ASSERT_TRUE(chat_server_start(&sc) != NULL);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
+    AppHarness *h = harness_new("ollama:local", "test-model", base);
+    ASSERT_NOT_NULL(h);
+
+    harness_type(h, "find it");
+    harness_enter(h);
+
+    int spins = 0;
+    while (spins++ < 2000) {
+        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL)
+            break;
+        app_wait(h, 10);
+        harness_step_ack(h);
+        tui_runtime_flush(h->rt);
+    }
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(app_fd(h->app) >= 0);
+
+    /* The key is handled on the next loop turn, not after the walk. */
+    nm_chat_app_tick(h->app);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+
+    char *clean = strip_frames(harness_read(h));
+    ASSERT_NOT_NULL(clean);
+    ASSERT_TRUE(strstr(clean, "🛑 interrupted") != NULL);
+    ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") == NULL);
+    free(clean);
+
+    harness_free(h);
+    chat_server_stop(&sc);
+}
+
 static void test_tool_round_prints_panels(void)
 {
     FILE *f = fopen(FIXTURE_PATH, "wb");
@@ -6997,14 +7146,14 @@ static void test_startup_warm_fills_the_gauge_without_a_popup(void)
 /* ---------------------------------------------------------------- */
 
 /* A catalog fetch borrows the app's ONE primary source slot (the
- * agent's source when it has one, else the catalog's wait target), and
- * the TOOL PHASE is exactly the moment the agent has no source of its
- * own: the stream is closed and the tool runs inline. A step loop that
- * asked the APP for its source therefore read the catalog's socket,
- * took it for "the agent is waiting on I/O" and ended the loop before
- * the tool ran.
+ * agent's source when it has one, else the catalog's wait target). The
+ * tool phase now has a source of its own (the worker's response pipe),
+ * and between calls (the announce gap, a finished/failed exec) there is
+ * none. A step loop that asked the APP for its source could read the
+ * catalog's socket, take it for "the agent is waiting on I/O" and end
+ * the loop before the tool ran.
  *
- * The stall was TOTAL, not a delay: the tool phase has no deadline, so
+ * The stall was TOTAL, not a delay: with no source and no deadline,
  * nothing else ever stepped the agent again — the turn waited for the
  * catalog to land, and the landing did not resume it. The reported
  * shape ("a tool cannot run unless the catalog has been loaded") is
@@ -11076,6 +11225,13 @@ int main(void)
         fprintf(stderr, "  FAIL: WSAStartup\n");
         return 1;
     }
+    /* Worker-backed tools spawn the helper built next to this binary.
+     * Absolute: the app tests chdir to scratch before their first tool. */
+    {
+        char wpath[4096];
+        if (test_worker_path(wpath, sizeof(wpath)) == 0)
+            test_setenv("NEVERMORE_TOOL_WORKER", wpath);
+    }
     /* No default-base catalog probes: the model tests assert the
      * static catalog, and a live fetch would block and answer with
      * whatever the service serves today. */
@@ -11235,6 +11391,8 @@ int main(void)
     RUN_TEST(test_void_round_warning_is_a_red_system_error);
     RUN_TEST(test_notice_sites_each_close_their_block);
     RUN_TEST(test_tool_round_prints_panels);
+    RUN_TEST(test_search_tool_yields_to_the_loop);
+    RUN_TEST(test_search_tool_cancels_in_flight);
     RUN_TEST(test_reasoning_not_echoed_when_off);
     RUN_TEST(test_reasoning_echoed_by_default);
     RUN_TEST(test_parallel_tool_calls_pair_plan_with_result);
