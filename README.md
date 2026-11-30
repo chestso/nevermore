@@ -277,6 +277,11 @@ variable says so with an `_MS` suffix.
   (including SSE keep-alives) resets it; `off` disables
 - `run_command_timeout` (default 300000 ms): the same for `run_command`: a child
   silent that long is stopped and its partial output returned; `off` disables
+- `tool_timeout` (default 300000 ms): total budget for a tool worker
+  (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_dir`,
+  `load_skill`); the worker is killed past it and the call reports the
+  timeout; `off` disables. `web_search` uses `searxng_timeout`; jobs keep
+  their own windows
 - `connect_timeout` (default 750 ms): per-address budget when dialing a host's
   addresses in turn
 - `handshake_timeout` (default 10000 ms): TLS handshake budget; `off` restores

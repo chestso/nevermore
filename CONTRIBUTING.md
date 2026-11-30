@@ -159,6 +159,15 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
   through `test_tools`' synchronous-pump cases and `nm_openai_chat` through
   `test_openai_client`'s one-shot; a file that migrates to the async seam must
   leave those wrappers tested, not orphaned.
+
+- **Tool work is a process.** Worker-backed tool tests spawn
+  `test_tool_worker` (built next to the test binary; the harness sets
+  `NEVERMORE_TOOL_WORKER`). A logic test may call the worker body directly;
+  runner/app tests use the helper. The worker's own clock owns its internal
+  budgets (`run_command_timeout`), so a worker timeout test pays that slice on
+  the real clock; the PARENT's deadlines (`tool_timeout`, `searxng_timeout`,
+  job windows) stay on the fake clock. `test_tool_worker` also runs a protocol
+  round-trip when invoked bare, so `make check` covers the wire.
 - **The capture store dies with the server.** `nm_ts_request()` returns a
   pointer into the server's own store, which `nm_ts_stop` frees: read or copy
   the evidence BEFORE every stop, never after. The wire recorder's path read

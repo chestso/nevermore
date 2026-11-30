@@ -217,9 +217,10 @@ Rules that follow from where the seam runs:
   by the app's timer table), so the loop is event driven end to end and no
   fetch depends on which state the agent is in. Asking "is the agent waiting on
   I/O?" is still a question about the agent (`nm_agent_source`), never the
-  app's first source: during the tool phase the agent has no source of its own,
-  and reading a fetch's socket as the agent's would end the step loop before the
-  tool runs, with nothing left to resume it.
+  app's first source: during the tool phase the agent's own source is the
+  worker's response pipe (or a job handle), never a fetch's socket; reading a
+  fetch's socket as the agent's would end the step loop before the tool runs,
+  with nothing left to resume it.
 - **The context window, vision claim and tool claim are resolved at the point of
   use** through one lookup (`agent.c`'s `model_entry`), so a catalog warming
   mid-chat moves the gauge, the tier color and the `context-pressure` reminder
@@ -541,9 +542,13 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
 `src/agent.c`: stream, tool call, execute, stream; a plain C state machine with
 UI callbacks fired from inside. The event-driven seam is `nm_agent_start` /
 `nm_agent_step` / `nm_agent_source` / `nm_agent_cancel`, and `nm_agent_turn` is the
-blocking pump over the same seam (one implementation, two drives). Tool
-execution is synchronous inside a step. A provider switch builds a fresh agent,
-and with it a fresh session, ledger and skills registry.
+blocking pump over the same seam (one implementation, two drives). Tool work
+lives in an external process: a worker-backed tool spawns the hidden `__tool`
+filter and the parent polls its response pipe; the job family owns long-lived
+processes and polls their PTY. The step drains the source, parses frames, and
+applies the state delta; the loop's tick enforces the budget. There is no
+per-tool scheduler. A provider switch builds a fresh agent, and with it a fresh
+session, ledger and skills registry.
 
 **Inactivity counts wire bytes, not events.** `NmChatResult.traffic` (set
 whenever a step moved response bytes, including SSE keep-alive comments that
@@ -886,6 +891,20 @@ the ledger answers. It lives and dies with the agent.
   latches** (latching on a 4xx once turned one long query into "unreachable" for
   every later call). The per-request deadline rides `NmTool.deadline_ms`. The
   TLS handshake is bounded by `handshake_timeout`.
+- **Worker processes are the one tool shape.** A worker-backed tool (every
+  thing except the job family) spawns the hidden `nevermore __tool` filter: the
+  parent stages the request (tool name, raw args, a context snapshot) in an
+  unlinked temp fd, polls the response pipe, and applies the `OUT`/`IMG`/`META`
+  frames. The worker runs the tool body synchronously (`NmTool.run`) — a file
+  read, a recursive `search_dir` walk, a blocking SearXNG GET — so no tool code
+  runs on the event-loop thread and no tool implements begin/step/source. The
+  parent's one generic runner (`tool_runner.c`) owns the spawn, the frame
+  parser, the output/ledger/config deltas, the `tool_timeout` budget and the
+  process-group kill. `search_dir` is the reason this exists: its synchronous
+  walk once froze the spinner and the tty for minutes; it now blocks only its
+  worker. The job family (`exec_command`/`write_stdin`/`kill_job`) is the
+  deliberate exception: its process already exists, and its generic job runner
+  polls that PTY (see Process jobs).
 
 ### Process jobs (`proc.c`, `proc_posix.c`, `proc_w32.c`)
 
@@ -1081,7 +1100,7 @@ Two halves, one sniffer.
   idle prompt holding text aborts the edit, an idle empty prompt quits. **Esc**
   cancels the round and **nothing else**: input keeps its text, the app does not
   quit, and at an idle prompt Esc is inert. The cancel is `nm_agent_cancel`:
-  close the stream, reap a live async tool, close the tool-call group with a
+  close the stream, reap a live worker/job, close the tool-call group with a
   synthetic "cancelled: …" result, return to `NM_AGENT_IDLE`, and print
   `🛑 interrupted`. A tool run is busy too, so Esc kills a long `run_command`. A
   popup keeps its own Esc (the popup branch runs first). A key **release** never
