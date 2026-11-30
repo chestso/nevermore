@@ -491,9 +491,9 @@ struct NmChatStream
     void *userdata;
     /* The served-upstream parse is this endpoint's dialect fact (copied
      * at begin). 0 = the client never reads a top-level `provider` /
-     * `service_tier`: the words are generic and another wire's
-     * `provider` means something else. */
-    int parse_served_meta;
+     * `service_tier` or an error envelope's `metadata`: the words are
+     * generic and another wire's mean something else. */
+    int parse_openrouter_meta;
     /* What the round's chunks reported: the upstream that served it and
      * the tier, first non-empty value each (an empty string = not
      * reported). The source name is the endpoint provider's own
@@ -501,6 +501,12 @@ struct NmChatStream
     char source[NM_ROUND_META_STR_MAX];
     char served_provider[NM_ROUND_META_STR_MAX];
     char service_tier[NM_ROUND_META_STR_MAX];
+    /* An upstream refusal folded from a non-2xx error envelope's
+     * `metadata` object (OpenRouter, §11). -1 = not reported; the
+     * fields are read once, off the captured body, in error_result. */
+    char refusal_provider[NM_ROUND_META_STR_MAX];
+    char refusal_code[NM_ROUND_META_STR_MAX];
+    int refusal_byok;
     int done;             /* stream finished: a fatal error, or the OK path
                            * (framing end reached). NOT "[DONE] seen" — that is
                            * saw_done, because a chunked response's trailers
@@ -737,7 +743,7 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
      * gated by the endpoint's flag: only the builder that knows the
      * dialect turns it on. A non-string value is not a report
      * (nm_json_str answers NULL for an object/array). */
-    if (st->parse_served_meta) {
+    if (st->parse_openrouter_meta) {
         const char *prov = nm_json_str(nm_json_get(obj, "provider"));
         if (prov && *prov && !st->served_provider[0])
             snprintf(st->served_provider, sizeof(st->served_provider), "%s",
@@ -1278,13 +1284,17 @@ static void result_publish(const NmChatStream *h, NmChatResult *result)
     snprintf(result->native_finish_reason, sizeof(result->native_finish_reason),
              "%s", h->native_finish_reason);
     /* Provider response metadata: the round's served upstream and tier
-     * (D6), captured whatever the keys say — the notice's key gates the
-     * LINE, never the capture. Empty = the wire reported none, and then
-     * the source name is empty too: the meta records a REPORT, not a
-     * provider's willingness to report. All-empty when the provider
-     * reports none. */
+     * (D6) and, on a non-2xx envelope, the upstream refusal's facts
+     * (§11), captured whatever the keys say — the notice's key gates
+     * the LINE, never the capture. Empty = the wire reported none, and
+     * then the source name is empty too: the meta records a REPORT,
+     * not a provider's willingness to report. All-empty when the
+     * provider reports none. */
     memset(&result->meta, 0, sizeof(result->meta));
-    if (h->served_provider[0] || h->service_tier[0]) {
+    result->meta.refusal_byok = -1;
+    if (h->served_provider[0] || h->service_tier[0] ||
+        h->refusal_provider[0] || h->refusal_code[0] ||
+        h->refusal_byok >= 0) {
         snprintf(result->meta.source, sizeof(result->meta.source), "%s",
                  h->source);
         snprintf(result->meta.served_provider,
@@ -1292,6 +1302,12 @@ static void result_publish(const NmChatStream *h, NmChatResult *result)
                  h->served_provider);
         snprintf(result->meta.service_tier, sizeof(result->meta.service_tier),
                  "%s", h->service_tier);
+        snprintf(result->meta.refusal_provider,
+                 sizeof(result->meta.refusal_provider), "%s",
+                 h->refusal_provider);
+        snprintf(result->meta.refusal_code,
+                 sizeof(result->meta.refusal_code), "%s", h->refusal_code);
+        result->meta.refusal_byok = h->refusal_byok;
     }
     switch (h->status) {
     case NM_CHAT_OK:
@@ -1412,7 +1428,8 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
     st->on_delta = req->on_delta;
     st->on_usage = req->on_usage;
     st->userdata = req->userdata;
-    st->parse_served_meta = ep->parse_served_meta;
+    st->parse_openrouter_meta = ep->parse_openrouter_meta;
+    st->refusal_byok = -1;
     if (ep->provider && ep->provider->name)
         snprintf(st->source, sizeof(st->source), "%s", ep->provider->name);
     st->status = NM_CHAT_OK;
@@ -1512,10 +1529,43 @@ static int error_drain_step(NmChatStream *h)
     }
 }
 
+/* Fold the upstream-refusal facts out of a non-2xx error envelope
+ * (OpenRouter's `error.metadata`, docs/OPENROUTER-API.md §11) into the
+ * stream's meta. ONE parse, here, off the same captured body the
+ * message carries: the label later reads these fields, so the display
+ * path never parses the (capped) body again. A body that does not
+ * parse (a router-level error, a plain-text proxy page, a capped
+ * fragment) folds nothing — the raw body still says what it says. */
+static void parse_error_meta(NmChatStream *h)
+{
+    if (!h->parse_openrouter_meta || h->error_len == 0)
+        return;
+    const char *err = NULL;
+    NmJson *obj = nm_json_parse(h->error_body, h->error_len, &err);
+    if (!obj)
+        return;
+    NmJson *e = nm_json_get(obj, "error");
+    NmJson *m = e ? nm_json_get(e, "metadata") : NULL;
+    if (m) {
+        const char *name = nm_json_str(nm_json_get(m, "provider_name"));
+        if (name && *name)
+            snprintf(h->refusal_provider, sizeof(h->refusal_provider), "%s",
+                     name);
+        const char *code = nm_json_str(nm_json_get(m, "provider_error_code"));
+        if (code && *code)
+            snprintf(h->refusal_code, sizeof(h->refusal_code), "%s", code);
+        NmJson *byok = nm_json_get(m, "is_byok");
+        if (nm_json_type(byok) == NM_JSON_BOOL)
+            h->refusal_byok = nm_json_bool(byok) ? 1 : 0;
+    }
+    nm_json_free(obj);
+}
+
 /* Finish the error result: trim the captured body's outer whitespace
  * (wire framing: error pages end with a trailing newline; a
  * diagnostic message is not a verbatim transcript), NULL-terminate,
- * publish to `result`, tear the stream down, return the status. */
+ * fold the envelope's refusal metadata, publish to `result`, tear the
+ * stream down, return the status. */
 static NmChatStatus error_result(NmChatStream *h, NmChatResult *result)
 {
     while (h->error_len > 0 &&
@@ -1525,6 +1575,7 @@ static NmChatStatus error_result(NmChatStream *h, NmChatResult *result)
             h->error_body[h->error_len - 1] == '\t'))
         h->error_len--;
     h->error_body[h->error_len] = '\0';
+    parse_error_meta(h);
     h->done = 1;
     result_publish(h, result);
     stream_teardown(h);
@@ -1540,6 +1591,7 @@ static NmChatStatus chat_step_impl(NmChatStream *h, NmChatResult *result)
         result->finish_reason[0] = '\0';
         result->native_finish_reason[0] = '\0';
         memset(&result->meta, 0, sizeof(result->meta));
+        result->meta.refusal_byok = -1;
     }
     if (!h) {
         if (result) {

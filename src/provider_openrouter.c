@@ -267,7 +267,7 @@ static void openrouter_chat_endpoint(const NmProvider *p,
     /* The response's own routing report (§7.9): read the served upstream
      * and the tier into the round's meta. OpenRouter-only by flag — the
      * word `provider` is generic. */
-    ep->parse_served_meta = 1;
+    ep->parse_openrouter_meta = 1;
 }
 
 /* Does the string array at `arr` carry `want`? The row's one

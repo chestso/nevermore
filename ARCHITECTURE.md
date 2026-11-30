@@ -636,10 +636,21 @@ stopped mid-sentence with nothing shown.
 - It does not enter the session (an empty assistant message is not a
   message) and does not move the usage gauge (its zeros are the error
   envelope's).
-- The human is told twice, in the same words: `nm_agent_on_warning` (red in the
-  chat, stderr in ask mode) carries the wire's own account of why the round was
-  empty, and the turn's own error carries the same reason. A void round never
-  passes in silence.
+- The human is told twice: `nm_agent_on_warning` (red in the chat, stderr in
+  ask mode) and the turn's own error carry the same cause, so a void round
+  never passes in silence.
+- The cause is NAMED, not just relayed. A round cut by the output limit names
+  the `max_tokens` value the request carried (or says none was set) and the
+  `/config set max_tokens` that raises it; a round whose whole budget went to
+  its reasoning trace is the common case, and it is never retried under the
+  same cap, because the same cap reproduces the cut. A `content_filter`
+  refusal (native `refusal`) names itself; a refusal that still produced
+  content keeps the turn and is reported on the warning channel.
+- An upstream refusal on OpenRouter's error envelope is labelled before the
+  raw body: the display name, the upstream's error code, and whether the round
+  billed the router's key or the user's own. The client folds those fields
+  once when it captures the body; the display path never parses the body
+  again, and the raw body still rides the message untouched.
 
 ## Conversation state
 

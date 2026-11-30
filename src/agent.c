@@ -177,6 +177,11 @@ struct NmAgent
      * (memory-reuse principle: grown, not reallocated per delta). */
     NmChatStream *stream;
     int round; /* rounds started this turn */
+    /* The output cap the round's request carried (-1 = none: the
+     * provider's own limit applied). Recorded at compose time so a cut
+     * names the budget that actually applied, even if /config changed
+     * while the round was in flight. */
+    long round_max_tokens;
     /* last_activity is the monotonic timestamp of the last wire byte (a
      * delta, a keep-alive comment, or the round's start); the deadline
      * seam compares it against the effective timeout. The stream-
@@ -1568,18 +1573,51 @@ static void round_reset(NmAgent *a)
  * result's message is always set (NmChatResult contract); this adds
  * the context the result can't know: which provider and, for auth
  * failures against a keyed provider with no key configured, the env
- * variable that would fix it. */
+ * variable that would fix it.
+ *
+ * An upstream refusal gets its LABEL before the envelope: the
+ * provider's display name, its error code, and whether the round
+ * billed the router's key or the user's own. The label reads the
+ * client's folded fields only — the raw body was parsed ONCE, at
+ * capture, and still rides the message untouched
+ * (docs/OPENROUTER-API.md §11). A router-level error carries no
+ * metadata, so its label is empty and the message is the plain
+ * `HTTP %d: <body>` it always was. */
 static void chat_failure(NmAgent *a, const NmChatResult *r, char *out,
                          size_t cap)
 {
-    size_t n = 0;
-    n += (size_t)snprintf(out + n, cap - n, "chat failed: %s",
-                          r->message[0] ? r->message : "unknown error");
+    char label[192];
+    size_t ln = 0;
+    label[0] = '\0';
+    if (r->meta.refusal_provider[0] || r->meta.refusal_code[0]) {
+        ln += (size_t)snprintf(label + ln, sizeof(label) - ln,
+                               "upstream %s refused",
+                               r->meta.refusal_provider[0]
+                                   ? r->meta.refusal_provider
+                                   : "provider");
+        if (r->meta.refusal_code[0] && r->meta.refusal_byok >= 0)
+            ln += (size_t)snprintf(label + ln, sizeof(label) - ln,
+                                   " (%s, %s)", r->meta.refusal_code,
+                                   r->meta.refusal_byok
+                                       ? "your own key"
+                                       : "the router's key");
+        else if (r->meta.refusal_code[0])
+            ln += (size_t)snprintf(label + ln, sizeof(label) - ln, " (%s)",
+                                   r->meta.refusal_code);
+        else if (r->meta.refusal_byok >= 0)
+            ln += (size_t)snprintf(label + ln, sizeof(label) - ln, " (%s)",
+                                   r->meta.refusal_byok ? "your own key"
+                                                        : "the router's key");
+        snprintf(label + ln, sizeof(label) - ln, ": ");
+    }
+
+    size_t n = (size_t)snprintf(out, cap, "chat failed: %s%s", label,
+                                r->message[0] ? r->message : "unknown error");
     if (r->status == NM_CHAT_ERR_AUTH && (!a->api_key || !*a->api_key) &&
         a->provider->needs_auth(a->provider, a->base_url) &&
         a->provider->env_key) {
         const char *ek = a->provider->env_key(a->provider);
-        if (ek)
+        if (ek && n < cap)
             snprintf(out + n, cap - n,
                      " (no API key set — export %s)", ek);
     }
@@ -1952,6 +1990,9 @@ static int begin_round(NmAgent *a)
     double temperature = cfg ? nm_config_resolve_temperature(cfg) : -1.0;
     long max_tokens =
         cfg ? nm_config_resolve_int(cfg, NM_CFG_KEY_MAX_TOKENS, -1) : -1;
+    /* The round's cap, kept for the cut message: the fact the request
+     * carried, not a later store read. */
+    a->round_max_tokens = max_tokens;
 
     char wire_model[NM_MODEL_ID_MAX];
     const char *req_model = a->model;
@@ -1988,7 +2029,7 @@ static int begin_round(NmAgent *a)
         free(derived);
     }
     if (!a->stream) {
-        char msg[NM_CHAT_MSG_MAX + 64];
+        char msg[NM_CHAT_MSG_MAX + 224];
         chat_failure(a, &err, msg, sizeof(msg));
         set_error(a, msg);
         return -1;
@@ -2056,26 +2097,41 @@ static void session_account_round(NmAgent *a)
     a->sess_rounds++;
 }
 
-/* Was this round cut off by the model's OUTPUT limit? The wire spells it
- * `finish_reason: "length"` (the OpenAI-compatible wire every onboarded
- * provider speaks.
- * §3.5), matched without case so an upstream that shouts it is still
- * recognized, and exactly so a claim we have never seen ("lengthy") is
- * not. */
-static int round_was_cut(const NmChatResult *r)
+/* Is `word` the finish reason? Matched without case so an upstream
+ * that shouts it ("LENGTH") is still recognized, and exactly so a
+ * claim we have never seen ("lengthy") is not. */
+static int finish_reason_is(const char *fr, const char *word)
 {
-    static const char cut[] = "length";
-    const char *fr = r->finish_reason;
-    for (size_t i = 0; cut[i]; i++) {
+    size_t i = 0;
+    for (; word[i]; i++) {
         char c = fr[i];
         if (c == '\0')
             return 0;
         if (c >= 'A' && c <= 'Z')
             c = (char)(c - 'A' + 'a');
-        if (c != cut[i])
+        if (c != word[i])
             return 0;
     }
-    return fr[sizeof(cut) - 1] == '\0';
+    return fr[i] == '\0';
+}
+
+/* Was this round cut off by the model's OUTPUT limit? The wire spells it
+ * `finish_reason: "length"` (the OpenAI-compatible wire every onboarded
+ * provider speaks. §3.5). */
+static int round_was_cut(const NmChatResult *r)
+{
+    return finish_reason_is(r->finish_reason, "length");
+}
+
+/* Did the round end in a REFUSAL? The normalized reason is
+ * `content_filter`; OpenRouter relays the upstream's own word,
+ * `native_finish_reason: "refusal"`, on the same chunk. Either names
+ * the fact: a refusal that carries content is still a refusal (and is
+ * named, docs/OPENROUTER-API.md §10.5). */
+static int round_is_refusal(const NmChatResult *r)
+{
+    return finish_reason_is(r->finish_reason, "content_filter") ||
+           finish_reason_is(r->native_finish_reason, "refusal");
 }
 
 /* A VOID round: the provider answered, and the answer carried NOTHING —
@@ -2126,27 +2182,65 @@ static void void_round_reason(const NmChatResult *r, char *out, size_t cap)
  * that dump showed: eight rounds that stopped the turn with nothing
  * said and nothing shown.
  *
- * The human is told twice, in the same words: the warning channel (a
- * system error in the chat, stderr in ask mode) carries the wire's own
- * account of why the round was empty, and the turn's own error carries
- * the same reason, so an exit path that reads only the last error still
- * names it. */
+ * The cause is NAMED, not just relayed:
+ *  - a refusal (`content_filter` / native `refusal`) names itself; it is
+ *    not a wire failure and repeating the request meets the same filter;
+ *  - a cut by the output limit names the cap that applied and the store
+ *    key that raises it. A round whose whole budget went to its
+ *    reasoning trace is the common case (the human set max_tokens too
+ *    low): the error carries the value, the trace dies with the round
+ *    (a void round never enters the transcript), and a retry under the
+ *    same cap would reproduce the same cut, so none is offered;
+ *  - anything else falls back to the wire's own words.
+ *
+ * The human is told twice: the warning channel (a system error in the
+ * chat, stderr in ask mode) and the turn's own error, so an exit path
+ * that reads only the last error still names the cause. */
 static int void_round(NmAgent *a, const NmChatResult *r)
 {
     char reason[128];
     void_round_reason(r, reason, sizeof(reason));
 
-    if (a->on_warning) {
-        char msg[256];
+    char msg[NM_CHAT_MSG_MAX + 96];
+    if (round_is_refusal(r)) {
         snprintf(msg, sizeof(msg),
-                 "void round: the model produced no output (%s)", reason);
-        a->on_warning(msg, a->userdata);
+                 "the model refused this round: nothing was produced (%s)",
+                 reason);
+    } else if (round_was_cut(r)) {
+        char cap[64];
+        char fix[64];
+        if (a->round_max_tokens >= 0) {
+            snprintf(cap, sizeof(cap), "max_tokens = %ld",
+                     a->round_max_tokens);
+            snprintf(fix, sizeof(fix),
+                     "raise it with /config set max_tokens <n>");
+        } else {
+            snprintf(cap, sizeof(cap), "no max_tokens is set");
+            snprintf(fix, sizeof(fix),
+                     "set one with /config set max_tokens <n>");
+        }
+        if (a->reasoning_len > 0)
+            snprintf(msg, sizeof(msg),
+                     "the output limit cut the round while the model was "
+                     "still reasoning: the whole budget went to the trace, "
+                     "so no answer was written (%s, %s); %s",
+                     cap, reason, fix);
+        else
+            snprintf(msg, sizeof(msg),
+                     "the output limit cut the round before an answer (%s, "
+                     "%s); %s",
+                     cap, reason, fix);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "the model produced no output: no text, no tool call (%s)",
+                 reason);
     }
 
-    char msg[NM_CHAT_MSG_MAX + 96];
-    snprintf(msg, sizeof(msg),
-             "the model produced no output: no text, no tool call (%s)",
-             reason);
+    if (a->on_warning) {
+        char warn[NM_CHAT_MSG_MAX + 112];
+        snprintf(warn, sizeof(warn), "void round: %s", msg);
+        a->on_warning(warn, a->userdata);
+    }
     set_error(a, msg);
     return -1;
 }
@@ -2163,7 +2257,7 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
             a->on_credit_fold(u, &r->meta, r->http_status, r->message,
                               a->userdata);
         }
-        char msg[NM_CHAT_MSG_MAX + 64];
+        char msg[NM_CHAT_MSG_MAX + 224];
         chat_failure(a, r, msg, sizeof(msg));
         set_error(a, msg);
         return -1;
@@ -2196,6 +2290,21 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
      * turn ends in a real error. */
     if (round_is_void(a))
         return void_round(a, r);
+
+    /* A refusal that carried content or a tool call is not void: the
+     * turn continues with what the model produced, and the human is
+     * told the round was refused. A refusal is never silent, whether
+     * or not it left an answer behind (docs/OPENROUTER-API.md §10.5). */
+    if (round_is_refusal(r) && a->on_warning) {
+        char reason[128];
+        char msg[256];
+        void_round_reason(r, reason, sizeof(reason));
+        snprintf(msg, sizeof(msg),
+                 "the model refused this round (%s); the turn continues "
+                 "with what it produced",
+                 reason);
+        a->on_warning(msg, a->userdata);
+    }
 
     /* A round the output limit cut short is incomplete by construction:
      * the model was still writing when the cap landed and nothing was

@@ -1098,8 +1098,10 @@ relying on the implicit hit.
   null`, and NO usage object anywhere in the response (observed when
   an upstream disliked probe filler text). The context gauge blanks
   for that round. §3.1's empty-round family does not cover a refusal
-  — a distinct finish_reason nevermore does not name anywhere today;
-  small open gap on nevermore's side.
+  — a distinct finish_reason. The agent names it instead of folding it into
+  the generic empty round: a void refusal ends the turn saying the model
+  refused, and a refusal that carries content keeps the turn with a warning
+  on the system channel.
 
 ### 10.6 The nevermore side
 
@@ -1295,11 +1297,16 @@ Reading it:
   geography, and they help only a model that has a non-Google host to land
   on (`google/gemini-*` ids are served by Google alone). Leaving the region
   or leaving the model is the fix.
-- **On nevermore's side nothing is parsed and nothing is added:**
-  `chat_failure` prepends `chat failed: ` to the provider's message, behind
-  it the client's own `HTTP %d: ` and the captured body, capped at
-  `NM_CHAT_MSG_MAX` (512) bytes. So the user reads
-  `chat failed: HTTP 400: {…}` with the one sentence that matters buried in
-  an escaped string three layers down. A geography refusal is a small open
-  gap of §10.5's kind: named nowhere, so the UI cannot say "blocked in your
-  region".
+- **On nevermore's side the envelope is folded ONCE, then labelled:** the
+  client parses the captured error body when it completes and folds
+  `metadata.provider_name`, `metadata.provider_error_code` and
+  `metadata.is_byok` into the round's meta; `chat_failure` prepends
+  `upstream <provider_name> refused (<code>, <the router's key | your own
+  key>):` before the client's existing `HTTP %d: ` and the raw body, capped at
+  `NM_CHAT_MSG_MAX` (512) bytes. The display path never parses the body
+  again. So the geography refusal now reads
+  `chat failed: upstream Google AI Studio refused (400, the router's key):
+  HTTP 400: {…}`: the region sentence still sits in the raw body, but the
+  fact that an upstream — not the router, a key or a model id — refused is
+  named first. The same label covers the 429's symbolic
+  `model_rate_limit_exceeded`.

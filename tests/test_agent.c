@@ -963,6 +963,283 @@ static void test_agent_void_round_ends_the_turn(void)
     ag_stop(s, sc.n_rounds);
 }
 
+/* The cut-by-limit case the generic void message hides: the whole
+ * budget went to the reasoning trace, so nothing was written, and the
+ * round is void. The error NAMES the cap that applied and the store key
+ * that raises it; the same cap on a retry reproduces the cut, so no
+ * retry is offered. */
+static void test_agent_void_round_cut_names_the_limit(void)
+{
+    reset_capture();
+    g_warn_calls = 0;
+    g_warn_text[0] = '\0';
+    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_MAX_TOKENS, "1024"), 0);
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"still working "
+        "through it\"},\"finish_reason\":null}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}"
+        "\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+    nm_agent_on_state(agent, cap_state);
+    nm_agent_on_warning(agent, cap_warning);
+
+    int rc = nm_agent_start(agent, "think hard", NULL, 0);
+    rc = agent_drive(s, agent, 2000);
+    ag_take(s);
+
+    ASSERT_EQ(rc, -1);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_ERROR);
+    ASSERT_EQ(g_n_requests, 1); /* not retried under the same cap */
+    ASSERT_EQ(g_warn_calls, 1);
+    ASSERT_TRUE(strstr(g_warn_text, "output limit") != NULL);
+    ASSERT_TRUE(strstr(g_warn_text, "max_tokens = 1024") != NULL);
+
+    /* The error names the cause, the cap's value and the way out — not
+     * the generic "produced no output" it used to fall back to. */
+    const char *err = nm_agent_last_error(agent);
+    ASSERT_NOT_NULL(err);
+    ASSERT_TRUE(strstr(err, "still reasoning") != NULL);
+    ASSERT_TRUE(strstr(err, "max_tokens = 1024") != NULL);
+    ASSERT_TRUE(strstr(err, "finish_reason: length") != NULL);
+    ASSERT_TRUE(strstr(err, "/config set max_tokens") != NULL);
+    ASSERT_TRUE(strstr(err, "produced no output") == NULL);
+
+    /* The partial trace dies with the void round: the session did not
+     * grow an assistant message. */
+    ASSERT_EQ(nm_session_len(nm_agent_session(agent)), (size_t)2);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_MAX_TOKENS);
+}
+
+/* The same cut with no local cap: the provider's own limit is named,
+ * and the fix is to set a budget rather than raise one. */
+static void test_agent_void_round_cut_without_a_local_cap(void)
+{
+    reset_capture();
+    g_warn_calls = 0;
+    g_warn_text[0] = '\0';
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}"
+        "\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_state(agent, cap_state);
+    nm_agent_on_warning(agent, cap_warning);
+
+    int rc = nm_agent_start(agent, "think hard", NULL, 0);
+    rc = agent_drive(s, agent, 2000);
+    ag_take(s);
+
+    ASSERT_EQ(rc, -1);
+    ASSERT_EQ(g_n_requests, 1);
+    const char *err = nm_agent_last_error(agent);
+    ASSERT_NOT_NULL(err);
+    ASSERT_TRUE(strstr(err, "no max_tokens is set") != NULL);
+    ASSERT_TRUE(strstr(err, "set one with /config set max_tokens") != NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+}
+
+/* A refusal is named, not folded into "produced no output": the
+ * provider answered and declined, so the wire's own words are
+ * `content_filter` and `refusal`, and a retry meets the same filter. */
+static void test_agent_void_round_refusal_names_the_refusal(void)
+{
+    reset_capture();
+    g_warn_calls = 0;
+    g_warn_text[0] = '\0';
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":"
+        "\"content_filter\",\"native_finish_reason\":\"refusal\"}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_state(agent, cap_state);
+    nm_agent_on_warning(agent, cap_warning);
+
+    int rc = nm_agent_start(agent, "say something", NULL, 0);
+    rc = agent_drive(s, agent, 2000);
+    ag_take(s);
+
+    ASSERT_EQ(rc, -1);
+    ASSERT_EQ(g_n_requests, 1);
+    ASSERT_EQ(g_warn_calls, 1);
+    ASSERT_TRUE(strstr(g_warn_text, "refused") != NULL);
+    const char *err = nm_agent_last_error(agent);
+    ASSERT_NOT_NULL(err);
+    ASSERT_TRUE(strstr(err, "refused") != NULL);
+    ASSERT_TRUE(strstr(err, "content_filter") != NULL);
+    ASSERT_TRUE(strstr(err, "native: refusal") != NULL);
+    ASSERT_TRUE(strstr(err, "produced no output") == NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+}
+
+/* A refusal that still produced text is not void: the turn continues
+ * with what it produced, and the round is named on the warning channel
+ * instead of passing in silence. */
+static void test_agent_refusal_with_content_is_named(void)
+{
+    reset_capture();
+    g_warn_calls = 0;
+    g_warn_text[0] = '\0';
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"I cannot help with "
+        "that.\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":"
+        "\"content_filter\",\"native_finish_reason\":\"refusal\"}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+    nm_agent_on_state(agent, cap_state);
+    nm_agent_on_warning(agent, cap_warning);
+
+    int rc = nm_agent_start(agent, "say something", NULL, 0);
+    rc = agent_drive(s, agent, 2000);
+    ag_take(s);
+
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(g_warn_calls, 1);
+    ASSERT_TRUE(strstr(g_warn_text, "refused") != NULL);
+    ASSERT_TRUE(strstr(g_warn_text, "content_filter") != NULL);
+
+    /* The refusal's own text is the round's answer and enters the
+     * session. */
+    const NmSession *sess = nm_agent_session(agent);
+    ASSERT_NOT_NULL(sess);
+    ASSERT_EQ(nm_session_len(sess), (size_t)3);
+    const NmSessionMessage *m = nm_session_get(sess, 2);
+    ASSERT_NOT_NULL(m);
+    ASSERT_EQ(m->role, NM_ROLE_ASSISTANT);
+    ASSERT_TRUE(m->content != NULL);
+    ASSERT_TRUE(strstr(m->content, "cannot help") != NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+}
+
+/* An upstream refusal (OpenRouter's error envelope with a `metadata`
+ * object, §11) is named before the raw body: the display name, the
+ * upstream's own code, and whether the round billed the router's key.
+ * The body still rides the message untouched, and it is parsed once. */
+static void test_agent_upstream_refusal_is_named(void)
+{
+    reset_capture();
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] = NULL;
+    static const char GEO_400_REPLY[] =
+        "HTTP/1.1 400 Bad Request\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"error\":{\"message\":\"Provider returned error\",\"code\":400,"
+        "\"metadata\":{\"raw\":\"{\\n  \\\"error\\\": {\\n    \\\"code\\\": "
+        "400,\\n    \\\"message\\\": \\\"User location is not supported for "
+        "the API use.\\\",\\n    \\\"status\\\": \\\"FAILED_PRECONDITION\\\""
+        "\\n  }\\n}\\n\",\"provider_name\":\"Google AI Studio\","
+        "\"is_byok\":false,\"provider_error_code\":\"400\"}},"
+        "\"user_id\":\"user_test\"}";
+    static const NmTsRound rs[] = {
+        { .reply = GEO_400_REPLY, .close_after_reply = 1 },
+    };
+    NmTsServer *s = nm_ts_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("openrouter");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_state(agent, cap_state);
+
+    int rc = nm_agent_start(agent, "hello", NULL, 0);
+    rc = agent_drive(s, agent, 2000);
+    ASSERT_EQ(rc, -1);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_ERROR);
+
+    const char *err = nm_agent_last_error(agent);
+    ASSERT_NOT_NULL(err);
+    ASSERT_TRUE(strstr(err, "chat failed: upstream Google AI Studio refused "
+                            "(400, the router's key): HTTP 400:") != NULL);
+    /* The raw body is untouched, including the upstream's own sentence
+     * (escaped inside `metadata.raw`). */
+    ASSERT_TRUE(strstr(err, "location is not supported") != NULL);
+    ASSERT_TRUE(strstr(err, "FAILED_PRECONDITION") != NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    nm_ts_stop(s);
+}
+
 /* The system message on the wire carries the AGENTS.md context: a
  * scratch project with an AGENTS.md, a .git marker at its root, and
  * the agent built from that working directory. The system role must
@@ -7740,6 +8017,11 @@ int main(void)
     RUN_TEST(test_agent_omits_tools_when_the_catalog_says_so);
     RUN_TEST(test_agent_connect_notice_names_the_family);
     RUN_TEST(test_agent_void_round_ends_the_turn);
+    RUN_TEST(test_agent_void_round_cut_names_the_limit);
+    RUN_TEST(test_agent_void_round_cut_without_a_local_cap);
+    RUN_TEST(test_agent_void_round_refusal_names_the_refusal);
+    RUN_TEST(test_agent_refusal_with_content_is_named);
+    RUN_TEST(test_agent_upstream_refusal_is_named);
     RUN_TEST(test_agent_system_message_carries_agents_md);
     RUN_TEST(test_agent_env_git_stage_lands_in_the_system_prompt);
     RUN_TEST(test_agent_env_stage_is_skipped_outside_a_repo);

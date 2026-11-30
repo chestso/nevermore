@@ -124,13 +124,16 @@ typedef struct NmOpenaiEndpoint
      * a hand-built endpoint (a unit test): the hook must tolerate it.
      * Set in openaicompat_preset, the ONE place every endpoint is born. */
     const NmProvider *provider;
-    /* Nonzero = this endpoint's response dialect carries the served
-     * upstream (a top-level `provider` on every chunk) and the tier
-     * (`service_tier` on the final one), and the client may read them
-     * into NmChatResult.meta (OpenRouter, docs/OPENROUTER-API.md §7.9).
-     * 0 = never read them: `provider` is a generic word, and another
-     * wire's means something else. Set only by the openrouter builder. */
-    int parse_served_meta;
+    /* Nonzero = this endpoint's RESPONSE dialect is OpenRouter's: the
+     * served upstream (a top-level `provider` on every chunk) and the
+     * tier (`service_tier` on the final one) may be read into
+     * NmChatResult.meta (§7.9), and a non-2xx error envelope's
+     * `error.metadata` object may be folded into the round's refusal
+     * facts before the raw body rides the message (§11). 0 = never
+     * read any of it: `provider` is a generic word, and another wire's
+     * error body has no such metadata. Set only by the openrouter
+     * builder. */
+    int parse_openrouter_meta;
     /* The reasoning-effort wire shape (NmEffortWire above): how the
      * request's reasoning_effort reaches the body. A tail field (the
      * struct's positional-initializer rule): set by the provider's

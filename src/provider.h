@@ -348,6 +348,18 @@ typedef struct NmRoundMeta
      * not reported. */
     char served_provider[NM_ROUND_META_STR_MAX];
     char service_tier[NM_ROUND_META_STR_MAX];
+    /* An UPSTREAM's refusal, folded from the error envelope's
+     * `metadata` object (OpenRouter, docs/OPENROUTER-API.md §11): the
+     * display name ("Google AI Studio"), the upstream's own error code
+     * (an HTTP status rendered as a string, "400", or a symbolic word,
+     * "model_rate_limit_exceeded"), and whether the round billed the
+     * user's own key. Empty = the error was the router's own (no
+     * metadata object) or the provider has no such envelope; a label
+     * reads these fields and never parses the error body again.
+     * refusal_byok is -1 when not reported, else 0/1. */
+    char refusal_provider[NM_ROUND_META_STR_MAX];
+    char refusal_code[NM_ROUND_META_STR_MAX];
+    int refusal_byok;
 } NmRoundMeta;
 
 /* A chat call's outcome. message is ALWAYS set when status is an
