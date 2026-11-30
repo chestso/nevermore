@@ -8,11 +8,39 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <direct.h>
+#define test_getcwd _getcwd
+#else
+#include <unistd.h>
+#define test_getcwd getcwd
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define TEST_HELPERS_UNUSED __attribute__((unused))
 #else
 #define TEST_HELPERS_UNUSED
 #endif
+
+/* The worker helper built next to this test binary. Absolute (from the
+ * test's startup cwd) because app tests chdir to their scratch dir before
+ * spawning a tool. Automake runs tests with cwd = build/tests. */
+static TEST_HELPERS_UNUSED int test_worker_path(char *out, size_t cap)
+{
+    if (!out || cap < 32 || !test_getcwd(out, (int)cap))
+        return -1;
+    const char *name =
+#ifdef _WIN32
+        "\\test_tool_worker.exe";
+#else
+        "/test_tool_worker";
+#endif
+    size_t n = strlen(out);
+    if (n + strlen(name) + 1 > cap)
+        return -1;
+    strcpy(out + n, name);
+    return 0;
+}
 
 static TEST_HELPERS_UNUSED int test_pass_count = 0;
 static TEST_HELPERS_UNUSED int test_fail_count = 0;

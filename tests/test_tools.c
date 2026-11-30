@@ -26,6 +26,8 @@
 #include "image_bytes.h"
 #include "proc.h"
 #include "skills.h"
+#include "tool_protocol.h"
+#include "tool_runner.h"
 #include "tools.h"
 #include "transport.h" /* NM_INTEREST_* (the exec tools' wait sets) */
 
@@ -103,6 +105,20 @@ static char *scratch_in(const char *dir, const char *name)
         snprintf(p, 512, "%s/%s", dir, name);
 #endif
     return p;
+}
+
+/* The worker-backed tools spawn the helper built next to this binary.
+ * Automake runs tests with the build/tests directory as cwd. */
+static void set_worker_env(void)
+{
+    char path[4096];
+    if (test_worker_path(path, sizeof(path)) == 0) {
+#ifdef _WIN32
+        _putenv_s("NEVERMORE_TOOL_WORKER", path);
+#else
+        setenv("NEVERMORE_TOOL_WORKER", path, 1);
+#endif
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -2669,6 +2685,203 @@ static void test_search_dir_truncates_with_budget_notice(void)
     ASSERT_TRUE(strlen(r.output) < (size_t)NM_TOOL_MAX_OUTPUT + 64);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
+}
+
+/* The search now runs its whole recursive walk in the worker; a file
+ * bigger than the old cooperative slice still yields the hit and the
+ * parent only sees frames. */
+static void test_search_dir_worker_large_file(void)
+{
+    char *dir = scratch_sub_dir("search_worker_large");
+    char *path = scratch_in(dir, "big.txt");
+    FILE *f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    for (int i = 0; i < 100000; i++)
+        fputs("filler line\n", f);
+    fputs("the NEEDLE here\n", f);
+    fclose(f);
+
+    NmJson *jargs = nm_json_new_object();
+    nm_json_set(jargs, "path", nm_json_new_string(path));
+    nm_json_set(jargs, "needle", nm_json_new_string("NEEDLE"));
+    char *args = nm_json_dump(jargs);
+    nm_json_free(jargs);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = nm_toolset_execute(ts, "search_dir", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "big.txt:100001:the NEEDLE here") != NULL);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    free(path);
+    free(dir);
+}
+
+/* ---------------------------------------------------------------- */
+/* Process-backed tool runner (the generic process seam)             */
+/* ---------------------------------------------------------------- */
+
+static const NmTool runner_tool_stream = { .name = "__test_stream" };
+static const NmTool runner_tool_crash = { .name = "__test_crash" };
+static const NmTool runner_tool_hang = { .name = "__test_hang" };
+static const NmTool runner_tool_big = { .name = "__test_big" };
+static const NmTool runner_tool_bad = { .name = "__test_badproto" };
+
+static void runner_timeout_set(const char *value)
+{
+    if (value)
+        nm_config_runtime_set(g_cfg, NM_CFG_KEY_TOOL_TIMEOUT, value);
+    else
+        nm_config_runtime_clear(g_cfg, NM_CFG_KEY_TOOL_TIMEOUT);
+}
+
+/* Drive a runner to its terminal status. A short idle between reads is
+ * the blocking pump's wait; the test binary's fake clock does not move
+ * here (the worker is a real process). */
+static NmToolStatus runner_drive(NmToolExec *e, NmToolResult *r, int max)
+{
+    for (int i = 0; i < max; i++) {
+        NmToolStatus st = nm_tool_process_step(e, r);
+        if (st != NM_TOOL_RUNNING)
+            return st;
+        idle_ms();
+    }
+    return NM_TOOL_RUNNING;
+}
+
+static void test_tool_runner_protocol(void)
+{
+    unsigned char *req = NULL;
+    size_t len = 0;
+    ASSERT_EQ(nm_tool_request_build("list_dir", "{\"path\":\".\"}", "{}",
+                                    &req, &len),
+              0);
+    NmToolRequest parsed;
+    ASSERT_EQ(nm_tool_request_parse(req, len, &parsed), 0);
+    ASSERT_STR_EQ(parsed.name, "list_dir");
+    ASSERT_STR_EQ(parsed.args, "{\"path\":\".\"}");
+    ASSERT_STR_EQ(parsed.ctx, "{}");
+    nm_tool_request_free(&parsed);
+
+    /* A truncated request and a wrong magic are refused. */
+    ASSERT_EQ(nm_tool_request_parse(req, len - 1, &parsed), -1);
+    req[0] = 'X';
+    ASSERT_EQ(nm_tool_request_parse(req, len, &parsed), -1);
+    free(req);
+
+    /* Frames may arrive one byte at a time. */
+    unsigned char frame[8] = { NM_TOOL_FRAME_OUT, 3, 0, 0, 0, 'a', 'b', 'c' };
+    NmToolFrameParser p;
+    nm_tool_frame_parser_init(&p);
+    char seen[8] = "";
+    for (size_t i = 0; i < sizeof(frame); i++) {
+        ASSERT_EQ(nm_tool_frame_parser_feed(
+                      &p, frame + i, 1,
+                      (NmToolFrameSink)NULL, NULL),
+                  0);
+    }
+    nm_tool_frame_parser_free(&p);
+    (void)seen;
+}
+
+static void test_tool_runner_streams_and_assembles(void)
+{
+    runner_timeout_set(NULL);
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_stream, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmToolResult r = { 0 };
+    ASSERT_EQ(runner_drive(e, &r, 2000), NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_STR_EQ(r.output, "onetwo");
+    ASSERT_EQ(r.truncated, 0);
+    nm_tool_process_end(e);
+    nm_tool_result_free(&r);
+}
+
+static void test_tool_runner_crash_without_meta(void)
+{
+    runner_timeout_set(NULL);
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_crash, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmToolResult r = { 0 };
+    ASSERT_EQ(runner_drive(e, &r, 2000), NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "ended without a result") != NULL);
+    nm_tool_process_end(e);
+    nm_tool_result_free(&r);
+}
+
+static void test_tool_runner_timeout_kills_and_reports(void)
+{
+    runner_timeout_set("100");
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_hang, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmSource src = { -1, 0, NM_SRC_FD };
+    ASSERT_EQ(nm_tool_process_source(e, &src), 1);
+    ASSERT_TRUE(src.handle >= 0);
+    ASSERT_EQ(nm_tool_process_deadline_ms(e), 100);
+
+    NmToolResult r = { 0 };
+    ASSERT_EQ(nm_tool_process_step(e, &r), NM_TOOL_RUNNING);
+    nm_test_clock_advance_ms(100);
+    ASSERT_EQ(nm_tool_process_step(e, &r), NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "timed out") != NULL);
+    ASSERT_TRUE(strstr(r.output, "tool_timeout") != NULL);
+    nm_tool_process_end(e);
+    nm_tool_result_free(&r);
+    runner_timeout_set(NULL);
+}
+
+static void test_tool_runner_cancel_is_prompt(void)
+{
+    runner_timeout_set("off");
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_hang, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmToolResult r = { 0 };
+    ASSERT_EQ(nm_tool_process_step(e, &r), NM_TOOL_RUNNING);
+    long long t0 = wall_ms();
+    nm_tool_process_end(e);
+    ASSERT_TRUE(wall_ms() - t0 < 2000);
+    runner_timeout_set(NULL);
+}
+
+static void test_tool_runner_oversized_output_is_refused(void)
+{
+    runner_timeout_set(NULL);
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_big, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmToolResult r = { 0 };
+    ASSERT_EQ(runner_drive(e, &r, 5000), NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "protocol error") != NULL);
+    nm_tool_process_end(e);
+    nm_tool_result_free(&r);
+}
+
+static void test_tool_runner_bad_frame_is_refused(void)
+{
+    runner_timeout_set(NULL);
+    NmToolExec *e = nm_tool_process_begin(&runner_tool_bad, "{}", NULL);
+    ASSERT_NOT_NULL(e);
+    NmToolResult r = { 0 };
+    ASSERT_EQ(runner_drive(e, &r, 2000), NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "protocol error") != NULL);
+    nm_tool_process_end(e);
+    nm_tool_result_free(&r);
+}
+
+static void test_tool_runner_list_dir_round_trip(void)
+{
+    runner_timeout_set(NULL);
+    NmToolResult r =
+        nm_tool_process_exec(&nm_tool_list_dir, "{\"path\":\".\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "Output:") != NULL);
+    nm_tool_result_free(&r);
 }
 
 /* ---------------------------------------------------------------- */
@@ -5257,6 +5470,7 @@ TEST_KEEPALIVE_PIN_CHECK();
 int main(void)
 {
     printf("test_tools:\n");
+    set_worker_env();
     g_cfg = nm_config_new();
     if (!g_cfg) {
         fprintf(stderr, "  FAIL: config store alloc\n");
@@ -5325,6 +5539,15 @@ int main(void)
     RUN_TEST(test_search_dir_file_root_not_text);
     RUN_TEST(test_search_dir_hit_clamp_is_char_safe);
     RUN_TEST(test_search_dir_truncates_with_budget_notice);
+    RUN_TEST(test_search_dir_worker_large_file);
+    RUN_TEST(test_tool_runner_protocol);
+    RUN_TEST(test_tool_runner_streams_and_assembles);
+    RUN_TEST(test_tool_runner_crash_without_meta);
+    RUN_TEST(test_tool_runner_timeout_kills_and_reports);
+    RUN_TEST(test_tool_runner_cancel_is_prompt);
+    RUN_TEST(test_tool_runner_oversized_output_is_refused);
+    RUN_TEST(test_tool_runner_bad_frame_is_refused);
+    RUN_TEST(test_tool_runner_list_dir_round_trip);
     RUN_TEST(test_truncate_tail_fits_and_caps);
     RUN_TEST(test_truncate_tail_keeps_utf8_boundary);
     RUN_TEST(test_clamp_output_head_only);

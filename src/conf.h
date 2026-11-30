@@ -239,6 +239,14 @@ extern "C" {
  * default NM_RUN_COMMAND_TIMEOUT_MS_DEFAULT; the tool resolves it at
  * the point of use. Env spelling: NEVERMORE_RUN_COMMAND_TIMEOUT_MS. */
 #define NM_CFG_KEY_RUN_COMMAND_TIMEOUT "run_command_timeout"
+/* The generic tool-worker budget, in ms: how long a file/list/search/
+ * skills tool process may run before the parent kills it (one-shot
+ * workers have no output to reset an inactivity clock). A positive
+ * decimal or `off` (no budget). Built-in default
+ * NM_TOOL_TIMEOUT_MS_DEFAULT; the runner resolves it at spawn. Env
+ * spelling: NEVERMORE_TOOL_TIMEOUT_MS. Jobs and run_command keep their
+ * own windows. */
+#define NM_CFG_KEY_TOOL_TIMEOUT "tool_timeout"
 /* write_stdin's EMPTY-POLL ceiling, in ms: a pure background poll
  * (write_stdin with no input) waits 5 s up to this. Codex's shape
  * splits the write_stdin window by mode — a non-empty write caps at
@@ -668,6 +676,18 @@ void nm_config_bind_model(NmConfig *c, const char *cli_model);
  * Returns 0 on success, -1 for an unknown key or an invalid value. */
 int nm_config_runtime_set(NmConfig *c, const char *key, const char *value);
 void nm_config_runtime_clear(NmConfig *c, const char *key); /* NULL = all */
+
+/* Tool-worker snapshots. export_values serializes every base key's
+ * RESOLVED value (the runtime layer included) as one JSON object; a
+ * worker imports that into a config store with no file I/O, so the tool
+ * sees the same values /config and the env produced. runtime_export is
+ * the delta half: only keys set in the RUNTIME layer (the worker's own
+ * latch changes), which runtime_apply folds back into the parent store.
+ * NULL on OOM; import NULL on malformed JSON/OOM. */
+char *nm_config_export_values(const NmConfig *c);
+NmConfig *nm_config_import_values(const char *json);
+char *nm_config_runtime_export(const NmConfig *c);
+int nm_config_runtime_apply(NmConfig *c, const char *json);
 
 /* The process-global store. The machinery is process-global (the
  * walk, the probe) but receives no config handle, so main.c installs

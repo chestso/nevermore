@@ -94,10 +94,12 @@ EXTRA_DIST = \
 if HOST_WINDOWS
 TOOLS_SPAWN_SOURCE = tools_spawn_w32.c os_compat_w32.c
 PROCESS_SOURCE = proc_w32.c
+TOOL_PROC_SOURCE = tool_proc_w32.c
 MENTION_SOURCE_OS = mention_source_w32.c
 else
 TOOLS_SPAWN_SOURCE = tools_spawn_posix.c
 PROCESS_SOURCE = proc_posix.c
+TOOL_PROC_SOURCE = tool_proc_posix.c
 MENTION_SOURCE_OS = mention_source_posix.c
 endif
 
@@ -173,6 +175,13 @@ nevermore_SOURCES = \
     tools_file.c \
     tools_websearch.c \
     tools_exec.c \
+    tool_protocol.h \
+    tool_protocol.c \
+    tool_runner.h \
+    tool_runner.c \
+    tool_worker.h \
+    tool_worker.c \
+    $(TOOL_PROC_SOURCE) \
     proc.h \
     proc_internal.h \
     proc.c \

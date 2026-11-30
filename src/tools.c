@@ -273,6 +273,16 @@ int nm_tool_run_command_timeout_ms(void)
              : NM_RUN_COMMAND_TIMEOUT_MS_DEFAULT;
 }
 
+/* The generic worker budget (tools.h): the store's `tool_timeout` key,
+ * resolved at the point of use; 0 = `off`. */
+int nm_tool_timeout_ms(void)
+{
+    NmConfig *c = nm_config_store();
+    return c ? nm_config_resolve_duration_ms(
+                   c, NM_CFG_KEY_TOOL_TIMEOUT, NM_TOOL_TIMEOUT_MS_DEFAULT)
+             : NM_TOOL_TIMEOUT_MS_DEFAULT;
+}
+
 NmToolset *nm_toolset_new_defaults(void)
 {
     NmToolset *ts = nm_toolset_new();

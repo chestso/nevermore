@@ -177,6 +177,13 @@ char *nm_skill_body(const NmSkill *sk, size_t *len);
  * (~/.agents/skills). Never point a test at the real home directory. */
 void nm_skills_set_global_dir(const char *dir);
 
+/* Tool-worker snapshot: the parent's winning entries (name + directory)
+ * as JSON, and the inverse for the worker's load_skill. Hex-encoded
+ * strings keep non-UTF-8 directory bytes exact. Export returns heap text
+ * (NULL on OOM); import returns NULL on malformed JSON/OOM. */
+char *nm_skills_export(const NmSkills *s);
+NmSkills *nm_skills_import(const char *json);
+
 #ifdef __cplusplus
 }
 #endif

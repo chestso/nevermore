@@ -423,8 +423,9 @@ int nm_agent_turn(NmAgent *a, const char *user_input,
  *                              handle -1 when idle
  *   nm_agent_step(a)           one pull: deltas/tool events fire from
  *                              inside; a completed round transitions
- *                              the state machine (tool execution is
- *                              synchronous inside the step). Returns
+ *                              the state machine (tool work runs in a
+ *                              worker/job process; the step drains its
+ *                              source or enforces its budget). Returns
  *                              0 = keep going (more steps later),
  *                              -1 = fatal (state ERROR). The caller
  *                              re-checks state/source each step.

@@ -2331,10 +2331,12 @@ void nm_chat_app_step(NmChatApp *app)
      * the step's other units. */
     report_family_skips(app);
     /* Drive the agent's steps, flushing between them. A step that
-     * leaves the agent waiting on I/O (its stream fd is live) ends the
-     * loop; the tool phase has no fd, so its announce/execute steps
-     * run here back-to-back — each flush renders one call's plan
-     * before that call executes, and its result right after it. */
+     * leaves the agent waiting on I/O (its stream fd, a worker's
+     * response pipe, or a job handle) ends the loop; the runtime then
+     * services the spinner's own clock and the tty until that source
+     * fires. A finished tool result or a failed worker with no source
+     * is stepped again here, back-to-back, so its result row commits
+     * with the step that produced it. */
     for (;;) {
         NmAgentState st = nm_agent_state(app->agent);
         if (st != NM_AGENT_STREAMING && st != NM_AGENT_RUNNING_TOOL)
@@ -2342,11 +2344,11 @@ void nm_chat_app_step(NmChatApp *app)
         nm_agent_step(app->agent); /* 0 / -1; -1 printed via on_state(ERROR) */
         report_family_skips(app);
         tui_runtime_flush(app->rt);
-        /* The AGENT's own source decides, never a fetch's: the tool
-         * phase is exactly the moment the agent has NO source, and a
-         * fetch's socket is not the agent's to wait on — reading it as
-         * such would end the loop before the tool ran, with nothing
-         * left to resume the turn. */
+        /* The AGENT's own source decides, never a fetch's: a worker's
+         * response pipe or a job handle is the agent's to wait on, and
+         * a fetch's socket is not — reading it as such would end the
+         * loop before the tool ran, with nothing left to resume the
+         * turn. */
         NmSource src = nm_agent_source(app->agent);
         if (src.handle >= 0 && src.flags)
             return; /* waiting on the stream; the loop will call us back */

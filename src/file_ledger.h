@@ -100,6 +100,17 @@ void nm_file_ledger_note_write(NmFileLedger *l, const char *path);
 /* Live records (tests / diagnostics). */
 size_t nm_file_ledger_count(const NmFileLedger *l);
 
+/* Session state across a tool-worker process (tool_protocol.h): export
+ * the whole bounded table as JSON, import it back, and replace a
+ * parent-owned ledger with an imported one. Paths are hex-encoded so the
+ * exact bytes survive; the 64-bit facts ride as decimal/hex strings
+ * (JSON numbers are doubles). Export returns heap text or NULL; import
+ * returns a fresh ledger or NULL on malformed input/OOM; assign returns
+ * 0 on success and leaves dst untouched on failure. */
+char *nm_file_ledger_export(const NmFileLedger *l);
+NmFileLedger *nm_file_ledger_import(const char *json);
+int nm_file_ledger_assign(NmFileLedger *dst, const NmFileLedger *src);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,7 +15,7 @@
  * readiness object travels as an NmSource handle (intptr_t) and its
  * kind is NM_SRC_*.
  *
- * The async tool seam (NmTool.begin/step/source/deadline_ms) drives
+ * The tool execution seam (NmTool.begin/step/source/deadline_ms) drives
  * nm_proc_drain and nm_proc_take_output; a job outlives the tool call
  * that started it, so its handle stays subscribed to the event loop (or
  * the child blocks on a full pipe).

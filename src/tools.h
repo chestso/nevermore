@@ -14,7 +14,7 @@
 
 #include "file_ledger.h" /* NmFileVerdict: the file ledger's answer */
 #include "skills.h"      /* NmSkills: the registry load_skill answers from */
-#include "transport.h"   /* NmSource: what an async tool waits on */
+#include "transport.h"   /* NmSource: what a process-backed tool waits on */
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +35,12 @@ typedef struct NmTool NmTool;
  * userdata pointer reinterpreted as a string (which is what it used to
  * be: any UI that passed its own userdata silently became the tools'
  * cwd). */
+/* Which pieces of the parent's state the worker request must carry. A
+ * worker only receives what it declares; the file tools take the ledger,
+ * load_skill the registry, everyone the resolved config values. */
+#define NM_TOOL_CTX_LEDGER 1u
+#define NM_TOOL_CTX_SKILLS 2u
+
 typedef struct NmToolCtx
 {
     const char *workdir;  /* borrowed; NULL = the process cwd */
@@ -164,10 +170,12 @@ typedef void (*NmToolCallback)(const NmTool *tool, const char *args_json,
                                NmToolEvent event, const NmToolResult *result,
                                long image_id, void *userdata);
 
-/* Optional asynchronous execution (spawn-based tools). When a tool sets
- * begin, the agent drives begin/step/source/end instead of execute, so
- * a long-running tool never blocks the event loop (the spinner keeps
- * ticking, the child's output pipe is a subscribed source). */
+/* Process-backed execution. A migrated tool points its vtable at the
+ * one generic runner (tool_runner.h): the parent spawns the hidden
+ * `__tool` worker, polls its response pipe, and the worker runs the
+ * tool's synchronous `run` body. The parent never executes tool logic;
+ * the job tools keep their generic process runner. The old per-tool
+ * begin/step/source/deadline_ms implementations are gone. */
 typedef struct NmToolExec NmToolExec;
 
 /* Lead glyph for a tool that omits its own emoji (defensive; every
@@ -187,8 +195,9 @@ typedef struct NmToolWire
     char params_schema[NM_TOOL_WIRE_SCHEMA_MAX]; /* "" = the static one */
 } NmToolWire;
 
-/* One tool: name, JSON schema for the provider, an executor, and an
- * optional async executor (see above). */
+/* One tool: name, JSON schema for the provider, the process execution
+ * protocol, and (for a worker-backed tool) the synchronous body the
+ * hidden worker runs. */
 typedef struct NmTool
 {
     const char *name;          /* wire name, e.g. "read_file" */
@@ -200,34 +209,47 @@ typedef struct NmTool
                                 * (nm_toolset_to_json reads only name,
                                 * description, params_schema). */
     const char *params_schema; /* JSON Schema for "parameters", or NULL */
+    /* Blocking/direct-caller entry. Worker tools point this at the generic
+     * spawn+pump (tool_runner.h); the job family at its process-control
+     * pump. It is never the agent's path when begin is set. */
     NmToolResult (*execute)(const NmTool *tool, const char *args_json,
                             const NmToolCtx *ctx);
-    /* Async path (NULL for synchronous tools). begin returns a handle,
-     * or NULL to fall back to execute (bad args / spawn failure).
-     * source reports what the step is waiting on right now (object +
-     * interest bits + what the object IS); step fills *out and returns
-     * NM_TOOL_OK / NM_TOOL_ERR when finished (NM_TOOL_RUNNING while it
-     * is still working); end frees the handle. */
+    /* Worker-side entry: the synchronous body the hidden `__tool` process
+     * runs. NULL for tools whose work is a parent-owned process job. The
+     * parent never calls this. */
+    NmToolResult (*run)(const char *args_json, NmToolCtx *ctx);
+    /* Which parent-side state the worker request carries. */
+    unsigned ctx_flags;
+    /* Parent-side setup before the worker spawns (web_search's
+     * endpoint-change latch reset). NULL = nothing. */
+    void (*prepare)(void);
+    /* Parent-side total budget override (web_search's searxng_timeout),
+     * or NULL for the generic tool_timeout. */
+    int (*timeout_ms)(void);
+    /* Parent-side latch to apply when that budget kills the worker
+     * (web_search's reachability cache). NULL = nothing. */
+    void (*on_timeout)(void);
+    /* The process execution protocol. Every worker-backed tool points all
+     * five at the one generic runner (tool_runner.h); the job family points
+     * them at its one process-control runner. A tool never implements its
+     * own scheduling. begin returns a handle (NULL = OOM/refusal handled
+     * by the caller), step fills *out and returns NM_TOOL_OK / NM_TOOL_ERR
+     * when finished (NM_TOOL_RUNNING while it is still working), source
+     * names the live wait target, deadline_ms is the budget, end frees. */
     NmToolExec *(*begin)(const NmTool *tool, const char *args_json,
                          const NmToolCtx *ctx);
     NmToolStatus (*step)(NmToolExec *e, NmToolResult *out);
-    /* The live wait source while a step is draining: fills *out and
-     * returns 1 when there is one, 0 when the tool has nothing to wait
-     * on (e.g. a synchronous phase).  The kind is the tool's to declare
-     * because only it knows what its handle names — a POSIX child's
-     * output pipe is a descriptor, a Windows job's readiness object is
-     * a waitable HANDLE, an HTTP tool's socket is a SOCKET — and the
-     * agent hands the whole triple to the event loop.  NULL means the
-     * tool never waits. */
+    /* The live wait source while a step is draining: the worker's
+     * response pipe (the generic runner) or a job's readiness handle (the
+     * job runner). The kind says whether the handle is a descriptor or a
+     * waitable HANDLE; the agent hands the whole triple to the event
+     * loop. NULL means the tool never waits. */
     int (*source)(NmToolExec *e, NmSource *out);
     /* Milliseconds until this live exec wants a step even though no fd
-     * is ready (a tool-side deadline, e.g. an HTTP request timeout or a
-     * job yield window), or -1 for "purely readiness-driven".
-     * NM_INTEREST-driven waits only wake the loop on fd activity, so a
-     * silent peer (an accepted connection that never answers; a spawned
-     * job that never prints) would otherwise never be re-stepped.
-     * The agent folds this into nm_agent_next_timeout_ms so the
-     * runtime's tick can drive the step; NULL means -1. */
+     * is ready (the worker's tool_timeout/searxng_timeout, or a job's yield
+     * window), or -1 for "purely readiness-driven". The agent folds this
+     * into nm_agent_next_timeout_ms so the runtime's tick can drive the
+     * step; NULL means -1. */
     int (*deadline_ms)(const NmToolExec *e);
     void (*end)(NmToolExec *e);
     /* Optional: fill the wire description (and the parameter schema,
@@ -302,8 +324,8 @@ char *nm_tool_plan(const char *name, const char *args_json);
  * old_string, new_string), list_dir(path), search_dir(path, needle) —
  * literal scan, no regex, over a directory tree or a single file;
  * run_command(cmd) — portable spawn (posix_spawn / CreateProcessW);
- * web_search(query) — a local SearXNG instance over HTTP (one async
- * step machine, see tools_websearch.c) */
+ * web_search(query) — a local SearXNG instance over HTTP (a blocking
+ * worker, see tools_websearch.c) */
 NmToolset *nm_toolset_new_defaults(void);
 
 /* Register the Agent Skills activation tool (load_skill) when this
@@ -379,6 +401,17 @@ int nm_tool_run_command_timeout_ms(void);
  * tool; a poll is never unbounded (the job's own exit is the other way
  * out). */
 #define NM_POLL_TIMEOUT_MS_DEFAULT 300000
+
+/* The generic tool-worker budget in ms: how long a tool process may run
+ * without finishing (one-shot file/list/search/skills tools) before the
+ * parent kills it. Resolved from the store's `tool_timeout` key at the
+ * point of use: >0 = that many ms, 0 = `off` (no budget), the built-in
+ * default when unset or no store is installed. Jobs keep their own yield
+ * and poll windows; run_command keeps its inactivity key. */
+#define NM_TOOL_TIMEOUT_MS_DEFAULT 300000
+
+/* The effective worker budget (ms, >0) or 0 for `off`. */
+int nm_tool_timeout_ms(void);
 
 /* Portable process spawn: run a command, capture stdout+stderr, report
  * exit status. Used by tests too. (Long-lived process jobs live in

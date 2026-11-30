@@ -54,6 +54,7 @@
 #include "image_bytes.h"
 #include "size.h"
 #include "skills.h"
+#include "tool_runner.h"
 #include "tools.h"
 
 #include "tools_internal.h"
@@ -1815,6 +1816,13 @@ static NmToolResult list_dir_exec(const NmTool *tool, const char *args_json,
     return r;
 }
 
+/* Worker-side entry for list_dir: the same synchronous body the parent
+ * used to run in-process. The hidden `__tool` process calls it. */
+static NmToolResult list_dir_run(const char *args_json, NmToolCtx *ctx)
+{
+    return list_dir_exec(NULL, args_json, ctx);
+}
+
 /* ---------------------------------------------------------------- */
 /* search_dir                                                        */
 /* ---------------------------------------------------------------- */
@@ -2278,7 +2286,13 @@ const NmTool nm_tool_list_dir = {
     .description = "List directory entries (directories suffixed with /)",
     .emoji = "📂",
     .params_schema = list_dir_schema,
-    .execute = list_dir_exec,
+    .execute = nm_tool_process_exec,
+    .run = list_dir_run,
+    .begin = nm_tool_process_begin,
+    .step = nm_tool_process_step,
+    .source = nm_tool_process_source,
+    .deadline_ms = nm_tool_process_deadline_ms,
+    .end = nm_tool_process_end,
 };
 const NmTool nm_tool_search_dir = {
     .name = "search_dir",

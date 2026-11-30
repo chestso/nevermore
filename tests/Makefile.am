@@ -37,7 +37,8 @@ check_PROGRAMS = \
     test_sysout \
     test_credit \
     test_shell_ui \
-    test_chat_app
+    test_chat_app \
+    test_tool_worker
 
 AM_CPPFLAGS = \
     -I$(top_srcdir)/src \
@@ -136,7 +137,7 @@ test_authinfo_CFLAGS = $(TEST_CFLAGS)
 
 # Central config (user file + runtime shadow layer): pure C, no boba,
 # no network, no registry (the provider-name validator is a hook).
-test_config_SOURCES = test_config.c ../src/conf.c
+test_config_SOURCES = test_config.c ../src/conf.c ../src/json.c
 test_config_CFLAGS = $(TEST_CFLAGS)
 
 # The command line (src/args.c): the verb position, the flags, the
@@ -270,7 +271,7 @@ test_openai_client_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
 # cert (system trust must reject it). Live probe is manual
 # (NM_LIVE_TLS=1), never in make check.
 test_tls_SOURCES = test_tls.c ../src/clock.c ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c \
-    ../src/conf.c \
+    ../src/conf.c ../src/json.c \
     $(TEST_TLS_SOURCE)
 test_tls_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_tls_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
@@ -286,13 +287,13 @@ test_session_CFLAGS = $(TEST_CFLAGS)
 # Context: AGENTS.md discovery + system-prompt assembly (pure C,
 # links context.c only — no network, no boba).
 test_context_SOURCES = test_context.c ../src/context.c ../src/reminder.c \
-    ../src/skills.c ../src/conf.c
+    ../src/skills.c ../src/conf.c ../src/json.c
 test_context_CFLAGS = $(TEST_CFLAGS)
 
 # Skills: Agent Skills discovery (the open SKILL.md format) — scratch
 # trees only, no network, no boba. The store rides along because the
 # `skills` key is resolved from it at the point of use.
-test_skills_SOURCES = test_skills.c ../src/skills.c ../src/conf.c
+test_skills_SOURCES = test_skills.c ../src/skills.c ../src/conf.c ../src/json.c
 test_skills_CFLAGS = $(TEST_CFLAGS)
 
 # Tools: registry + schemas + file tools + spawn (canned temp files).
@@ -300,10 +301,15 @@ test_skills_CFLAGS = $(TEST_CFLAGS)
 if HOST_WINDOWS
 TOOLS_SPAWN_SOURCE = ../src/tools_spawn_w32.c ../src/os_compat_w32.c
 PROCESS_SOURCE = ../src/proc_w32.c
+TOOL_PROC_SOURCE = ../src/tool_proc_w32.c
 else
 TOOLS_SPAWN_SOURCE = ../src/tools_spawn_posix.c
 PROCESS_SOURCE = ../src/proc_posix.c
+TOOL_PROC_SOURCE = ../src/tool_proc_posix.c
 endif
+# The generic tool executor: protocol + runner + the OS seam. Every binary
+# that links a worker-backed tool vtable needs these.
+TOOL_PROCESS_SOURCES = ../src/tool_protocol.c ../src/tool_runner.c $(TOOL_PROC_SOURCE)
 # web_search rides transport (the async HTTP step machine), so the
 # tools binary links the wire stack and the TLS backend source; the
 # spawn source is still needed for run_command's vtable.
@@ -314,6 +320,7 @@ test_tools_SOURCES = test_tools.c fake_clock.c ../src/tools.c ../src/tools_file.
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/conf.c \
     ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
+    $(TOOL_PROCESS_SOURCES) \
     $(TEST_TLS_SOURCE)
 test_tools_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_tools_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
@@ -331,6 +338,7 @@ test_web_search_SOURCES = test_web_search.c net_server.c fake_clock.c \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/conf.c \
     ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
+    $(TOOL_PROCESS_SOURCES) \
     $(TEST_TLS_SOURCE)
 test_web_search_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_web_search_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
@@ -352,6 +360,7 @@ test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../
     ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) \
+    $(TOOL_PROCESS_SOURCES) \
     ../src/json.c ../src/sse.c ../src/openai_client.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c \
@@ -417,7 +426,7 @@ test_reminder_CFLAGS = $(TEST_CFLAGS)
 # File ledger: the per-session read memory behind `file-already-read` /
 # `file-changed` — pure C (no I/O, no boba, no config store: the tool
 # hands the facts in).
-test_file_ledger_SOURCES = test_file_ledger.c ../src/file_ledger.c
+test_file_ledger_SOURCES = test_file_ledger.c ../src/file_ledger.c ../src/json.c
 test_file_ledger_CFLAGS = $(TEST_CFLAGS)
 
 # The `@path` token grammar: pure C (no filesystem, no boba, no
@@ -491,6 +500,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \
+    $(TOOL_PROCESS_SOURCES) \
     ../src/openai_client.c ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c \
     $(TEST_TLS_SOURCE) ../src/nevermore.c ../src/authinfo.c ../src/source.c \
     ../src/sysout.c ../src/history.c \
@@ -501,6 +511,26 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
 test_chat_app_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_chat_app_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_chat_app_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+
+# The tool worker helper: the hidden `__tool` filter process the other
+# tests spawn, plus a protocol self-test when run bare (so `make check`
+# exercises it too). It links the real tool bodies and the production
+# worker, with NM_TEST_WORKER adding the __test_* fixture modes the
+# runner tests need. The real clock is deliberate: worker processes
+# cannot share a test's fake clock.
+test_tool_worker_SOURCES = test_tool_worker.c ../src/clock.c \
+    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/tools_exec.c ../src/file_ledger.c ../src/skills.c \
+    ../src/proc.c $(PROCESS_SOURCE) $(TOOLS_SPAWN_SOURCE) \
+    ../src/tool_worker.c ../src/tool_protocol.c ../src/tool_runner.c \
+    $(TOOL_PROC_SOURCE) \
+    ../src/json.c ../src/sse.c ../src/openai_client.c \
+    ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c \
+    ../src/conf.c ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
+    $(TEST_TLS_SOURCE)
+test_tool_worker_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA) -DNM_TEST_WORKER
+test_tool_worker_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
+test_tool_worker_LDADD = -lpthread $(TEST_TLS_LIBS)
 
 # Each test binary gets a matching TESTS entry so `make check` runs it.
 TESTS = $(check_PROGRAMS)

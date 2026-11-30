@@ -46,6 +46,7 @@
 
 #include "config.h" /* HAVE_* — from configure */
 #include "identity.h"
+#include "tool_worker.h"
 #include "wire_recorder.h"
 
 #ifndef _WIN32
@@ -503,6 +504,12 @@ static void wire_debug_startup(const char *provider_name, const char *model)
 
 int main(int argc, char *argv[])
 {
+    /* The hidden tool-worker entry runs before anything else: it is a
+     * filter process with pipes for stdio, no TUI, no config, no banner. */
+    int worker_rc = nm_tool_worker_main(argc, argv);
+    if (worker_rc >= 0)
+        return worker_rc;
+
 #ifdef _WIN32
     /* Before any output: a Windows console starts on the OEM codepage
      * and would mojibake the UTF-8 banner (os_compat_w32.c). */

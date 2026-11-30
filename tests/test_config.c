@@ -900,7 +900,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(26), NM_CFG_KEY_SHELL_MODE);
     ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_KEEPALIVE);
     ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_KEEPALIVE_IDLE);
-    ASSERT_NULL(nm_config_key_at(29));
+    ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_TOOL_TIMEOUT);
+    ASSERT_NULL(nm_config_key_at(30));
     /* The model is not a key: no plain spelling, no env name of its own
      * (the run-level override's spelling is NM_ENV_MODEL). */
     ASSERT_NULL(nm_config_env_name(NM_CFG_KEY_MODEL));
@@ -914,6 +915,8 @@ static void test_key_vocabulary(void)
                   "NEVERMORE_SIGNATURE_ECHO");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TIMEOUT),
                   "NEVERMORE_TIMEOUT_MS");
+    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TOOL_TIMEOUT),
+                  "NEVERMORE_TOOL_TIMEOUT_MS");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_RUN_COMMAND_TIMEOUT),
                   "NEVERMORE_RUN_COMMAND_TIMEOUT_MS");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_POLL_TIMEOUT),

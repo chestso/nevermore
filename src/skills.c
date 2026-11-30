@@ -51,6 +51,7 @@
 #endif
 
 #include "conf.h" /* the store the `skills` key resolves from */
+#include "json.h"
 
 /* ---------------------------------------------------------------- */
 /* Paths (context.c's shape; that module keeps its own statics)      */
@@ -1065,3 +1066,133 @@ char *nm_skill_body(const NmSkill *sk, size_t *len)
 /* ---------------------------------------------------------------- */
 /* The body                                                          */
 /* ---------------------------------------------------------------- */
+
+/* ---------------------------------------------------------------- */
+/* Tool-worker snapshot                                             */
+/* ---------------------------------------------------------------- */
+
+static char *skill_hex_encode(const char *s)
+{
+    size_t n = strlen(s);
+    char *out = malloc(n * 2 + 1);
+    if (!out)
+        return NULL;
+    static const char d[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        out[i * 2] = d[c >> 4];
+        out[i * 2 + 1] = d[c & 15];
+    }
+    out[n * 2] = '\0';
+    return out;
+}
+
+static char *skill_hex_decode(const char *s)
+{
+    size_t n = strlen(s);
+    if (n % 2 != 0)
+        return NULL;
+    char *out = malloc(n / 2 + 1);
+    if (!out)
+        return NULL;
+    for (size_t i = 0; i < n; i += 2) {
+        int hi, lo;
+        char a = s[i], b = s[i + 1];
+        if (a >= '0' && a <= '9')
+            hi = a - '0';
+        else if (a >= 'a' && a <= 'f')
+            hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F')
+            hi = a - 'A' + 10;
+        else {
+            free(out);
+            return NULL;
+        }
+        if (b >= '0' && b <= '9')
+            lo = b - '0';
+        else if (b >= 'a' && b <= 'f')
+            lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F')
+            lo = b - 'A' + 10;
+        else {
+            free(out);
+            return NULL;
+        }
+        out[i / 2] = (char)((hi << 4) | lo);
+    }
+    out[n / 2] = '\0';
+    return out;
+}
+
+char *nm_skills_export(const NmSkills *s)
+{
+    NmJson *arr = nm_json_new_array();
+    if (!arr)
+        return NULL;
+    if (s) {
+        for (size_t i = 0; i < s->n; i++) {
+            NmJson *o = nm_json_new_object();
+            char *name = skill_hex_encode(s->items[i].name);
+            char *dir = skill_hex_encode(s->items[i].dir);
+            NmJson *ns = name ? nm_json_new_string(name) : NULL;
+            NmJson *ds = dir ? nm_json_new_string(dir) : NULL;
+            free(name);
+            free(dir);
+            if (!o || !ns || !ds) {
+                nm_json_free(o);
+                free(ns);
+                free(ds);
+                nm_json_free(arr);
+                return NULL;
+            }
+            nm_json_set(o, "name", ns);
+            nm_json_set(o, "dir", ds);
+            nm_json_push(arr, o);
+        }
+    }
+    char *out = nm_json_dump(arr);
+    nm_json_free(arr);
+    return out;
+}
+
+NmSkills *nm_skills_import(const char *json)
+{
+    if (!json)
+        return NULL;
+    const char *err = NULL;
+    NmJson *arr = nm_json_parse(json, strlen(json), &err);
+    if (!arr || nm_json_type(arr) != NM_JSON_ARRAY) {
+        nm_json_free(arr);
+        return NULL;
+    }
+    NmSkills *s = calloc(1, sizeof(*s));
+    if (!s) {
+        nm_json_free(arr);
+        return NULL;
+    }
+    size_t n = nm_json_len(arr);
+    if (n > NM_SKILLS_MAX)
+        n = NM_SKILLS_MAX;
+    for (size_t i = 0; i < n; i++) {
+        const NmJson *o = nm_json_at(arr, i);
+        const char *hn = o ? nm_json_str(nm_json_get(o, "name")) : NULL;
+        const char *hd = o ? nm_json_str(nm_json_get(o, "dir")) : NULL;
+        char *name = hn ? skill_hex_decode(hn) : NULL;
+        char *dir = hd ? skill_hex_decode(hd) : NULL;
+        if (!name || !dir || strlen(name) > NM_SKILL_NAME_MAX ||
+            strlen(dir) >= NM_SKILL_PATH_MAX) {
+            free(name);
+            free(dir);
+            nm_skills_free(s);
+            nm_json_free(arr);
+            return NULL;
+        }
+        snprintf(s->items[i].name, sizeof(s->items[i].name), "%s", name);
+        snprintf(s->items[i].dir, sizeof(s->items[i].dir), "%s", dir);
+        free(name);
+        free(dir);
+        s->n = i + 1;
+    }
+    nm_json_free(arr);
+    return s;
+}

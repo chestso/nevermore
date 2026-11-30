@@ -17,6 +17,8 @@
 
 #include "conf.h"
 
+#include "json.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +50,7 @@
 #define NM_CONFIG_VAL  1024
 #define NM_CONFIG_PATH 4096
 
-#define NM_CFG_NKEYS 29
+#define NM_CFG_NKEYS 30
 
 /* The scoped-key pool: `<base>.<provider>` is a family, not a fixed
  * list, and FOUR bases live in it — `model`, `routing`, `tier` and
@@ -186,6 +188,10 @@ static const struct
     { NM_CFG_KEY_KEEPALIVE, "NEVERMORE_KEEPALIVE", "on" },
     { NM_CFG_KEY_KEEPALIVE_IDLE, "NEVERMORE_KEEPALIVE_IDLE_MS",
       NM_STR(NM_KEEPALIVE_IDLE_MS) },
+    /* Appended with the generic tool-worker change; the stable index
+     * list is append-only. */
+    { NM_CFG_KEY_TOOL_TIMEOUT, "NEVERMORE_TOOL_TIMEOUT_MS",
+      NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT) },
 };
 
 static void init_keys(NmConfig *c)
@@ -1056,6 +1062,7 @@ static int normalize_value(const char *key, const char *raw, char *out,
         return nm_config_color_canon(raw, out, cap);
     } else if (strcmp(key, NM_CFG_KEY_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_RUN_COMMAND_TIMEOUT) == 0 ||
+               strcmp(key, NM_CFG_KEY_TOOL_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_HANDSHAKE_TIMEOUT) == 0) {
         /* The duration keys: a positive decimal (ms) or `off`. Every
          * time-valued key in this table is milliseconds — the env
@@ -2096,4 +2103,99 @@ void nm_config_runtime_clear(NmConfig *c, const char *key)
     CfgKey *k = key_by_name(c, key);
     if (k)
         k->runtime[0] = '\0';
+}
+
+/* ---------------------------------------------------------------- */
+/* Tool-worker snapshots                                            */
+/* ---------------------------------------------------------------- */
+
+char *nm_config_export_values(const NmConfig *c)
+{
+    NmJson *o = nm_json_new_object();
+    if (!o)
+        return NULL;
+    if (c) {
+        for (int i = 0; i < NM_CFG_NKEYS; i++) {
+            const char *v = nm_config_resolve(c, c->keys[i].name, NULL);
+            if (!v || !*v)
+                continue;
+            NmJson *s = nm_json_new_string(v);
+            if (!s) {
+                nm_json_free(o);
+                return NULL;
+            }
+            nm_json_set(o, c->keys[i].name, s);
+        }
+    }
+    char *out = nm_json_dump(o);
+    nm_json_free(o);
+    return out;
+}
+
+NmConfig *nm_config_import_values(const char *json)
+{
+    if (!json)
+        return NULL;
+    NmConfig *c = nm_config_new();
+    if (!c)
+        return NULL;
+    const char *err = NULL;
+    NmJson *o = nm_json_parse(json, strlen(json), &err);
+    if (!o || nm_json_type(o) != NM_JSON_OBJECT) {
+        nm_json_free(o);
+        nm_config_free(c);
+        return NULL;
+    }
+    size_t n = nm_json_len(o);
+    for (size_t i = 0; i < n; i++) {
+        const char *key = nm_json_key(o, i);
+        const char *val = nm_json_str(nm_json_get(o, key));
+        if (key && val)
+            nm_config_set_cli(c, key, val);
+    }
+    nm_json_free(o);
+    return c;
+}
+
+char *nm_config_runtime_export(const NmConfig *c)
+{
+    NmJson *o = nm_json_new_object();
+    if (!o)
+        return NULL;
+    if (c) {
+        for (int i = 0; i < NM_CFG_NKEYS; i++) {
+            if (!c->keys[i].runtime[0])
+                continue;
+            NmJson *s = nm_json_new_string(c->keys[i].runtime);
+            if (!s) {
+                nm_json_free(o);
+                return NULL;
+            }
+            nm_json_set(o, c->keys[i].name, s);
+        }
+    }
+    char *out = nm_json_dump(o);
+    nm_json_free(o);
+    return out;
+}
+
+int nm_config_runtime_apply(NmConfig *c, const char *json)
+{
+    if (!c || !json)
+        return -1;
+    const char *err = NULL;
+    NmJson *o = nm_json_parse(json, strlen(json), &err);
+    if (!o || nm_json_type(o) != NM_JSON_OBJECT) {
+        nm_json_free(o);
+        return -1;
+    }
+    size_t n = nm_json_len(o);
+    for (size_t i = 0; i < n; i++) {
+        const char *key = nm_json_key(o, i);
+        const char *val = nm_json_str(nm_json_get(o, key));
+        if (key && val)
+            nm_config_runtime_set(c, key, val);
+    }
+    nm_json_free(o);
+    return 0;
 }
