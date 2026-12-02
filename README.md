@@ -49,10 +49,12 @@ sixel image attach) and degrades gracefully elsewhere.
 ## Install
 
 **macOS (Apple Silicon) and Windows (x86_64):** download the portable ZIP from
-the [releases](https://github.com/chestso/nevermore/releases) page, extract it
-anywhere, and run `nevermore` / `nevermore.exe` from a terminal. There is no
-installer and no MSYS2 or Homebrew. Each ZIP carries a `README-PORTABLE.txt`
-that says where the two files nevermore writes live.
+the [releases](https://github.com/chestso/nevermore/releases) page and extract it
+anywhere. There is no installer and no MSYS2 or Homebrew. On macOS the ZIP
+carries `Nevermore.app`; run it from a terminal:
+`Nevermore.app/Contents/MacOS/nevermore`. On Windows, run `nevermore.exe`.
+Each ZIP carries a `README-PORTABLE.txt` that says where the two files
+nevermore writes live.
 
 **GNU/Linux:** build from the source tarball on the
 [releases](https://github.com/chestso/nevermore/releases) page (below).

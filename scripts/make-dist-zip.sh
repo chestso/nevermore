@@ -5,11 +5,11 @@
 # installer, no MSYS2, no Homebrew:
 #
 #   nevermore-<ver>-windows-<arch>/      nevermore-<ver>-macos-<arch>/
-#     nevermore.exe                        nevermore
-#     <the non-system DLLs it imports>     README.md
-#     README.md                            COPYING
-#     COPYING                              README-PORTABLE.txt
-#     README-PORTABLE.txt
+#     nevermore.exe                        Nevermore.app/
+#     <the non-system DLLs it imports>       Contents/MacOS/nevermore
+#     README.md                            README.md
+#     COPYING                              COPYING
+#     README-PORTABLE.txt                  README-PORTABLE.txt
 #
 # Windows: the .exe links boba as a STATIC archive and uses the OS TLS
 # (Schannel), so the only DLLs it can need beyond Windows' own are the
@@ -18,9 +18,10 @@
 # first, so the folder is self-contained wherever it goes.
 #
 # macOS: same story in reverse - static boba, Secure Transport, every
-# dependency a system one. A non-system path here means a link-time
-# regression, so the script says so loudly instead of shipping a ZIP that
-# dies on someone else's machine.
+# dependency a system one - wrapped in a .app bundle (Info.plist, icon).
+# A non-system path here means a link-time regression, so the script says
+# so loudly instead of shipping a ZIP that dies on someone else's
+# machine.
 #
 # GNU/Linux is deliberately NOT packaged: `make dist` (the source tarball)
 # is the Linux artifact.
@@ -209,12 +210,64 @@ if [ "$TARGET" = windows ]; then
 	rm -f "$queue" "$seen" "$queue.tmp"
 fi
 
-# --- macOS: prove the binary needs nothing we are not shipping -------------
+# --- macOS: a .app bundle that needs nothing we are not shipping -----------
 if [ "$TARGET" = macos ]; then
+	echo "==> Assembling Nevermore.app"
+	APP_DIR="$STAGE_DIR/Nevermore.app"
+	mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+	mv "$STAGE_DIR/$NAME" "$APP_DIR/Contents/MacOS/$NAME"
+	BUNDLED_BIN="$APP_DIR/Contents/MacOS/$NAME"
+
+	cat >"$APP_DIR/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>nevermore</string>
+    <key>CFBundleDisplayName</key>
+    <string>Nevermore</string>
+    <key>CFBundleIdentifier</key>
+    <string>so.chestso.nevermore</string>
+    <key>CFBundleVersion</key>
+    <string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleExecutable</key>
+    <string>nevermore</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>nevermore.icns</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+	echo "APPL????" >"$APP_DIR/Contents/PkgInfo"
+
+	# Generate .icns from SVG if tools are available, else skip.
+	if command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+		echo "==> Generating app icon"
+		ICONSET="$APP_DIR/Contents/Resources/icon.iconset"
+		mkdir -p "$ICONSET"
+		for size in 16 32 64 128 256 512; do
+			rsvg-convert -w "$size" -h "$size" "$SRC_DIR/icons/nevermore.svg" \
+				-o "$ICONSET/icon_${size}x${size}.png"
+		done
+		iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/nevermore.icns"
+		rm -rf "$ICONSET"
+	else
+		echo "  WARNING: rsvg-convert or iconutil not found - skipping icon"
+	fi
+
 	echo "==> Checking the binary links only system libraries"
 	# LC_LOAD_*_DYLIB commands, not `otool -L` columns: a library path with
-	# a space in it survives the awk-free read.
-	deps="$(otool -l "$REAL_BIN" |
+	# a space in it survives the awk-free read. Audit the bundled copy -
+	# the bytes that go into the ZIP.
+	deps="$(otool -l "$BUNDLED_BIN" |
 		awk '$1 == "cmd" { want = ($2 ~ /^LC_(LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD|LAZY_LOAD)_DYLIB$/) }
 		     want && $1 == "name" { sub(/^[[:space:]]*name /, ""); sub(/ \(offset [0-9]+\)$/, ""); print; want = 0 }')"
 	bad=""
@@ -236,14 +289,11 @@ EOF
 		exit 1
 	fi
 
-	# Copying does not disturb the linker's ad-hoc signature, but verify the
-	# bytes that go into the ZIP rather than assume it.
-	if command -v codesign >/dev/null 2>&1; then
-		if ! codesign --verify --strict "$STAGE_DIR/$NAME" 2>/dev/null; then
-			codesign --force --sign - "$STAGE_DIR/$NAME"
-		fi
-		codesign --verify --strict "$STAGE_DIR/$NAME"
-	fi
+	# Nothing here edits the Mach-O, so the linker's ad-hoc signature is
+	# intact; sign and verify anyway so the bytes that enter the ZIP are
+	# the bytes that were checked.
+	codesign --force --sign - "$BUNDLED_BIN"
+	codesign --verify --strict "$BUNDLED_BIN"
 	echo "  system libraries only"
 fi
 
@@ -286,21 +336,23 @@ else
 nevermore (macOS portable)
 ==========================
 
-A self-contained build of nevermore: no Homebrew, no installer. Extract this
-folder anywhere and run it from any terminal.
+A self-contained Nevermore.app: no Homebrew, no installer. Extract the ZIP
+anywhere. nevermore is a terminal program, so run it from a terminal:
 
-  ./nevermore --version
-  ./nevermore                        interactive chat
-  ./nevermore ask "explain this repo"
+  /path/to/Nevermore.app/Contents/MacOS/nevermore --version
+  /path/to/Nevermore.app/Contents/MacOS/nevermore           interactive chat
+  /path/to/Nevermore.app/Contents/MacOS/nevermore ask "explain this repo"
 
 To put it on PATH:
 
-  install -m 755 nevermore ~/.local/bin/       # or /usr/local/bin
+  ln -s /path/to/Nevermore.app/Contents/MacOS/nevermore ~/.local/bin/nevermore
 
-If Terminal refuses to run a freshly downloaded copy, clear the quarantine
-attribute and try again:
+First launch: the app is ad-hoc signed, not notarized, so macOS quarantines
+it after a browser download. If Gatekeeper refuses it, open System Settings
+> Privacy & Security and click "Open Anyway", or clear the quarantine flag
+yourself:
 
-  xattr -d com.apple.quarantine nevermore
+  xattr -dr com.apple.quarantine /path/to/Nevermore.app
 
 Keys: set OLLAMA_API_KEY / OPENAI_API_KEY /
 OPENROUTER_API_KEY / OPENCODE_API_KEY, or put one
@@ -310,9 +362,9 @@ OPENROUTER_API_KEY / OPENCODE_API_KEY, or put one
 Files nevermore writes:
   ~/.config/nevermore/config            your settings, if you make any
   ~/.local/state/nevermore/             the chat's own settings, history
-To uninstall: delete the binary and those two, if you want them gone.
+To uninstall: delete Nevermore.app and those two, if you want them gone.
 
-This binary links nothing outside /usr/lib and /System/Library: boba is
+The binary links nothing outside /usr/lib and /System/Library: boba is
 statically linked and TLS is the OS's Secure Transport.
 README
 fi
