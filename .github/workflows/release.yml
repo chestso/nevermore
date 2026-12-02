@@ -91,3 +91,69 @@ jobs:
             artifacts/tarball/nevermore-*.tar.gz
           generate_release_notes: false
           fail_on_unmatched_files: true
+
+  # The release asset is what users download, so test exactly those bytes:
+  # pull the published ZIP back from the release and prove it on a real
+  # arm64 Mac — the bundle layout, the system-only link audit, the
+  # signature, and the version the binary reports.
+  verify-macos:
+    name: Verify published macOS asset
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - name: Download the published macOS asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nevermore-*-macos-*.zip' --dir published
+          archives=(published/nevermore-*-macos-*.zip)
+          test "${#archives[@]}" -eq 1
+
+      - name: Verify and run the published bundle
+        run: |
+          set -eu
+          package_dir=$(mktemp -d "$RUNNER_TEMP/nm-release.XXXXXX")
+          ditto -x -k published/nevermore-*-macos-*.zip "$package_dir"
+          version=${GITHUB_REF_NAME#v}
+          stage=("$package_dir"/nevermore-"$version"-macos-*)
+          test -d "$stage" || {
+            echo "ERROR: the ZIP does not hold a nevermore-$version-macos-* folder:" >&2
+            find "$package_dir" -maxdepth 2 >&2
+            exit 1
+          }
+          app="$stage/Nevermore.app"
+          bin="$app/Contents/MacOS/nevermore"
+          for file in "$bin" "$app/Contents/Info.plist" \
+              "$app/Contents/Resources/nevermore.icns" \
+              "$stage/README.md" "$stage/COPYING" \
+              "$stage/README-PORTABLE.txt"; do
+            test -f "$file" || { echo "ERROR: $file missing from the ZIP" >&2; exit 1; }
+          done
+
+          # Every load command must be a system one — the same rule the
+          # packing script applies, checked on the published bytes.
+          otool -l "$bin" |
+            awk '$1 == "cmd" {
+                   want = ($2 ~ /^LC_(LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD|LAZY_LOAD)_DYLIB$/)
+                 }
+                 want && $1 == "name" {
+                   sub(/^[[:space:]]*name /, ""); sub(/ \(offset [0-9]+\)$/, "")
+                   print
+                   want = 0
+                 }' >"$package_dir/deps.txt"
+          if grep -qvE '^(/usr/lib|/System/Library)' "$package_dir/deps.txt"; then
+            echo "ERROR: the published binary links a non-system library:" >&2
+            cat "$package_dir/deps.txt" >&2
+            exit 1
+          fi
+          echo "  links only system libraries:"
+          sed 's/^/    /' "$package_dir/deps.txt"
+
+          codesign --verify --strict "$bin"
+          out=$("$bin" --version)
+          echo "  $out"
+          printf '%s\n' "$out" | grep -q "nevermore $version (boba " || {
+            echo "ERROR: named $version, but the published binary reports '$out'" >&2
+            exit 1
+          }
