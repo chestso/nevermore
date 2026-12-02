@@ -49,10 +49,12 @@ Commit style is `scope: lowercase summary`, one behavior per commit (see
 - `make bear`: `compile_commands.json` for clangd.
 - `make regen-icon`: re-render `icons/nevermore.ico` from `icons/nevermore.svg`.
   The SVG is the source; commit the regenerated `.ico`.
-- `make dist-portable`: macOS/Windows only, a self-contained ZIP (binary,
-  runtime libraries the OS lacks, docs, `README-PORTABLE.txt`). Run it from a
-  build dir configured `--enable-release`, because a sanitized binary is not
-  portable. **The dependency must be release-built too:** a release nevermore
+- `make dist-portable`: macOS/Windows only, a self-contained ZIP. Windows
+  carries the `.exe` plus the runtime DLLs the OS lacks; macOS carries a
+  `Nevermore.app` bundle (the binary links only system libraries, so there
+  is nothing to bundle). Both carry docs and `README-PORTABLE.txt`. Run it
+  from a build dir configured `--enable-release`, because a sanitized binary
+  is not portable. **The dependency must be release-built too:** a release nevermore
   cannot resolve the sanitizer symbols in boba's default ASan+UBSan archive
   (`ld: symbol(s) not found`), so CI installs one release boba per job.
   `DIST_TARGET=windows` packs a tree cross-built by the wine pre-flight. Linux

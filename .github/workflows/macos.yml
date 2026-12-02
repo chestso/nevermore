@@ -192,7 +192,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install autoconf automake libtool pkg-config
+          brew install autoconf automake libtool pkg-config librsvg
 
       - name: Build and install boba
         # --enable-release: boba is the DEPENDENCY, not the subject under
@@ -292,7 +292,7 @@ jobs:
         # tree is the sanitized build (ASan+UBSan by default), and a binary
         # that needs a sanitizer runtime the user's machine does not have is
         # not portable. Second out-of-tree build dir, release mode, src
-        # only — the ZIP carries one file.
+        # only — the ZIP carries one .app.
         #
         # No second boba build: boba is installed --enable-release above,
         # so its archive holds no __asan_/__ubsan_ references and the
@@ -327,8 +327,11 @@ jobs:
             find "$package_dir" -maxdepth 2 >&2
             exit 1
           }
-          bin="$stage/nevermore"
-          for file in "$bin" "$stage/README.md" "$stage/COPYING" \
+          app="$stage/Nevermore.app"
+          bin="$app/Contents/MacOS/nevermore"
+          for file in "$bin" "$app/Contents/Info.plist" \
+              "$app/Contents/Resources/nevermore.icns" \
+              "$stage/README.md" "$stage/COPYING" \
               "$stage/README-PORTABLE.txt"; do
             test -f "$file" || { echo "ERROR: $file missing from the ZIP" >&2; exit 1; }
           done
