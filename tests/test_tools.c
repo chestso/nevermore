@@ -3029,6 +3029,54 @@ static void test_spawn_capture_api(void)
     free(output);
 }
 
+#ifndef _WIN32
+/* A launcher's ignored SIGPIPE must not reach the command. SIG_IGN
+ * survives execve, and the ignore can arrive through a shell that looks
+ * clean: bash catches SIGPIPE for itself but restores the inherited
+ * ignore in every child it execs. The spawn resets it
+ * (POSIX_SPAWN_SETSIGDEF), so the command dies on a closed pipe the
+ * way a terminal's child does — `grep | head` stays quiet instead of
+ * reporting "write error: Broken pipe". The probe is deterministic:
+ * the shell signals ITSELF — at SIG_DFL a signal death (128 + SIGPIPE),
+ * at SIG_IGN a no-op and exit 0. The test process plays the launcher:
+ * ignore, spawn, restore BEFORE asserting (a failed assert must not
+ * leak the disposition into later tests). */
+static void test_spawn_capture_sigpipe_is_default(void)
+{
+    void (*saved)(int) = signal(SIGPIPE, SIG_IGN);
+    const char *argv[] = { "sh", "-c", "kill -s PIPE $$", NULL };
+    char *output = NULL;
+    int code = -1;
+    int rc = nm_spawn_capture(argv, &output, &code);
+    signal(SIGPIPE, saved);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(code, 128 + SIGPIPE);
+    free(output);
+}
+
+/* The same proof through the real stack: run_command's worker is a
+ * process of its own, so the ignore travels test -> worker -> command
+ * unless the command's spawn resets it — the exact shape a
+ * portty/bash-launched nevermore gave `grep | head`. */
+static void test_run_command_sigpipe_is_default(void)
+{
+    void (*saved)(int) = signal(SIGPIPE, SIG_IGN);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = nm_toolset_execute(ts, "run_command",
+                                        "{\"cmd\":\"kill -s PIPE $$\"}",
+                                        NULL);
+    signal(SIGPIPE, saved);
+    nm_toolset_free(ts);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    char expect[64];
+    snprintf(expect, sizeof(expect), "Process exited with code %d",
+             128 + SIGPIPE);
+    ASSERT_TRUE(strstr(r.output, expect) != NULL);
+    nm_tool_result_free(&r);
+}
+#endif
+
 /* ---------------------------------------------------------------- */
 /* Tool-call plan rendering (nm_tool_plan)                           */
 /* ---------------------------------------------------------------- */
@@ -5553,6 +5601,10 @@ int main(void)
     RUN_TEST(test_run_command_exit_nonzero);
     RUN_TEST(test_every_tool_result_has_one_shape);
     RUN_TEST(test_spawn_capture_api);
+#ifndef _WIN32
+    RUN_TEST(test_spawn_capture_sigpipe_is_default);
+    RUN_TEST(test_run_command_sigpipe_is_default);
+#endif
     RUN_TEST(test_tool_plan_lists_args_in_order);
     RUN_TEST(test_tool_plan_escapes_newlines);
     RUN_TEST(test_tool_plan_clamps_long_values);

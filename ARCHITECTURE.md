@@ -506,10 +506,16 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   TLS close in `transport.c` wrap theirs, and `nm_socket_open` is the single
   place a socket is created, so the option cannot be forgotten at a new call
   site. A process-wide `SIG_IGN` is rejected on purpose: a disposition survives
-  `execve`, so every tool child would inherit the ignore. Sockets open
-  close-on-exec there too: a pooled fd idles exactly while tools run, and a
-  child that inherits it would hold the connection past `close()` so the peer
-  never sees the FIN (`WSA_FLAG_NO_HANDLE_INHERIT` on Windows).
+  `execve`, so every tool child would inherit the ignore — and a launcher's own
+  ignore reaches us the same way: bash catches `SIGPIPE` for itself but restores
+  the inherited ignore in every child it execs, so a terminal that ignores the
+  pair (portty does, with `SIGXFSZ`) hands it to every nevermore started from
+  its shell. The children are reset at spawn: the `!` shell sets SIGPIPE and
+  SIGINT to default after fork, the tool spawns carry `POSIX_SPAWN_SETSIGDEF`
+  for the same pair.
+  Sockets open close-on-exec there too: a pooled fd idles exactly while tools
+  run, and a child that inherits it would hold the connection past `close()`
+  so the peer never sees the FIN (`WSA_FLAG_NO_HANDLE_INHERIT` on Windows).
 - **The pool, and the response's reuse verdict.** `keepalive` (default on)
   lets a completed exchange's connection be shelved in a small fixed pool
   keyed by mode+host+port (one idle connection per key, the `addr_cache`

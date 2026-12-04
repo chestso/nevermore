@@ -118,6 +118,37 @@ static void spawn_wire_stdio(posix_spawn_file_actions_t *fa,
         posix_spawn_file_actions_addclose(fa, fds[1]);
 }
 
+/* A tool command starts with a terminal child's signal dispositions,
+ * not the launcher's. SIG_IGN survives execve, and an ignore inherited
+ * from the launcher chain reaches every tool child unless the spawn
+ * resets it: `grep | head` prints "write error: Broken pipe" where
+ * dying quietly is the convention, because the writer gets EPIPE
+ * instead of the signal, and a producer like `yes` spins on EPIPE
+ * instead of dying. The chain is measured, not hypothetical: portty
+ * ignores SIGPIPE and SIGXFSZ, and bash — which CATCHES those signals
+ * for itself, so its own mask looks clean — restores the inherited
+ * ignore in every child it execs (reset_terminating_signals), so a
+ * nevermore started from portty/bash runs with both ignored. The `!`
+ * shell resets the same pair by hand after fork (proc_posix.c);
+ * POSIX_SPAWN_SETSIGDEF is posix_spawn's atomic equivalent. SIGINT rides
+ * along for the trap proc_posix.c names: a background job of a
+ * non-interactive shell inherits it ignored. Best-effort: on any failure
+ * the flag is not set and the spawn behaves as it did before. */
+static void spawn_attr_sigdefault(posix_spawnattr_t *attr, int *flags)
+{
+#ifdef POSIX_SPAWN_SETSIGDEF
+    sigset_t defs;
+    if (sigemptyset(&defs) != 0 || sigaddset(&defs, SIGPIPE) != 0 ||
+        sigaddset(&defs, SIGINT) != 0)
+        return;
+    if (posix_spawnattr_setsigdefault(attr, &defs) == 0)
+        *flags |= POSIX_SPAWN_SETSIGDEF;
+#else
+    (void)attr;
+    (void)flags;
+#endif
+}
+
 int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code)
 {
     *output = NULL;
@@ -144,12 +175,24 @@ int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code)
         return -1;
     }
 
+    /* The child's signal dispositions are the terminal child's, not
+     * the launcher's (see spawn_attr_sigdefault). */
+    posix_spawnattr_t attr;
+    int attr_ok = posix_spawnattr_init(&attr) == 0;
+    int flags = 0;
+    if (attr_ok) {
+        spawn_attr_sigdefault(&attr, &flags);
+        attr_ok = posix_spawnattr_setflags(&attr, flags) == 0;
+    }
+
     /* argv is caller-terminated (NULL); posix_spawn wants the same
      * shape, cast only for the const contract. */
     extern char **environ;
     pid_t pid;
-    int rc = posix_spawn(&pid, prog, &fa, NULL, (char *const *)argv,
-                         environ);
+    int rc = posix_spawn(&pid, prog, &fa, attr_ok ? &attr : NULL,
+                         (char *const *)argv, environ);
+    if (attr_ok)
+        posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&fa);
     if (rc != 0) {
         close(fds[0]);
@@ -306,6 +349,7 @@ static NmToolExec *spawn_begin(const char *const *argv)
 
     posix_spawnattr_t attr;
     int attr_ok = posix_spawnattr_init(&attr) == 0;
+    int flags = 0;
 #ifdef POSIX_SPAWN_SETPGROUP
     /* Own process group (pgid = the child's pid): a cancel can then
      * stop the child AND its descendants with one kill(-pid) — a
@@ -313,8 +357,14 @@ static NmToolExec *spawn_begin(const char *const *argv)
      * a terminal SIGINT aimed at nevermore's foreground group cannot
      * kill a running tool behind its back. */
     if (attr_ok && posix_spawnattr_setpgroup(&attr, 0) == 0)
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        flags |= POSIX_SPAWN_SETPGROUP;
 #endif
+    /* The terminal child's signal dispositions, not the launcher's
+     * (see spawn_attr_sigdefault). */
+    if (attr_ok) {
+        spawn_attr_sigdefault(&attr, &flags);
+        attr_ok = posix_spawnattr_setflags(&attr, flags) == 0;
+    }
 
     extern char **environ;
     pid_t pid;

@@ -30,12 +30,19 @@
  *    transport already reports. Both helpers are no-ops.
  *
  * WHY NOT `signal(SIGPIPE, SIG_IGN)` ONCE AT STARTUP: a disposition is
- * inherited state and SIG_IGN survives `execve`. Every tool child
- * (posix_spawn sets no POSIX_SPAWN_SETSIGDEF) and every `!` shell would
- * inherit the ignore, so `yes | head` in a shell would spin on EPIPE
- * instead of dying; and a CLI pipe (`nevermore ask ... | head`) would
- * start printing write errors where dying quietly is the convention.
- * The disposition is not ours to change process-wide.
+ * inherited state and SIG_IGN survives `execve`, so a CLI pipe
+ * (`nevermore ask ... | head`) would start printing write errors where
+ * dying quietly is the convention. The disposition is not ours to
+ * change process-wide. The children get the default instead, and not
+ * only against our own hypothetical ignore: a LAUNCHER's ignore reaches
+ * us the same way, even through a shell that looks clean — bash catches
+ * SIGPIPE for itself but restores the inherited ignore in every child
+ * it execs (measured: portty ignores SIGPIPE+SIGXFSZ, and a nevermore
+ * started from portty/bash runs with both ignored). The `!` shell
+ * resets SIGPIPE and SIGINT by hand after fork (proc_posix.c); the tool
+ * spawns carry POSIX_SPAWN_SETSIGDEF for the same pair
+ * (tools_spawn_posix.c). Without the reset, `grep | head` under a tool
+ * reports write errors and `yes | head` spins on EPIPE instead of dying.
  *
  * Header-only on purpose (`clock.h` / `colors.h` precedent): two static
  * inline helpers and a struct, so every TU that writes to a socket gets
