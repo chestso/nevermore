@@ -144,7 +144,7 @@ static void usage(FILE *out)
  * terminated, with no live run to close — stderr streams nothing, so
  * close_run stays NULL and nm_sysout_notice just prints the line and
  * the blank row that ends it. The chat TUI's sink is the same shape over
- * boba's system stream; this one is why the notice's text and its
+ * nacre's system stream; this one is why the notice's text and its
  * spacing cannot differ between the two entry paths. */
 static void sysout_stderr_emit(void *userdata, const char *bytes, size_t len)
 {
@@ -341,7 +341,7 @@ static int provider_name_is_known(const char *name)
 }
 
 /* ---------------------------------------------------------------- */
-/* Interactive chat (phase 4): boba runtime + the chat_app component */
+/* Interactive chat (phase 4): nacre runtime + the chat_app component */
 /* ---------------------------------------------------------------- */
 
 /* TuiRuntimeConfig event callbacks (event_data = the app). The fill
@@ -351,7 +351,7 @@ static int provider_name_is_known(const char *name)
  * draining after its tool call returned. The sink routes per source —
  * the agent's own source steps the agent, any other is drained by
  * chat_app. The only translation here is NM_SRC_* -> TUI_SRC_* and
- * NM_INTEREST_* -> TUI_IO_*: nevermore's source vocabulary and boba's
+ * NM_INTEREST_* -> TUI_IO_*: nevermore's source vocabulary and nacre's
  * are kept in lockstep by value (both 0/1/2, both READ=1/WRITE=2),
  * asserted once at compile time. */
 _Static_assert(NM_SRC_FD == TUI_SRC_FD && NM_SRC_SOCKET == TUI_SRC_SOCKET &&
@@ -717,7 +717,7 @@ int main(int argc, char *argv[])
         return rc == 0 ? 0 : 1;
     }
 
-    /* Interactive chat: boba owns the event loop; the agent streams
+    /* Interactive chat: nacre owns the event loop; the agent streams
      * through the app's fd/step/tick callbacks. The app writes runtime
      * changes back to cfg's shadow; main frees it after the loop. */
     int rc = run_interactive(provider_name, model, base_url, cfg);

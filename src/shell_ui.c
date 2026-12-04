@@ -5,14 +5,14 @@
  * The output goes to the transcript's system stream through the app's
  * one post, with TUI_STREAM_TERMINAL: a child's bytes are a
  * TERMINAL's bytes, so a bare CR is a carriage return and a progress
- * meter animates on one row (boba's reading, D5b).
+ * meter animates on one row (nacre's reading, D5b).
  *
- * What this module owes the transcript is only what boba leaves to the
- * caller: the trailing row. boba commits a partial row at once (that is
+ * What this module owes the transcript is only what nacre leaves to the
+ * caller: the trailing row. nacre commits a partial row at once (that is
  * what makes `Password: ` visible) and never ends it, so the footer must
  * start on a fresh row — one LF if the last posted byte was not one.
  * Everything else (UTF-8 completeness, SGR containment, framing escapes,
- * tabs) is boba's as of v0.10.1, and nothing here re-does it.
+ * tabs) is nacre's as of v0.10.1, and nothing here re-does it.
  */
 
 #include "shell_ui.h"
@@ -92,7 +92,7 @@ static void shell_post(NmShellUi *s, const char *bytes, size_t n)
 }
 
 /* Take everything the child has written since the last take and post it.
- * No rendering and no holding: the bytes are the child's (boba's byte
+ * No rendering and no holding: the bytes are the child's (nacre's byte
  * path is the terminal), so this is a memcpy's worth of work per drain. */
 static void shell_take(NmShellUi *s, NmProc *p)
 {

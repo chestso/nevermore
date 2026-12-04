@@ -15,7 +15,7 @@
 /* The dot's size ramp: middle dot, bullet, big dot. The cycle
  * ping-pongs it (· • ● • · …) so the dot breathes rather than jumping
  * back — the arithmetic is in spinner_frame_at. All three are one
- * display cell (boba's width table: none is in its wide ranges). */
+ * display cell (nacre's width table: none is in its wide ranges). */
 static const char *const dot_ramp[] = { "·", "•", "●" };
 #define DOT_RAMP_N (sizeof(dot_ramp) / sizeof(dot_ramp[0]))
 
@@ -37,7 +37,7 @@ static const uint8_t pulse_curve[16] = { 0, 10, 37, 79, 128, 176,
  * 24-bit ends of the pulse (equal for a style that does not pulse; the
  * dot's low end is the assumed terminal background, below),
  * and `ansi16` is the 16-color tier's color — a palette index, not an
- * approximation of the RGB (boba emits 38;5 only when asked, and a
+ * approximation of the RGB (nacre emits 38;5 only when asked, and a
  * 24-bit sequence on a 16-color terminal is the thing this tier
  * exists to avoid). */
 typedef struct

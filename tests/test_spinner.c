@@ -1,10 +1,10 @@
 /* test_spinner.c - thinking-indicator model (spinner objects)
  *
- * Pure model, no terminal I/O and no boba: the object contract (one
+ * Pure model, no terminal I/O and no nacre: the object contract (one
  * phase per object, a style switch resets it, a stop freezes it), the
  * dot's size ramp and brightness pulse, the 16-color blink, the star
  * style's rotation, and the per-style cadence. The color tier is an
- * argument, which is what keeps this binary boba-free — and therefore
+ * argument, which is what keeps this binary nacre-free — and therefore
  * running under the Wine pre-flight.
  *
  * The frames asserted here are the STYLE's data (the ramp glyphs, the

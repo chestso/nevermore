@@ -178,7 +178,7 @@ static void free_shell(NmShellUi *s, Host *h)
     tui_textinput_free(h->input);
 }
 
-/* The `!` keypress, as boba reports it: a printable rune with key 0. */
+/* The `!` keypress, as nacre reports it: a printable rune with key 0. */
 static void press_bang(NmShellUi *s)
 {
     TuiKeyMsg k = { 0 };

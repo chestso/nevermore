@@ -41,14 +41,14 @@ typedef struct NmProc NmProc;
  * This IS the event loop's subscription budget, not a tidiness knob: a
  * job is drained only while its readiness handle is in the external
  * source set, so a job that cannot be subscribed would block its child
- * on a full pipe and stall it silently.  boba's TUI_IO_SOURCE_MAX (32)
+ * on a full pipe and stall it silently.  nacre's TUI_IO_SOURCE_MAX (32)
  * slots must therefore hold every job PLUS the app's own sources — the
  * agent's stream/exec source, a catalog fetch and a balance fetch (the
  * loop waits on each directly; none is polled) — so the cap is
  * 32 - 3, and a spawn one past it
  * fails loudly ("job cap of N reached") instead of leaving a child
  * unsubscribed.  chat_app.c static-asserts the relationship against
- * boba's macro. */
+ * nacre's macro. */
 #define NM_PROC_MAX_JOBS 29
 
 /* Which shell a job's command is handed to, and whether login

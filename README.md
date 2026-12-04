@@ -67,7 +67,7 @@ run `./autogen.sh` first (it needs autoconf and automake).
 ```sh
 ./autogen.sh                         # git checkout only
 mkdir -p build && cd build
-# PKG_CONFIG_PATH: wherever boba was installed (here, under ~/.local)
+# PKG_CONFIG_PATH: wherever nacre was installed (here, under ~/.local)
 PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig" \
     ../configure --prefix="$HOME/.local"
 make -j$(nproc)
@@ -77,7 +77,7 @@ make install
 
 Dependencies:
 
-- **[boba](https://chest.so/boba/)** (required): TUI runtime, text input, styles.
+- **[nacre](https://chest.so/nacre/)** (required): TUI runtime, text input, styles.
   A separate project, not vendored. Build and install it first; `configure`
   finds it through pkg-config.
 - **TLS** (optional, per OS): Schannel on Windows, Secure Transport on macOS,

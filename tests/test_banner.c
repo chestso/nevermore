@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <boba/unicode.h> /* the width model the banner prints */
+#include <nacre/unicode.h> /* the width model the banner prints */
 
 #include "banner.h"
 #include "identity.h"
@@ -67,7 +67,7 @@ static char *banner_text(NmColorDepth depth)
     return buf;
 }
 
-/* The banner names the model that is IN FORCE — the one boba installed
+/* The banner names the model that is IN FORCE — the one nacre installed
  * for this session, not a guess of its own. */
 static void test_banner_names_the_width_model_in_force(void)
 {

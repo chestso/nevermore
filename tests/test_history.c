@@ -23,7 +23,7 @@
 #define nm_rmdir(p)  rmdir(p)
 #endif
 
-#include <boba/components/textinput.h>
+#include <nacre/components/textinput.h>
 
 #include "history.h"
 #include "test_helpers.h"

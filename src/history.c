@@ -2,7 +2,7 @@
  *
  * One escaped entry per line; multiline prompts ride \n escapes.
  * The ring buffer, duplicate squashing, and Up/Down navigation live
- * in boba's textinput. boba 0.8 made the model opaque, so its ring is
+ * in nacre's textinput. nacre 0.8 made the model opaque, so its ring is
  * write-only from here: nevermore keeps the list it persists, with the
  * same shape as the ring (newest first, duplicates squashed, capped) and
  * feeds both from nm_history_record().
@@ -163,7 +163,7 @@ void nm_history_record(TuiTextInput *input, const char *line)
     if (!line || !line[0])
         return;
 
-    /* Navigation first: boba's ring does its own squashing/eviction, and
+    /* Navigation first: nacre's ring does its own squashing/eviction, and
      * the copy below mirrors it so the two never disagree. */
     if (input)
         tui_textinput_history_add(input, line);

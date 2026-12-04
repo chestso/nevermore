@@ -27,12 +27,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Checkout boba (dependency)
+      - name: Checkout nacre (dependency)
         uses: actions/checkout@v5
         with:
-          repository: chestso/boba
+          repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
-          # new boba API or behavior (currently the keyboard protocol:
+          # new nacre API or behavior (currently the keyboard protocol:
           # TuiKeyboardEnhancements carries the flag set, the inline
           # render mode reconciles it, Ctrl+C/Ctrl+D keep their
           # INTERRUPT/EOF verdicts under the protocol, the probe
@@ -55,7 +55,7 @@ jobs:
           # codepoint, so a pasted newline is one edit with one undo
           # entry — plus the status line component —
           # components/statusline.h's TuiStatusLine + TuiSegment, which
-          # the app DECLARES and boba lays out, replacing the text
+          # the app DECLARES and nacre lays out, replacing the text
           # input's status line: TuiSpan and
           # tui_textinput_set_status_line are gone, and the input no
           # longer counts a chrome row — plus the list popup's metadata
@@ -111,7 +111,7 @@ jobs:
           # (so a row attribute can be an ANSI palette slot, not only a
           # 24-bit triple) and the list popup can draw its selected row
           # in reverse video — the two things a 16-color terminal needs
-          # from boba, since the app owns the tier DECISION and boba
+          # from nacre, since the app owns the tier DECISION and nacre
           # owns emitting it.
           # And, at this pin, the textinput's geometry reset: the model is
           # OPAQUE and sized through ONE TuiTextInputGeometry struct
@@ -124,7 +124,7 @@ jobs:
           # frame may paint, so a paste taller than the terminal scrolls
           # inside the prompt instead of stranding the frame's top rows;
           # and with the ring opaque, prompt history persistence keeps the
-          # durable copy nevermore writes (history.c) because boba's can
+          # durable copy nevermore writes (history.c) because nacre's can
           # no longer be read.
           # And, at this pin, the history ring's READ access:
           # tui_textinput_history_count and tui_textinput_history_entry
@@ -132,7 +132,7 @@ jobs:
           # borrowed until the next add). nevermore does not read them
           # yet: the prompt's history is persisted from the app's own
           # durable copy (history.c), and the file and the escaping stay
-          # the app's. The pin moves to a boba that can answer.
+          # the app's. The pin moves to a nacre that can answer.
           # And, at this pin, the system stream's carriage return:
           # TUI_STREAM_TERMINAL says a bare CR in a child process's output
           # marks the open transcript row and the next glyph replaces it —
@@ -141,8 +141,8 @@ jobs:
           # break; TUI_STREAM_LINES keeps CR = row break, and the app
           # posts its own prose that way. The app's shell mode is what
           # wants the terminal reading.
-          # A floating master would let boba churn break this repo's CI
-          # mid-work. v0.11.3 is the boba release that carries all of the
+          # A floating master would let nacre churn break this repo's CI
+          # mid-work. v0.11.3 is the nacre release that carries all of the
           # above, the byte path the shell stream relies on (a character
           # cut across two messages is completed, not mangled, and the
           # transcript closes every committed write at default, so a
@@ -185,7 +185,7 @@ jobs:
           # with kitty's own rule; test_chat_app pins the identity and
           # effort markers under it beside grid, wcwidth and uts51.
           ref: v0.11.6
-          path: boba
+          path: nacre
           fetch-depth: 0
 
       - uses: msys2/setup-msys2@v2
@@ -204,23 +204,23 @@ jobs:
             zip
             unzip
 
-      - name: Build and install boba
-        # No cache: a restored boba install is a compiled artifact whose
+      - name: Build and install nacre
+        # No cache: a restored nacre install is a compiled artifact whose
         # version string was baked by ITS configure, from the tags visible
-        # then — so a hit could hand this job a boba older than the pin
+        # then — so a hit could hand this job a nacre older than the pin
         # names, silently (v0.2.0 shipped exactly that: a Windows .exe
-        # reading `boba 0.3.0.5-7d0101b` beside a macOS ZIP from the same
-        # run reading `boba 0.4.0`). The rebuild costs ~26 s of a ~6 min
+        # reading `nacre 0.3.0.5-7d0101b` beside a macOS ZIP from the same
+        # run reading `nacre 0.4.0`). The rebuild costs ~26 s of a ~6 min
         # job; linux.yml and macos.yml have always paid it (6-15 s) and
         # cannot drift for the same reason.
         #
-        # --enable-release: boba is the DEPENDENCY, not the subject under
+        # --enable-release: nacre is the DEPENDENCY, not the subject under
         # test here (MinGW has no sanitizer runtime, so its default build
         # is already uninstrumented — but it is -O0 -g3). Its own CI owns
-        # its suite; nothing here runs boba's `make check`, and nothing
+        # its suite; nothing here runs nacre's `make check`, and nothing
         # should.
         run: |
-          cd boba
+          cd nacre
           ./autogen.sh
           mkdir build && cd build
           ../configure --prefix="$HOME/.local" --enable-release
@@ -231,7 +231,7 @@ jobs:
           # setup-msys2 does not pass PKG_CONFIG_PATH through to the
           # MSYS2 environment (msys2/setup-msys2#98), and /etc/profile
           # overwrites it on every login shell; export it here so
-          # pkgconf finds the boba.pc built just above. $HOME/.local is a
+          # pkgconf finds the nacre.pc built just above. $HOME/.local is a
           # POSIX path (no drive letter) — a C:/... path here would split
           # on the drive-letter colon and pkg-config would see two bogus
           # dirs.
@@ -309,17 +309,17 @@ jobs:
           fi
           echo "  $out"
           # The pin is the claim, the binary is the evidence — and the
-          # boba half of the line is the half that lies when the install
-          # came from anywhere but this checkout. boba bakes its version
+          # nacre half of the line is the half that lies when the install
+          # came from anywhere but this checkout. nacre bakes its version
           # in at ITS configure time, from the tags it can see, with the
           # rule in its own build-aux/git-version.sh (strip the `v`,
           # `-<n>-g<sha>` becomes `.<n>-<sha>`, `-dirty` on a dirty tree):
           # reproduce that rule and require the packaged .exe to agree.
-          expected_boba=$(git -C boba describe --tags --match 'v*' |
+          expected_nacre=$(git -C nacre describe --tags --match 'v*' |
             sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
-          printf '%s\n' "$out" | grep -q "nevermore $version (boba $expected_boba; " || {
+          printf '%s\n' "$out" | grep -q "nevermore $version (nacre $expected_nacre; " || {
             echo "ERROR: named $version, but the .exe reports '$out' —" >&2
-            echo "       this checkout builds '(boba $expected_boba)'" >&2
+            echo "       this checkout builds '(nacre $expected_nacre)'" >&2
             exit 1
           }
 

@@ -5,8 +5,8 @@
 # The cross compilation is AUTOTOOLS' work; this script provisions what
 # it needs and reads the logs:
 #
-#   boba       cross-built by its OWN configure --host into a prefix of
-#              its own (or taken from $BOBA_PREFIX), so pkg-config
+#   nacre       cross-built by its OWN configure --host into a prefix of
+#              its own (or taken from $NACRE_PREFIX), so pkg-config
 #              answers WINDOWS cflags/libs for it.
 #   nevermore  configure --host=x86_64-w64-mingw32, then `make` (the
 #              .exe — src/nevermore.rc and its version fields come from
@@ -18,8 +18,8 @@
 # Nothing here names a source file, an include dir, a link library or a
 # test, so a new TU, a new test or a new TLS backend reaches this
 # pre-flight through the build system alone. In particular the four
-# boba-linking binaries are not special any more: in a cross tree EVERY
-# test binary links boba, exactly as on CI.
+# nacre-linking binaries are not special any more: in a cross tree EVERY
+# test binary links nacre, exactly as on CI.
 #
 # The portable-ZIP half (--no-zip skips it) is the Windows end of the
 # release recipe, run the same way: a second, --enable-release cross
@@ -27,14 +27,14 @@
 # .exe under wine with the MinGW bin dirs OFF the path — the
 # self-containment proof AGENTS.md otherwise asks for by hand.
 #
-# Prereqs: x86_64-w64-mingw32-gcc, wine, and boba for the Windows target
-# — a source tree ($BOBA_SRC, else ./boba, else ../boba) to cross-build,
-# or a cross install ($BOBA_PREFIX). Configure requires boba for the
+# Prereqs: x86_64-w64-mingw32-gcc, wine, and nacre for the Windows target
+# — a source tree ($NACRE_SRC, else ./nacre, else ../nacre) to cross-build,
+# or a cross install ($NACRE_PREFIX). Configure requires nacre for the
 # target, so this exits 77 without either: it is ONE build now, not a
-# hand-kept per-test list that can quietly skip the boba half.
+# hand-kept per-test list that can quietly skip the nacre half.
 #
 # Logs — read them, never buy a second run:
-#   build-w32/boba-{autogen,configure,make,install}.log
+#   build-w32/nacre-{autogen,configure,make,install}.log
 #   build-w32/configure.log, build-w32/build.log, build-w32/check.log
 #   build-w32/nevermore-res.strings (the version the resource carries)
 #   build-w32/tests/*.log + test-suite.log + test-progress.log
@@ -96,90 +96,90 @@ rm -rf "$builddir"
 mkdir -p "$builddir"
 
 # ---------------------------------------------------------------------
-# boba for Windows
+# nacre for Windows
 # ---------------------------------------------------------------------
-# configure requires boba for the TARGET, and the native install's
-# boba.pc describes a LINUX library — it must not be what pkg-config
+# configure requires nacre for the TARGET, and the native install's
+# nacre.pc describes a LINUX library — it must not be what pkg-config
 # answers with, which is why the configure calls below use
 # PKG_CONFIG_LIBDIR (it REPLACES the default search path; PKG_CONFIG_PATH
-# would only prepend to it and the host boba could still win).
-boba_pc_dir=
-if [ -n "${BOBA_PREFIX:-}" ] && [ -f "$BOBA_PREFIX/lib/pkgconfig/boba.pc" ]; then
-	boba_pc_dir=$BOBA_PREFIX/lib/pkgconfig
-	echo "==> boba: cross install in $BOBA_PREFIX"
+# would only prepend to it and the host nacre could still win).
+nacre_pc_dir=
+if [ -n "${NACRE_PREFIX:-}" ] && [ -f "$NACRE_PREFIX/lib/pkgconfig/nacre.pc" ]; then
+	nacre_pc_dir=$NACRE_PREFIX/lib/pkgconfig
+	echo "==> nacre: cross install in $NACRE_PREFIX"
 else
-	BOBA_SRC=${BOBA_SRC:-}
-	if [ -z "$BOBA_SRC" ]; then
-		for d in ./boba ../boba; do
-			[ -f "$d/src/Makefile.am" ] && BOBA_SRC=$d && break
+	NACRE_SRC=${NACRE_SRC:-}
+	if [ -z "$NACRE_SRC" ]; then
+		for d in ./nacre ../nacre; do
+			[ -f "$d/src/Makefile.am" ] && NACRE_SRC=$d && break
 		done
 	fi
-	if [ -z "$BOBA_SRC" ] || [ ! -f "$BOBA_SRC/src/Makefile.am" ]; then
-		echo "SKIP: no boba for the Windows target (set BOBA_SRC to a boba" >&2
-		echo "      source tree, or BOBA_PREFIX to a cross install)" >&2
+	if [ -z "$NACRE_SRC" ] || [ ! -f "$NACRE_SRC/src/Makefile.am" ]; then
+		echo "SKIP: no nacre for the Windows target (set NACRE_SRC to a nacre" >&2
+		echo "      source tree, or NACRE_PREFIX to a cross install)" >&2
 		exit 77
 	fi
-	boba_src=$(cd "$BOBA_SRC" && pwd)
-	boba_prefix=$builddir/boba-prefix
-	boba_build=$builddir/boba-build
-	mkdir -p "$boba_prefix" "$boba_build"
+	nacre_src=$(cd "$NACRE_SRC" && pwd)
+	nacre_prefix=$builddir/nacre-prefix
+	nacre_build=$builddir/nacre-build
+	mkdir -p "$nacre_prefix" "$nacre_build"
 
-	# boba's `configure` is autogen.sh's output (gitignored): generate it
+	# nacre's `configure` is autogen.sh's output (gitignored): generate it
 	# when this checkout has never been configured.
-	if [ ! -x "$boba_src/configure" ]; then
-		echo "==> boba: ./autogen.sh (no configure in $boba_src)"
-		(cd "$boba_src" && ./autogen.sh) >"$builddir/boba-autogen.log" 2>&1 ||
-			echo "WARN: boba autogen.sh failed (see $builddir/boba-autogen.log)"
+	if [ ! -x "$nacre_src/configure" ]; then
+		echo "==> nacre: ./autogen.sh (no configure in $nacre_src)"
+		(cd "$nacre_src" && ./autogen.sh) >"$builddir/nacre-autogen.log" 2>&1 ||
+			echo "WARN: nacre autogen.sh failed (see $builddir/nacre-autogen.log)"
 	fi
 
-	echo "==> boba: cross-building for Windows"
-	# --enable-release, the same mode every CI job builds: boba is the
-	# dependency, its own suite is boba's CI, and a pre-flight that linked
-	# a different boba than the runners do would be answering another
+	echo "==> nacre: cross-building for Windows"
+	# --enable-release, the same mode every CI job builds: nacre is the
+	# dependency, its own suite is nacre's CI, and a pre-flight that linked
+	# a different nacre than the runners do would be answering another
 	# question.
-	(cd "$boba_build" &&
-		"$boba_src/configure" --host=x86_64-w64-mingw32 \
-			--prefix="$boba_prefix" --enable-release) \
-		>"$builddir/boba-configure.log" 2>&1 || {
-		echo "FAIL: boba configure (see $builddir/boba-configure.log)"
-		tail -20 "$builddir/boba-configure.log"
+	(cd "$nacre_build" &&
+		"$nacre_src/configure" --host=x86_64-w64-mingw32 \
+			--prefix="$nacre_prefix" --enable-release) \
+		>"$builddir/nacre-configure.log" 2>&1 || {
+		echo "FAIL: nacre configure (see $builddir/nacre-configure.log)"
+		tail -20 "$builddir/nacre-configure.log"
 		exit 1
 	}
-	if ! make -C "$boba_build" -j"$(nproc)" >"$builddir/boba-make.log" 2>&1 ||
-		! make -C "$boba_build" install >"$builddir/boba-install.log" 2>&1 ||
-		[ ! -f "$boba_prefix/lib/libboba.a" ]; then
-		echo "FAIL: boba build/install (see $builddir/boba-make.log,"
-		echo "      $builddir/boba-install.log)"
-		tail -20 "$builddir/boba-make.log" "$builddir/boba-install.log"
+	if ! make -C "$nacre_build" -j"$(nproc)" >"$builddir/nacre-make.log" 2>&1 ||
+		! make -C "$nacre_build" install >"$builddir/nacre-install.log" 2>&1 ||
+		[ ! -f "$nacre_prefix/lib/libnacre.a" ]; then
+		echo "FAIL: nacre build/install (see $builddir/nacre-make.log,"
+		echo "      $builddir/nacre-install.log)"
+		tail -20 "$builddir/nacre-make.log" "$builddir/nacre-install.log"
 		exit 1
 	fi
-	boba_pc_dir=$boba_prefix/lib/pkgconfig
+	nacre_pc_dir=$nacre_prefix/lib/pkgconfig
 
-	# Which boba this run verified: the CI pin is what a release uses, so
-	# say when they differ (an uncommitted boba change is the one case this
+	# Which nacre this run verified: the CI pin is what a release uses, so
+	# say when they differ (an uncommitted nacre change is the one case this
 	# pre-flight is MOST wanted for).
-	bo_sha="$(git -C "$boba_src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-	# The pin is a literal at the boba checkout in windows.yml, and it is a
+	bo_sha="$(git -C "$nacre_src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+	# The pin is a literal at the nacre checkout in windows.yml, and it is a
 	# TAG — so resolve it in the tree on disk instead of comparing the
 	# string (the tree may not carry the tag at all, which is worth saying
 	# rather than assuming). `^{commit}` peels the annotated tag: without it
 	# `rev-parse` answers with the tag OBJECT's sha, which never equals HEAD.
 	pin_ref="$(sed -n 's/^ *ref: *\(v[^ ]*\)$/\1/p' .github/workflows/windows.yml |
 		head -1)"
-	pin_short="$(git -C "$boba_src" rev-parse --short "$pin_ref^{commit}" 2>/dev/null ||
+	pin_short="$(git -C "$nacre_src" rev-parse --short "$pin_ref^{commit}" 2>/dev/null ||
 		true)"
-	echo "PASS: libboba.a (Windows, $BOBA_SRC @ $bo_sha)"
+	echo "PASS: libnacre.a (Windows, $NACRE_SRC @ $bo_sha)"
 	if [ -z "$pin_ref" ]; then
-		echo "NOTE: no boba pin in windows.yml — has its checkout shape changed?"
+		echo "NOTE: no nacre pin in windows.yml — has its checkout shape changed?"
 	elif [ -z "$pin_short" ]; then
-		echo "NOTE: the pin $pin_ref is not in $BOBA_SRC (HEAD $bo_sha)"
+		echo "NOTE: the pin $pin_ref is not in $NACRE_SRC (HEAD $bo_sha)"
 	elif [ "$bo_sha" != "$pin_short" ]; then
-		echo "NOTE: boba HEAD $bo_sha is not the pinned $pin_ref ($pin_short)"
+		echo "NOTE: nacre HEAD $bo_sha is not the pinned $pin_ref ($pin_short)"
 		echo "      (the run verifies the tree on disk, not the pin)"
 	fi
 fi
 
-pkg_libdir=$boba_pc_dir
+pkg_libdir=$nacre_pc_dir
 [ -n "$sysroot" ] && [ -d "$sysroot/mingw/lib/pkgconfig" ] &&
 	pkg_libdir="$pkg_libdir:$sysroot/mingw/lib/pkgconfig"
 
@@ -189,9 +189,9 @@ pkg_libdir=$boba_pc_dir
 # PKG_CONFIG, not PKG_CONFIG_PATH alone: with --host set, autoconf's
 # PKG_PROG_PKG_CONFIG finds the CROSS-prefixed tool first
 # (x86_64-w64-mingw32-pkg-config), and Fedora's "personality" for it
-# prefixes every -I/-L with the toolchain sysroot — which mangles a boba
+# prefixes every -I/-L with the toolchain sysroot — which mangles a nacre
 # installed outside that sysroot (-I/usr/.../sys-root/mingw/tmp/... and
-# the build dies on boba/components/textinput.h). The plain tool plus an
+# the build dies on nacre/components/textinput.h). The plain tool plus an
 # explicit PKG_CONFIG_LIBDIR is what a cross build means here.
 echo "==> nevermore: configure (--host=x86_64-w64-mingw32)"
 (cd "$builddir" && env -u PKG_CONFIG_PATH PKG_CONFIG=pkg-config \
@@ -202,7 +202,7 @@ echo "==> nevermore: configure (--host=x86_64-w64-mingw32)"
 	tail -20 "$builddir/configure.log"
 	exit 1
 }
-grep -E '^  (compiler|TLS backend|boba|test runner):' "$builddir/configure.log" || true
+grep -E '^  (compiler|TLS backend|nacre|test runner):' "$builddir/configure.log" || true
 
 echo "==> nevermore: make (the app; src/nevermore.rc rides along)"
 make -C "$builddir" -j"$(nproc)" >"$builddir/build.log" 2>&1 || {

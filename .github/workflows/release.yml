@@ -153,7 +153,7 @@ jobs:
           codesign --verify --strict "$bin"
           out=$("$bin" --version)
           echo "  $out"
-          printf '%s\n' "$out" | grep -q "nevermore $version (boba " || {
+          printf '%s\n' "$out" | grep -q "nevermore $version (nacre " || {
             echo "ERROR: named $version, but the published binary reports '$out'" >&2
             exit 1
           }

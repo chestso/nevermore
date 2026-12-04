@@ -90,7 +90,7 @@ typedef struct SchCtx
 /* Socket helpers (blocking SHAPE over a socket the event loop owns)  */
 /* ---------------------------------------------------------------- */
 /*
- * On Windows the TUI's loop owns the socket's mode: boba subscribes
+ * On Windows the TUI's loop owns the socket's mode: nacre subscribes
  * it with WSAEventSelect, which pins it non-blocking — and a socket
  * with a live association additionally REFUSES ioctlsocket(FIONBIO,
  * 0) with WSAEINVAL (10022), so "flip the fd blocking for TLS" is not

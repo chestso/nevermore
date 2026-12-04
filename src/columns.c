@@ -1,6 +1,6 @@
 /* columns.c - a field of terminal COLUMNS, measured once (see columns.h).
  *
- * boba owns the width rules; this module owns only the arithmetic that
+ * nacre owns the width rules; this module owns only the arithmetic that
  * turns them into padding, so the /credits ladder and the system rows
  * cannot disagree about where a column starts.
  */
@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <boba/unicode.h>
+#include <nacre/unicode.h>
 
 int nm_columns_needed(const char *s, int cols)
 {

@@ -3634,7 +3634,7 @@ static char *stdin_args(int job_id, const char *input)
 /* Drive one async call the way the event loop does: step, then wait on
  * the source the tool declares (for min(deadline, 5 ms)); repeat until
  * DONE or the wall-clock budget runs out. This is the contract the
- * agent and boba's fill/ready callbacks rely on, so the tests exercise it
+ * agent and nacre's fill/ready callbacks rely on, so the tests exercise it
  * directly rather than only through the blocking pump. Returns 0 on DONE,
  * -1 on budget exhaustion. */
 static int drive_async(const NmTool *t, NmToolExec *e, NmToolResult *out,

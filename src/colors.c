@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <boba/terminal_profile.h>
+#include <nacre/terminal_profile.h>
 
 /* The tier in force. `auto` takes the hint; the two forced modes win
  * over it, which is the whole point of the key (the hint is a HINT: a
@@ -34,7 +34,7 @@ NmColorDepth nm_color_resolve(NmColorMode mode, NmColorDepth hint)
 
 NmColorDepth nm_color_env_hint(void)
 {
-    /* boba owns the grammar, so ask boba: the same call the runtime's
+    /* nacre owns the grammar, so ask nacre: the same call the runtime's
      * probe makes at its start (tui_term_profile_apply_env), with the
      * same environment. Reading COLORTERM here instead would be a
      * second spelling of a rule that already has one. */

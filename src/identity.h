@@ -20,7 +20,7 @@
  *
  * Every component is a build fact already reported elsewhere:
  * NEVERMORE_VERSION from the generated header (git describe base +
- * distance + sha, `-dirty` included), and BOBA_VERSION plus the target
+ * distance + sha, `-dirty` included), and NACRE_VERSION plus the target
  * OS/CPU from configure. The OS label is the canonical triple's word,
  * so a GNU system on the Linux kernel says GNU/Linux — see the mapping
  * in configure.ac.
@@ -32,14 +32,14 @@
 #ifndef NM_IDENTITY_H
 #define NM_IDENTITY_H
 
-#include "config.h"            /* BOBA_VERSION, NM_BUILD_OS/ARCH */
+#include "config.h"            /* NACRE_VERSION, NM_BUILD_OS/ARCH */
 #include "nevermore_version.h" /* NEVERMORE_VERSION */
 
 /* Standalone/IDE include paths only: configure always defines these,
  * and the version header is BUILT_SOURCES in src plus an explicit
  * dependency for the test objects. */
-#ifndef BOBA_VERSION
-#define BOBA_VERSION "unknown"
+#ifndef NACRE_VERSION
+#define NACRE_VERSION "unknown"
 #endif
 #ifndef NM_BUILD_OS
 #define NM_BUILD_OS "unknown"
@@ -49,7 +49,7 @@
 #endif
 
 #define NM_IDENTITY_TAIL \
-    " (boba " BOBA_VERSION "; " NM_BUILD_OS " " NM_BUILD_ARCH ")"
+    " (nacre " NACRE_VERSION "; " NM_BUILD_OS " " NM_BUILD_ARCH ")"
 
 /* Exactly what `nevermore --version` prints. */
 #define NM_IDENTITY_LINE "nevermore " NEVERMORE_VERSION NM_IDENTITY_TAIL

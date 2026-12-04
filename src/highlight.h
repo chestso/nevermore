@@ -4,7 +4,7 @@
  * fence (```c / ```bash / ```json). Pure C: no I/O, no regex, no
  * allocation — runs are reported straight to a callback.
  *
- * Resumable, and optimistic per line: boba renders a labeled fence one
+ * Resumable, and optimistic per line: nacre renders a labeled fence one
  * committed line at a time, and committed bytes can never be re-painted,
  * so the highlighter carries only the state a later line can still need
  * (an open C-family block comment) and renders every line with the state

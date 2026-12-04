@@ -131,7 +131,7 @@ int nm_credit_format_cell(const NmCreditBracket *b, char *out, size_t cap,
  * space, so a dropped cell leaves no gap), the colour its OWN pressure
  * earns, and the ADMISSION RANK the row admits it by (1 first = dropped
  * last; higher ranks are dropped first when the row has no columns for
- * them). The rank is not boba's shrink priority: a cell is all-or-
+ * them). The rank is not nacre's shrink priority: a cell is all-or-
  * nothing there, never half-elided. */
 typedef struct
 {

@@ -1,5 +1,5 @@
 /* test_chat_app.c - the inline chat component against canned SSE
- * servers, driven through boba without a terminal.
+ * servers, driven through nacre without a terminal.
  *
  * The component's contract under test:
  *   - submit -> nm_agent_start; step-driven turn prints the user
@@ -40,13 +40,13 @@
 #include <string.h>
 #include <time.h>
 
-#include <boba/dynamic_buffer.h>
-#include <boba/input_parser.h>
-#include <boba/msg.h>
-#include <boba/runtime.h>
-#include <boba/stream.h>
-#include <boba/terminal_profile.h>
-#include <boba/unicode.h>
+#include <nacre/dynamic_buffer.h>
+#include <nacre/input_parser.h>
+#include <nacre/msg.h>
+#include <nacre/runtime.h>
+#include <nacre/stream.h>
+#include <nacre/terminal_profile.h>
+#include <nacre/unicode.h>
 
 #include "chat_app.h"
 #include "credit.h"
@@ -600,7 +600,7 @@ static unsigned app_interest(NmChatApp *app)
 }
 #endif /* !_WIN32 */
 
-/* Wait up to `timeout_ms` on an arbitrary source, the way boba's loop
+/* Wait up to `timeout_ms` on an arbitrary source, the way nacre's loop
  * does. A Windows process job's readiness object is a waitable event, so
  * select() cannot be used on it — it would fail at once and every caller
  * here would spin instead of waiting (run_command and the job tools both
@@ -769,7 +769,7 @@ static int app_wait_ready(const NmSource *sp, int timeout_ms)
 #endif
 }
 
-/* One turn of boba's event loop over the app's WHOLE declared wait set
+/* One turn of nacre's event loop over the app's WHOLE declared wait set
  * (nm_chat_app_interest: the agent, an in-flight catalog fetch, an
  * in-flight balance fetch, the jobs): wait for any of them up to
  * wait_ms, dispatch every ready one, and tick when nothing was ready
@@ -799,7 +799,7 @@ static void harness_event_once(AppHarness *h, int wait_ms)
             /* A waitable HANDLE's event is AUTO-RESET: the wait that just
              * returned consumed it, so re-probing would report "not ready"
              * and lose the wakeup entirely (a background job would then
-             * never be drained). boba's own loop dispatches the slot the
+             * never be drained). nacre's own loop dispatches the slot the
              * wait named; this one does the same, and re-probes only a
              * socket, where select() is level-triggered and the re-probe
              * merely picks which of several sockets fired. */
@@ -819,7 +819,7 @@ static void harness_event_once(AppHarness *h, int wait_ms)
     tui_runtime_flush(h->rt);
 }
 
-/* Pump an in-flight credits fetch the way boba's loop does: wait on the
+/* Pump an in-flight credits fetch the way nacre's loop does: wait on the
  * app's declared source, dispatch the ready branch, tick on timeout.
  * Bounded by WALL CLOCK (a ready fd costs microseconds). */
 static int harness_pump_credits(AppHarness *h, int budget_ms, NmProviderId id)
@@ -834,7 +834,7 @@ static int harness_pump_credits(AppHarness *h, int budget_ms, NmProviderId id)
     return 0;
 }
 
-/* Drive a turn the way boba's EVENT LOOP does: wait on the app's wait
+/* Drive a turn the way nacre's EVENT LOOP does: wait on the app's wait
  * target, run the app's ready branch when it fires, and the app's tick
  * when the wait times out.
  *
@@ -875,7 +875,7 @@ static int harness_drive_events(AppHarness *h, int budget_ms)
  * sibling of harness_drive (which waits on real I/O). For a turn whose
  * progress comes from a DEADLINE (a connect walk's per-attempt budget,
  * the stream-inactivity timeout) this is exact and instant, and it is
- * the same drive boba's loop performs: the tick IS the timer. Returns 0
+ * the same drive nacre's loop performs: the tick IS the timer. Returns 0
  * when the turn ended, -1 when the tick budget ran out. */
 static int harness_drive_virtual(AppHarness *h, int max_ticks)
 {
@@ -928,7 +928,7 @@ static void harness_step_once(AppHarness *h)
     tui_runtime_flush(h->rt);
 }
 
-/* The exact bytes boba's span path paints for one styled span (the status
+/* The exact bytes nacre's span path paints for one styled span (the status
  * line and the prompt are both TuiStyle span sets, not app byte writers),
  * so a test derives the expected bytes from the same color role the app
  * declares — that is what makes the assertion about the ROLE, not a
@@ -975,7 +975,7 @@ static int row_has_cells(const char *row, const TuiColor *colors,
     return 1;
 }
 
-/* The status row's right-hand half, exactly as boba's layout paints it:
+/* The status row's right-hand half, exactly as nacre's layout paints it:
  * the rule filling the slack (nm_color_status_rule — the spec's Current
  * Line token, the color the spec gives a subtle separator; FOREGROUND
  * only, like the rest of the row, which has no surface), then the
@@ -1182,7 +1182,7 @@ static void test_submit_echoes_and_prints_answer(void)
 }
 
 /* The "remove if too many" half: a body that ends in blank lines — here
- * an unterminated fence, whose trailing blanks boba would otherwise
+ * an unterminated fence, whose trailing blanks nacre would otherwise
  * commit verbatim — still yields exactly ONE blank line, never a stack.
  * Defined after the raw responder helpers below. */
 static void test_separator_collapses_trailing_blank_lines(void);
@@ -1234,7 +1234,7 @@ static void test_delta_line_continuation_is_preserved(void)
 /* Regression (bugs/streaming-dupes-and-cursor-move-to-top-of-terminal.md):
  * with an EMPTY tail (the whole "thinking" phase), the busy frame
  * must not begin with \r\n — that painted a phantom leading blank
- * row between the submitted prompt and the spinner, and boba's
+ * row between the submitted prompt and the spinner, and nacre's
  * newline row counting then tracked one row more than the spinner
  * ever used. */
 static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
@@ -1588,7 +1588,7 @@ static void test_spinner_clears_when_round_completes(void)
     chat_server_stop(&sc);
 }
 
-/* The ramp glyphs are one display cell each in boba's width table — the
+/* The ramp glyphs are one display cell each in nacre's width table — the
  * status row's layout and the cursor arithmetic rest on that, and a
  * table change (or a glyph swap for an East-Asian-Wide one) must be
  * caught here rather than as a drifting row. */
@@ -1672,14 +1672,14 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
 /* The output marker (U+2193) is ONE CELL under every width model — that
  * is the whole reason it is a plain arrow and not a VS15 cluster like the
  * ⚡ rate beside it. Pin the measurement, because the row's column math
- * (the rule's fill, the identity's right edge) is built on it: a boba
+ * (the rule's fill, the identity's right edge) is built on it: a nacre
  * regression that widened the arrow would leave the gauge's bytes
  * unchanged and shift every cell after it.
  *
  * Measured against every model EXPLICITLY, never the ambient one: a
  * dev box and a CI runner resolve the ambient model differently, so the
  * zero-suffix call would be a coin flip (the same reason the ⚡ test names
- * its model). KITTY is in the set since boba v0.11.5 installs it under
+ * its model). KITTY is in the set since nacre v0.11.5 installs it under
  * TERM=xterm-kitty; it differs from the others only for selector
  * clusters, and the marker here has no selector. */
 static void test_output_marker_is_one_cell_under_every_model(void)
@@ -2306,7 +2306,7 @@ static void test_context_gauge_reports_usage_and_limit(void)
      * The cluster measures ONE cell — that is the whole reason for the
      * selector, and the row's column math (the rule's fill, the
      * identity's right edge) is built on it. Pin the width here too: a
-     * boba regression that re-widened the cluster would leave this
+     * nacre regression that re-widened the cluster would leave this
      * frame's bytes unchanged but shift every cell after the gauge.
      *
      * The width is measured against the UTS #51 rule EXPLICITLY, not
@@ -2822,7 +2822,7 @@ static void test_context_gauge_warns_near_the_limit(void)
 /* ---------------------------------------------------------------- */
 
 /* The identity block's model follows /model, and the row it lands in is
- * re-declared (boba's change detection is on the declarations, so a new
+ * re-declared (nacre's change detection is on the declarations, so a new
  * model id is a new row). */
 static void test_status_row_identity_follows_model(void)
 {
@@ -2909,7 +2909,7 @@ static void test_status_row_identity_no_model(void)
     harness_free(h);
 }
 
-/* A narrow terminal: boba elides the identity (head kept, `…`-marked)
+/* A narrow terminal: nacre elides the identity (head kept, `…`-marked)
  * before it touches the rule, and the chrome (the gauge) is never cut.
  * The row is still exactly the terminal width. */
 static void test_status_row_identity_elides_on_narrow_terminal(void)
@@ -3154,9 +3154,9 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
     harness_free(h);
 }
 
-/* Sizing and Boba shrink order: credit cluster is priority 1, min_cols 0
+/* Sizing and Nacre shrink order: credit cluster is priority 1, min_cols 0
  * so it drops whole when the row narrows, before identity drops completely. */
-static void test_status_row_credit_boba_shrink_order(void)
+static void test_status_row_credit_nacre_shrink_order(void)
 {
     nm_credits_reset();
     AppHarness *h = harness_new("openrouter", "vendor/some-model-identifier", NULL);
@@ -3620,7 +3620,7 @@ static void test_credits_idle_refresh_backs_off_a_failed_fetch(void)
     credit_route_stop(ts);
 }
 
-/* The composer owns the cursor's chrome offset: boba's textinput reports
+/* The composer owns the cursor's chrome offset: nacre's textinput reports
  * its OWN rows (it no longer counts a status row), so the view declares
  * the input's row PLUS the chrome row it painted. The placement is
  * measured from the frame's END, and the chrome row sits above the
@@ -3816,7 +3816,7 @@ static void test_model_picker_pre_filters_by_query(void)
     ASSERT_NOT_NULL(h);
 
     /* /model with a query that is not an exact id: the popup opens
-     * pre-filtered (boba's filter-as-view; the query is the stable
+     * pre-filtered (nacre's filter-as-view; the query is the stable
      * interface). "gpt" filters out gemma4:31b; the active model is
      * prepended and matches, so it stays first. */
     harness_type(h, "/model gpt-oss:120");
@@ -4248,7 +4248,7 @@ static void test_tick_fires_stream_inactivity_timeout(void)
 
     /* The fd is silent; only the timer advances. Drive VIRTUAL time:
      * the tick moves the clock by the app's own cadence, which is what
-     * boba's loop does — except the deadline is crossed instantly
+     * nacre's loop does — except the deadline is crossed instantly
      * instead of in wall clock (a loaded runner can no longer decide
      * the outcome). */
     ASSERT_EQ(harness_drive_virtual(h, 200), 0);
@@ -4285,7 +4285,7 @@ static void test_connect_error_prints_and_returns_to_idle(void)
 
     /* The async transport seam: submit returns while the connect is
      * still in flight (STREAMING, connect pending); the failure
-     * surfaces through steps, exactly as boba's loop would. */
+     * surfaces through steps, exactly as nacre's loop would. */
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_ERROR);
     const char *out = harness_read(h);
@@ -4410,7 +4410,7 @@ static void test_black_hole_connect_is_bounded_by_the_tick(void)
     int to = nm_agent_next_timeout_ms(nm_chat_app_agent(h->app));
     ASSERT_TRUE(to >= 0 && to <= 250);
 
-    /* Drive the loop the way boba does, on VIRTUAL time: the tick moves
+    /* Drive the loop the way nacre does, on VIRTUAL time: the tick moves
      * the clock by the app's own reported cadence, so the per-address
      * budget is crossed by the deadline itself. That is the point of
      * the test — the deadline, not the pass count, ends the walk (a
@@ -4514,7 +4514,7 @@ static void test_error_line_endings_are_crnl(void)
 
     const char *out = harness_read(h);
     /* The whole error reached the transcript. Long bodies wrap at the
-     * terminal width (boba's explicit wrap), so assert the fragments,
+     * terminal width (nacre's explicit wrap), so assert the fragments,
      * not one contiguous run. */
     ASSERT_TRUE(strstr(out, "chat failed: auth rejected (HTTP 401)") != NULL);
     ASSERT_TRUE(strstr(out, "missing authorizatio") != NULL);
@@ -4845,7 +4845,7 @@ static int has_blank_row(const char *from, const char *to)
 
 /* A blank line the MODEL wrote INSIDE a run is part of that run's
  * markdown: the paragraph break reaches the transcript as an empty row.
- * (boba draws no row for a separator, so the classifier continues the
+ * (nacre draws no row for a separator, so the classifier continues the
  * block instead of reporting the break as BLANK.) Both agent streams are
  * covered: the reasoning trace's paragraphs and the answer's. */
 static void test_blank_line_inside_a_run_renders(void)
@@ -4892,7 +4892,7 @@ static void test_blank_line_inside_a_run_renders(void)
 #ifndef _WIN32
 /* A run_command tool round runs asynchronously: while the child runs the
  * agent sits in RUNNING_TOOL with the child's output pipe as its fd, so
- * boba keeps ticking and the spinner paints the "executing" tier. */
+ * nacre keeps ticking and the spinner paints the "executing" tier. */
 static void test_tool_runs_async_and_spinner_ticks(void)
 {
     struct ServerScript sc;
@@ -5940,7 +5940,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     }
     /* Each completed transcript line appears EXACTLY once in the
      * transcript sense (line-\r\n-terminated, not a frame row). The
-     * long line is committed as ONE byte run: boba no longer bakes a
+     * long line is committed as ONE byte run: nacre no longer bakes a
      * width break into committed bytes (the terminal owns wrapping and
      * reflow), so there are no wrap fragments to count. */
     ASSERT_EQ(count_transcript_line(out, "## The others, for contrast"), 1u);
@@ -5967,7 +5967,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     chat_server_stop(&sc);
 }
 
-/* Regression (the 2026-09-16 report: "boba/nevermore is making
+/* Regression (the 2026-09-16 report: "nacre/nevermore is making
  * linebreaks at terminal width"): reasoning streamed one SSE delta per
  * token, a fence body line split across deltas. Every line inside the
  * fence landed on its own transcript row, so
@@ -5976,7 +5976,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
  *
  * Root cause: nm_chat_app_on_delta decided "the reasoning stream is
  * still live" with tui_transcript_stream_raw_len(...) > 0. A buffer
- * length is not a liveness signal — boba's trim keeps the last
+ * length is not a liveness signal — nacre's trim keeps the last
  * completed line (prev_off is part of the watermark), so the guard
  * stays true for the REST of the turn. Every content delta therefore
  * sent stream_end(reasoning), and stream_end on ANY stream runs
@@ -5993,7 +5993,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
  * whose unlabeled fence body line is split across deltas, and asserts
  * the line survives as ONE row. */
 /* Does `frag` reach the transcript as an APPEND to the row it
- * continues? boba's extend path writes
+ * continues? nacre's extend path writes
  *   ESC [ 1 A  CR  ESC [ <digits> C  <text>
  * with the text IMMEDIATELY after the cursor-forward. The bug inserted
  * a row break between them (a spurious transcript_close_row), so the
@@ -6429,8 +6429,8 @@ static void test_image_followed_by_a_blank_still_parses(void)
 /* End-to-end: a table row immediately followed by a fence line (no blank
  * between — legal markdown). The container's open verdict is a block
  * boundary, so the box commits BEFORE the fence's lines: the transcript
- * order is the wire's order. (This pins the boba revision too: an older
- * boba froze only the pending line there, and the fence landed first.) */
+ * order is the wire's order. (This pins the nacre revision too: an older
+ * nacre froze only the pending line there, and the fence landed first.) */
 static void test_table_then_fence_keeps_wire_order(void)
 {
     NmTsRound rr = {
@@ -7711,7 +7711,7 @@ static void test_family_skip_notice_prints_once(void)
 /* fd-budget arithmetic below is checked on every platform.           */
 /* ---------------------------------------------------------------- */
 
-/* The fd budget: boba's pool must hold every job plus the agent's
+/* The fd budget: nacre's pool must hold every job plus the agent's
  * own fd, or a job goes unsubscribed (and then undrained). The
  * compile-time typedef in chat_app.c pins it; this pins the arithmetic
  * at runtime too. */
@@ -7752,7 +7752,7 @@ static void test_job_cap_fits_the_fd_budget(void)
 
 #ifdef _WIN32
 /* The Windows job kind.  A registered job's wait entry must declare
- * NM_SRC_HANDLE — a waitable event — and not a descriptor/socket: boba
+ * NM_SRC_HANDLE — a waitable event — and not a descriptor/socket: nacre
  * would otherwise hand a HANDLE to WSAEventSelect and fail to
  * subscribe it at all, so the job would never be drained and its child
  * would wedge on a full pipe.  The loop's dispatch must also resolve
@@ -7896,7 +7896,7 @@ static void test_external_ready_drains_background_job(void)
 }
 
 /* An active exec_command's fd IS its job's master, so the wait set
- * carries it ONCE (boba treats a duplicated fd as undefined). After the
+ * carries it ONCE (nacre treats a duplicated fd as undefined). After the
  * yield window closes and the call ends, the job is still live and
  * the set holds it on its own — which is the whole P3 point: the
  * job keeps draining after its tool call returned. */
@@ -10838,7 +10838,7 @@ static void test_mention_underline_marks_only_resolved_tokens(void)
     char text[700];
     snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
     const char *frame = mention_frame(h, text);
-    /* \x1b[4m is the underline SGR boba paints a style span with. */
+    /* \x1b[4m is the underline SGR nacre paints a style span with. */
     ASSERT_TRUE(strstr(frame, "\x1b[4m@") != NULL);
     /* The exact, single match leaves nothing to complete: Enter would
      * submit, so the popup is already shut. */
@@ -10971,7 +10971,7 @@ static void test_mention_submit_sends_a_note(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* The prompt's `!` shell mode (D1-D9), through the boba model      */
+/* The prompt's `!` shell mode (D1-D9), through the nacre model      */
 /* ---------------------------------------------------------------- */
 
 /* A shell command that says one word, in the shell each platform's
@@ -11334,7 +11334,7 @@ int main(void)
     RUN_TEST(test_status_row_identity_dropped_when_short);
     RUN_TEST(test_status_row_credit_ladders);
     RUN_TEST(test_status_row_credit_cells_shrink_in_rank_order);
-    RUN_TEST(test_status_row_credit_boba_shrink_order);
+    RUN_TEST(test_status_row_credit_nacre_shrink_order);
     RUN_TEST(test_credits_command_output);
     RUN_TEST(test_credits_status_refreshes_after_ttl);
     RUN_TEST(test_status_row_cursor_lands_on_the_input_row);

@@ -1,5 +1,5 @@
 /* test_sysout.c - the system line's carrier seam (pure C: the sink IS
- * the injection point, so nothing here is a terminal, a pipe or boba).
+ * the injection point, so nothing here is a terminal, a pipe or nacre).
  *
  * What this pins, in the order the design cares:
  *   - a line is the COMPOSED BYTES and nothing else: no terminator, no

@@ -13,7 +13,7 @@
  * something that is not a number stops expanding to a number here,
  * instead of silently mangling a Windows resource.
  *
- * Pure C, no boba — so it also runs under the Wine pre-flight.
+ * Pure C, no nacre — so it also runs under the Wine pre-flight.
  */
 
 #include <stddef.h>
@@ -77,7 +77,7 @@ static void test_numeric_fields_agree_with_the_version_string(void)
 /* The identity surfaces are one string: `--version` prints the human
  * line, the UA and the TUI banner print the product-token form. Only
  * the product/version separator may differ; everything from the
- * version onward — boba, target OS, target CPU — must be byte-identical,
+ * version onward — nacre, target OS, target CPU — must be byte-identical,
  * which is what keeps "the UA matches --version" true by construction. */
 static void test_identity_surfaces_agree(void)
 {
@@ -92,7 +92,7 @@ static void test_identity_surfaces_agree(void)
 
     /* Each build fact is actually spelled in the wire form, not
      * silently compiled out by the fallbacks. */
-    ASSERT_NOT_NULL(strstr(NM_USER_AGENT, BOBA_VERSION));
+    ASSERT_NOT_NULL(strstr(NM_USER_AGENT, NACRE_VERSION));
     ASSERT_NOT_NULL(strstr(NM_USER_AGENT, NM_BUILD_OS));
     ASSERT_NOT_NULL(strstr(NM_USER_AGENT, NM_BUILD_ARCH));
 }

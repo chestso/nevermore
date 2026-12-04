@@ -2,15 +2,15 @@
  *
  * Container sniffing (headers only, NEVER a pixel decode), base64 in
  * both directions, the `data:` URL builder, and the one file probe.
- * Pure C — no boba, no transport — because BOTH halves of the tier
+ * Pure C — no nacre, no transport — because BOTH halves of the tier
  * stand on it: the transcript's display path (image.c, which owns
- * the boba transports) and the conversation's attach path (session.c,
+ * the nacre transports) and the conversation's attach path (session.c,
  * which freezes the captured bytes into its image store). One place
  * knows what a PNG header is.
  *
  * The container vocabulary is nevermore's own (NmImageFormat), mapped
- * to boba's TuiImageFormat at the display boundary, so this module can
- * be linked without boba (test_session/test_agent/test_openai_client).
+ * to nacre's TuiImageFormat at the display boundary, so this module can
+ * be linked without nacre (test_session/test_agent/test_openai_client).
  */
 
 #ifndef NM_IMAGE_BYTES_H

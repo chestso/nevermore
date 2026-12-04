@@ -3,7 +3,7 @@
  *
  * A scratch tree per test, built with its own files: ranking, the
  * directory/leaf split, hidden names, symlinks, the entry cap and the
- * no-match state. No boba, no terminal — the listing is portable policy
+ * no-match state. No nacre, no terminal — the listing is portable policy
  * plus one directory read.
  */
 

@@ -10,7 +10,7 @@
  * Both facts need the same memory: (path, what was read, what the file
  * looked like then).
  *
- * The module is PURE C: no I/O, no clock, no boba, no config. The tool
+ * The module is PURE C: no I/O, no clock, no nacre, no config. The tool
  * observes the file (it is the thing that opened it) and hands the
  * facts in; the ledger answers. That is what makes the policy
  * unit-testable without a filesystem.

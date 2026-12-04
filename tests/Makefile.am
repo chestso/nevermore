@@ -45,7 +45,7 @@ AM_CPPFLAGS = \
     -I$(top_srcdir)/third_party/stb \
     -I$(top_builddir) \
     -I$(top_builddir)/src \
-    $(BOBA_CFLAGS)
+    $(NACRE_CFLAGS)
 
 # Per-test runtime cap (house rule: a hang is a bug, not a condition
 # to wait out). The watchdog wraps every test binary: NM_TEST_TIMEOUT
@@ -135,7 +135,7 @@ test_addr_cache_CFLAGS = $(TEST_CFLAGS)
 test_authinfo_SOURCES = test_authinfo.c ../src/authinfo.c
 test_authinfo_CFLAGS = $(TEST_CFLAGS)
 
-# Central config (user file + runtime shadow layer): pure C, no boba,
+# Central config (user file + runtime shadow layer): pure C, no nacre,
 # no network, no registry (the provider-name validator is a hook).
 test_config_SOURCES = test_config.c ../src/conf.c ../src/json.c
 test_config_CFLAGS = $(TEST_CFLAGS)
@@ -147,11 +147,11 @@ test_args_SOURCES = test_args.c ../src/args.c
 test_args_CFLAGS = $(TEST_CFLAGS)
 
 # The startup banner (src/banner.c): the identity line, the width model
-# in force, and the TERM that named the terminal. Links boba (the width
+# in force, and the TERM that named the terminal. Links nacre (the width
 # model the banner prints) and nothing else — no terminal, no provider.
 test_banner_SOURCES = test_banner.c ../src/banner.c
-test_banner_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS)
-test_banner_LDADD = $(BOBA_LIBS)
+test_banner_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
+test_banner_LDADD = $(NACRE_LIBS)
 
 # The generated version header (nevermore_version.h): the version string
 # and the numeric quad src/nevermore.rc embeds as the .exe's
@@ -202,7 +202,7 @@ test_provider_SOURCES = test_provider.c net_server.c ../src/clock.c ../src/conf.
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
 test_provider_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_provider_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
-test_provider_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+test_provider_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 
 # Listing-plane sources (registry + static catalog) — the picker's
 # data seam. Same link set as test_provider (sources wrap providers).
@@ -215,7 +215,7 @@ test_source_SOURCES = test_source.c ../src/clock.c ../src/source.c ../src/conf.c
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
 test_source_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_source_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
-test_source_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+test_source_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 
 # Transport wire tests (dummy threaded localhost servers, canned
 # responses; loopback only, never real APIs). POSIX threads.
@@ -265,7 +265,7 @@ test_openai_client_SOURCES = test_openai_client.c net_server.c ../src/clock.c \
     $(TEST_PROVIDER_SOURCES)
 test_openai_client_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_openai_client_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
-test_openai_client_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+test_openai_client_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 
 # TLS: negative handshake over loopback with the committed self-signed
 # cert (system trust must reject it). Live probe is manual
@@ -279,19 +279,19 @@ test_tls_LDADD = -lpthread $(TEST_TLS_LIBS)
 
 # Session: transcript + context window (pure C, links session.c +
 # the image byte half, which the attach path shares with the display
-# path — image_bytes.c is boba-free precisely so this stays so; the
+# path — image_bytes.c is nacre-free precisely so this stays so; the
 # save's meta line is JSON, so json.c rides along).
 test_session_SOURCES = test_session.c ../src/session.c ../src/image_bytes.c ../src/size.c ../src/json.c
 test_session_CFLAGS = $(TEST_CFLAGS)
 
 # Context: AGENTS.md discovery + system-prompt assembly (pure C,
-# links context.c only — no network, no boba).
+# links context.c only — no network, no nacre).
 test_context_SOURCES = test_context.c ../src/context.c ../src/reminder.c \
     ../src/skills.c ../src/conf.c ../src/json.c
 test_context_CFLAGS = $(TEST_CFLAGS)
 
 # Skills: Agent Skills discovery (the open SKILL.md format) — scratch
-# trees only, no network, no boba. The store rides along because the
+# trees only, no network, no nacre. The store rides along because the
 # `skills` key is resolved from it at the point of use.
 test_skills_SOURCES = test_skills.c ../src/skills.c ../src/conf.c ../src/json.c
 test_skills_CFLAGS = $(TEST_CFLAGS)
@@ -370,66 +370,66 @@ test_agent_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 # -lpthread stays: the job-drain pair keeps its one deliberate worker
 # thread (the ask-mode blocking pump cannot be served from its own
 # thread - see the tests' own comment).
-test_agent_LDADD = $(BOBA_LIBS) -lpthread $(TEST_TLS_LIBS)
+test_agent_LDADD = $(NACRE_LIBS) -lpthread $(TEST_TLS_LIBS)
 
 # Spinner: pure model — the spinner OBJECT (one phase per object, a
 # style switch resets it), the dot's size ramp + color pulse, the
 # 16-color blink, the star rotation, cycle + stop semantics. No
-# terminal I/O and no boba here (the color tier is an argument), so the
+# terminal I/O and no nacre here (the color tier is an argument), so the
 # binary also runs under the Wine pre-flight; chat_app wires the ticks
-# to boba's on_tick and pins the app-side paint.
+# to nacre's on_tick and pins the app-side paint.
 test_spinner_SOURCES = test_spinner.c ../src/spinner.c
 test_spinner_CFLAGS = $(TEST_CFLAGS)
 
 # History: escape/unescape + real save/load against a temp file via
 # the path-override seam, plus the durable copy's squash/cap rules.
-# Links boba's textinput (Up/Down navigation and its ring are boba's;
+# Links nacre's textinput (Up/Down navigation and its ring are nacre's;
 # nevermore keeps the copy it writes, since that ring is opaque).
 test_history_SOURCES = test_history.c ../src/history.c
-test_history_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS)
-test_history_LDADD = $(BOBA_LIBS)
+test_history_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
+test_history_LDADD = $(NACRE_LIBS)
 
-# Markdown: nevermore's line classifier (pure C, no I/O) + the boba
+# Markdown: nevermore's line classifier (pure C, no I/O) + the nacre
 # transcript integration (classifier verdicts -> commit behavior).
-# Links boba because the renderer writes through a TuiRowSink; the
+# Links nacre because the renderer writes through a TuiRowSink; the
 # renderer's fence path calls the highlighter, so highlight.c links
 # too.
 test_markdown_SOURCES = test_markdown.c ../src/markdown.c \
     ../src/markdown_render.c ../src/highlight.c ../src/image.c \
     ../src/image_bytes.c ../src/image_codec.c ../src/size.c
-test_markdown_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS)
-test_markdown_LDADD = $(BOBA_LIBS)
+test_markdown_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
+test_markdown_LDADD = $(NACRE_LIBS)
 
 # Image tier: the policy half (src/image.c) + integration through
-# boba's transcript with the real renderer pair. Links boba (the
+# nacre's transcript with the real renderer pair. Links nacre (the
 # TuiRowSink/transport path) and the markdown grammar (the image line
 # is classified + parsed by markdown).
 test_image_SOURCES = test_image.c ../src/image.c \
     ../src/image_bytes.c ../src/image_codec.c ../src/size.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c
-test_image_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS)
-test_image_LDADD = $(BOBA_LIBS)
+test_image_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
+test_image_LDADD = $(NACRE_LIBS)
 
 # Image codec: the vendored stb decode/encode wrapper (src/image_codec.c).
-# Pure C, NO boba — it links the codec + the byte half only, which is
-# the point (the codec must be usable without boba, exactly as
+# Pure C, NO nacre — it links the codec + the byte half only, which is
+# the point (the codec must be usable without nacre, exactly as
 # image_bytes is for the session/agent tests).
 test_image_codec_SOURCES = test_image_codec.c ../src/image_codec.c \
     ../src/image_bytes.c ../src/size.c
 test_image_codec_CFLAGS = $(TEST_CFLAGS)
 
 # Reminders: the tag framing, the trust boundary (sanitizer) and the
-# rule table — pure C (no boba, no I/O, no config store).
+# rule table — pure C (no nacre, no I/O, no config store).
 test_reminder_SOURCES = test_reminder.c ../src/reminder.c
 test_reminder_CFLAGS = $(TEST_CFLAGS)
 
 # File ledger: the per-session read memory behind `file-already-read` /
-# `file-changed` — pure C (no I/O, no boba, no config store: the tool
+# `file-changed` — pure C (no I/O, no nacre, no config store: the tool
 # hands the facts in).
 test_file_ledger_SOURCES = test_file_ledger.c ../src/file_ledger.c ../src/json.c
 test_file_ledger_CFLAGS = $(TEST_CFLAGS)
 
-# The `@path` token grammar: pure C (no filesystem, no boba, no
+# The `@path` token grammar: pure C (no filesystem, no nacre, no
 # terminal) — the scanner, the quoting and the boundary rule.
 test_mention_SOURCES = test_mention.c ../src/mention.c
 test_mention_CFLAGS = $(TEST_CFLAGS)
@@ -447,14 +447,14 @@ test_mention_source_CFLAGS = $(TEST_CFLAGS)
 
 # System line: the carrier seam both entry paths share (the TUI's
 # transcript post and ask mode's stderr). Pure C — the sink IS the
-# injection point, so the test's sink is a memory buffer and no boba, no
+# injection point, so the test's sink is a memory buffer and no nacre, no
 # terminal and no pipe is involved. Pins the composition cap, the
 # empty-line rule, the terminator policy living in the sink, and the
 # notice's order: close the run, print, close the block.
 test_sysout_SOURCES = test_sysout.c ../src/sysout.c
 test_sysout_CFLAGS = $(TEST_CFLAGS)
 
-# Fence token highlighter: pure C (no boba, no I/O) — the resumable
+# Fence token highlighter: pure C (no nacre, no I/O) — the resumable
 # per-line tokenizer behind the labeled-fence body styling (IR step
 # 4b). Unit-tests every language's token classes, cross-line block
 # comment state, and language detection.
@@ -475,9 +475,9 @@ test_credit_SOURCES = test_credit.c net_server.c fake_clock.c ../src/conf.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
-test_credit_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
+test_credit_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_credit_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
-test_credit_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+test_credit_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 
 # The prompt's `!` shell mode: the armed bit, the submit branch and the
 # run, over a real text input and the real proc layer. Its LINK SET is
@@ -486,14 +486,14 @@ test_credit_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
 # dependency on one fails HERE, at link time. Never add them.
 test_shell_ui_SOURCES = test_shell_ui.c ../src/shell_ui.c ../src/proc.c \
     $(PROCESS_SOURCE) ../src/clock.c
-test_shell_ui_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS)
-test_shell_ui_LDADD = $(BOBA_LIBS) -lpthread
+test_shell_ui_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
+test_shell_ui_LDADD = $(NACRE_LIBS) -lpthread
 
-# Chat app: the inline TUI component, driven through boba without a
+# Chat app: the inline TUI component, driven through nacre without a
 # terminal (runtime over tmpfile output, hand-fed messages) against
 # canned SSE servers. The full source stack rides along: the app owns
 # an agent (provider + openai_client + transport) and drives the
-# transcript through boba's streaming IR (src/chat_app.c).
+# transcript through nacre's streaming IR (src/chat_app.c).
 test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_app.c ../src/conf.c \
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
@@ -508,9 +508,9 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/mention_ui.c \
     ../src/shell_ui.c \
     $(TEST_PROVIDER_SOURCES)
-test_chat_app_CFLAGS = $(TEST_CFLAGS) $(BOBA_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
+test_chat_app_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_chat_app_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
-test_chat_app_LDADD = $(BOBA_LIBS) $(TEST_TLS_LIBS)
+test_chat_app_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 
 # The tool worker helper: the hidden `__tool` filter process the other
 # tests spawn, plus a protocol self-test when run bare (so `make check`

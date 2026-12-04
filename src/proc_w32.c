@@ -13,7 +13,7 @@
  * pipe.  So each job carries a pipe-reader thread that blocks in
  * ReadFile, feeds whatever it gets into the job's bounded buffer, and
  * signals an auto-reset event.  That event IS the job's loop handle
- * (NM_SRC_HANDLE): boba waits on it with WaitForMultipleObjects, and the
+ * (NM_SRC_HANDLE): nacre waits on it with WaitForMultipleObjects, and the
  * wait itself consumes the signal, so nothing here resets it.
  *
  * The reader is stopped by killing the child: once the last write end of

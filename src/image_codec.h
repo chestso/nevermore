@@ -18,8 +18,8 @@
  * the wire bytes are never touched (the derived PNG is display-local,
  * freed with the render).
  *
- * Pure C, no boba, linkable without boba (the same rule as the byte
- * half), so test_image and the session tests stay boba-free.
+ * Pure C, no nacre, linkable without nacre (the same rule as the byte
+ * half), so test_image and the session tests stay nacre-free.
  */
 
 #ifndef NM_IMAGE_CODEC_H

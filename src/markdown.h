@@ -1,15 +1,15 @@
-/* markdown.h - nevermore's markdown line classifier for boba's
+/* markdown.h - nevermore's markdown line classifier for nacre's
  * streaming transcript.
  *
- * boba's transcript asks one question per completed line (see
- * boba/stream.h, TuiClassifier): continues / blank / block-start /
+ * nacre's transcript asks one question per completed line (see
+ * nacre/stream.h, TuiClassifier): continues / blank / block-start /
  * reclassify-previous / container-open / container-close. This module
  * answers it for nevermore's markdown dialect. It is pure: no I/O, no
  * regex, character-level scans only; no allocation on the line path.
  *
- * One instance per stream (boba requires per-stream state: content and
+ * One instance per stream (nacre requires per-stream state: content and
  * reasoning must not share fence state). The classifier state is
- * app-owned; nm_markdown_classifier() hands boba a view of it.
+ * app-owned; nm_markdown_classifier() hands nacre a view of it.
  *
  * Dialect decisions (binding):
  *   - inline spans (code, emphasis) are LINE-SCOPED: the classifier
@@ -17,11 +17,11 @@
  *     and closed on a later line never retroactively restyles a
  *     committed line. The renderer treats an unterminated span as
  *     literal text.
- *   - an unlabeled fence (no info string) is byte-granular: boba
+ *   - an unlabeled fence (no info string) is byte-granular: nacre
  *     streams it verbatim, nothing is retained. A labeled fence is
  *     line-granular so a future highlighter can run per line.
  *   - finality is classifier-driven, and a BLANK verdict costs the
- *     reader the line: boba renders no row for a separator. So a blank
+ *     reader the line: nacre renders no row for a separator. So a blank
  *     line the reader must SEE continues its block instead — the first
  *     blank of a run returns CONTINUES, and the renderer draws its
  *     empty row (the paragraph break the model wrote; a block-granular
@@ -48,7 +48,7 @@
  *     non-blank line starts a NEW block (a paragraph). That is GFM's
  *     reading (a heading ends at its line's end; the image was
  *     standalone only at a boundary) and the only one that keeps an
- *     IMAGE block's text parseable — boba's CONTINUES EXTENDS the live
+ *     IMAGE block's text parseable — nacre's CONTINUES EXTENDS the live
  *     block, so the line would otherwise ride inside the image's bytes
  *     (its measure then fails: the picture degrades to its marker and
  *     the line never renders) or render as part of the heading. The
@@ -62,7 +62,7 @@
 
 #include <stddef.h>
 
-#include <boba/stream.h>
+#include <nacre/stream.h>
 
 /* Classifier state. One per stream. */
 typedef struct NmMarkdown
@@ -80,7 +80,7 @@ typedef struct NmMarkdown
 
     /* previous line opened a ONE-LINE block: an ATX heading or a
      * standalone image. A following plain line starts a NEW block — a
-     * kind that owns one line cannot be continued, and boba's
+     * kind that owns one line cannot be continued, and nacre's
      * CONTINUES EXTENDS the live block, so answering it here would grow
      * an image block's text past what its measure can parse (the
      * picture degrades to its marker and the line is lost) or restyle
@@ -93,7 +93,7 @@ typedef struct NmMarkdown
     int header_cells;
     int header_valid;
 
-    /* boba's view of this state (returned by nm_markdown_classifier). */
+    /* nacre's view of this state (returned by nm_markdown_classifier). */
     TuiClassifier cls;
 } NmMarkdown;
 
@@ -125,7 +125,7 @@ int nm_markdown_trailing_blank(const char *text, size_t len);
 /* Reset a fresh instance. */
 void nm_markdown_init(NmMarkdown *m);
 
-/* boba view of `m` (state = m). The pointer is valid while `m` is. */
+/* nacre view of `m` (state = m). The pointer is valid while `m` is. */
 const TuiClassifier *nm_markdown_classifier(NmMarkdown *m);
 
 #endif /* NM_MARKDOWN_H */

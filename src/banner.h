@@ -15,7 +15,7 @@
  * status row's columns are the TERMINAL's, and a session that measures
  * with another terminal's rule reserves a column the terminal does not
  * draw (or leaves one undrawn) — the row wraps, or the row comes up a
- * cell short. The model is chosen once at startup (boba resolves it
+ * cell short. The model is chosen once at startup (nacre resolves it
  * from the environment and pins it), so the banner is where the user
  * learns which rule is in force.
  *

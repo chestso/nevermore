@@ -1,7 +1,7 @@
 /* test_image_codec.c - the image tier's PIXEL half (src/image_codec.c).
  *
- * Pure C, no boba: it links the codec + the byte half only — the point
- * is that the codec is usable without boba, exactly like
+ * Pure C, no nacre: it links the codec + the byte half only — the point
+ * is that the codec is usable without nacre, exactly like
  * image_bytes (so the display tier and the session/agent tests
  * share one byte vocabulary).
  *

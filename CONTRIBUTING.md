@@ -55,8 +55,8 @@ Commit style is `scope: lowercase summary`, one behavior per commit (see
   is nothing to bundle). Both carry docs and `README-PORTABLE.txt`. Run it
   from a build dir configured `--enable-release`, because a sanitized binary
   is not portable. **The dependency must be release-built too:** a release nevermore
-  cannot resolve the sanitizer symbols in boba's default ASan+UBSan archive
-  (`ld: symbol(s) not found`), so CI installs one release boba per job.
+  cannot resolve the sanitizer symbols in nacre's default ASan+UBSan archive
+  (`ld: symbol(s) not found`), so CI installs one release nacre per job.
   `DIST_TARGET=windows` packs a tree cross-built by the wine pre-flight. Linux
   is deliberately not packaged; `make dist` is its artifact.
 
@@ -83,10 +83,10 @@ or `make check`. A stale-binary tell is a FAIL line number pointing at old text.
   local `-O3` release build.
 - **A column is DISPLAY columns, never bytes.** A row that aligns fields pads
   through `columns.h` (`nm_columns_needed` / `nm_columns_pad`), which measures
-  with boba's `tui_utf8_display_width`: a printf field width counts bytes, so
+  with nacre's `tui_utf8_display_width`: a printf field width counts bytes, so
   `%-16s` on a cell carrying `·` (two bytes, one column) shifts every row that
   has a tag, and a wide or combining glyph shifts the rest. Text that must be
-  clipped is clipped with boba's `tui_text_fit` — the same walk — and padded by
+  clipped is clipped with nacre's `tui_text_fit` — the same walk — and padded by
   the columns it actually emitted, so a wide glyph is never split and the
   leftover column becomes padding, never a short row.
 - **Tests first.** Tests exist before or with the code.
@@ -210,7 +210,7 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
 - **A test never sleeps a deadline out; it moves the clock.** Pick by what is
   waited for:
   - a deadline: virtual time. `src/clock.c` is its own TU, so link
-    `tests/fake_clock.c`, drive at boba's reported cadence and advance the fake
+    `tests/fake_clock.c`, drive at nacre's reported cadence and advance the fake
     by it. No test hook in production.
   - a child's own I/O: real readiness (`drive_virtual`, `source_ready`); only a
     quiet source advances the clock (`want_output`).
@@ -334,31 +334,31 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
 
 ## Dependencies
 
-- **boba, stale install:** re-run `make install` in boba after any boba edit, or
-  nevermore links yesterday's symbols. A boba API nevermore uses must be
-  installed before nevermore builds. boba's release and ASan builds are two
+- **nacre, stale install:** re-run `make install` in nacre after any nacre edit, or
+  nevermore links yesterday's symbols. A nacre API nevermore uses must be
+  installed before nevermore builds. nacre's release and ASan builds are two
   installs: nevermore links whichever is **installed**, so install the ASan lib
-  for nevermore's ASan suite and restore the release lib after. boba's real gate
+  for nevermore's ASan suite and restore the release lib after. nacre's real gate
   is its ASan tree (a release tree compiles `assert()` out).
-- **boba, the CI build is release:** every workflow installs it
-  `--enable-release` and never runs its `make check` (that suite is boba's own
-  CI). Read a green run as nevermore against a boba whose `assert()`s are
+- **nacre, the CI build is release:** every workflow installs it
+  `--enable-release` and never runs its `make check` (that suite is nacre's own
+  CI). Read a green run as nevermore against a nacre whose `assert()`s are
   compiled out; the ASan tree is the dev box's (the wine pre-flight builds the
-  same release boba the runners do).
-- **boba, the pin:** all three workflow files (linux, macOS, Windows-MSYS2)
-  carry the same boba ref, so bump them together. Push the boba commit
+  same release nacre the runners do).
+- **nacre, the pin:** all three workflow files (linux, macOS, Windows-MSYS2)
+  carry the same nacre ref, so bump them together. Push the nacre commit
   **before** the nevermore commit that bumps the pin, or CI's checkout fails. A
   pin left behind a consumed API fails differently (missing symbols at link).
   Both symptoms mean "check the pin". The ref is a literal `ref:` at each
   checkout (linux.yml's two jobs repeat it; the wine script parses
   windows.yml's), so bump every occurrence together.
-- **boba, the version is in the compile, not the pin.** boba bakes its version
+- **nacre, the version is in the compile, not the pin.** nacre bakes its version
   at its own configure time from `git describe`, so a pin names a tree and
   nothing else; a pair of freshly built trees reports old versions until both
   are re-configured (trust a rebuilt binary, not the banner). Hence **no CI
   cache for a dependency whose version a shipped binary prints** (a stale cache
-  once shipped a Windows `.exe` reading `boba 0.3.0.5-7d0101b` beside a macOS
-  ZIP reading `boba 0.4.0`), and both packaged binaries are asserted against
+  once shipped a Windows `.exe` reading `nacre 0.3.0.5-7d0101b` beside a macOS
+  ZIP reading `nacre 0.4.0`), and both packaged binaries are asserted against
   what the checkout describes.
 - **stb** is gitignored, not committed. `scripts/fetch-stb.sh` pins the upstream
   commit and `configure` fetches a missing header, so a first configure (and CI)
@@ -391,7 +391,7 @@ minutes (macOS is the longest leg), so catch failures locally.
   pulls from src's build dir.
 - **Both cross pre-flights are autotools trees:** `configure` in a dir of their
   own, `make`, `make check` under the runner configure picked. The scripts
-  provision the **environment** (zig SDK cache, cross boba,
+  provision the **environment** (zig SDK cache, cross nacre,
   `PKG_CONFIG*`/`WINEPATH`) and read logs. **No source list, include path,
   library or test roster lives in either script**; a new TU, test or backend
   reaches both through `Makefile.am` alone. A `scripts/*.sh` line naming
@@ -402,11 +402,11 @@ minutes (macOS is the longest leg), so catch failures locally.
   app's TUs **and every test program's objects**. It is compile-only by
   design: a macOS link needs a real SDK.
 - **Windows:** `scripts/w32-wine-check.sh` uses `build-w32/`
-  (`--host=x86_64-w64-mingw32`, a Windows boba cross-built into
-  `build-w32/boba-prefix`, `--with-wine` wiring tests through wine, so the
-  roster, watchdog and `.log`s are the native harness's). The boba source is
-  `$BOBA_SRC`, else `./boba`, else `../boba` (or an existing install in
-  `$BOBA_PREFIX`); with none the run exits 77. It names the boba SHA it verified
+  (`--host=x86_64-w64-mingw32`, a Windows nacre cross-built into
+  `build-w32/nacre-prefix`, `--with-wine` wiring tests through wine, so the
+  roster, watchdog and `.log`s are the native harness's). The nacre source is
+  `$NACRE_SRC`, else `./nacre`, else `../nacre` (or an existing install in
+  `$NACRE_PREFIX`); with none the run exits 77. It names the nacre SHA it verified
   and notes when that is not the pin. `--no-zip` skips the second half (a
   `--enable-release` tree in `build-w32-rel/`,
   `make dist-portable DIST_TARGET=windows`, then the extracted `.exe` under wine
@@ -424,7 +424,7 @@ minutes (macOS is the longest leg), so catch failures locally.
   checks; those need hardware.
 - **Run the scripts from the repo root** (0 results from a build dir). **Read
   the logs once**: evidence lands in
-  `build-w32/{boba-*,configure,build,check}.log`, `build-w32/tests/*.log` and
+  `build-w32/{nacre-*,configure,build,check}.log`, `build-w32/tests/*.log` and
   `build-macos-zig/{configure,src-build,tests-build}.log`. Both cross trees are
   wiped at the start of each run, and the harness owns the roster.
 - **Cross-tree traps:**
@@ -435,7 +435,7 @@ minutes (macOS is the longest leg), so catch failures locally.
     (`wine test_x.exe`).
   - **`PKG_CONFIG=pkg-config` in a cross tree.** With `--host`,
     `PKG_PROG_PKG_CONFIG` finds the cross-prefixed tool, and Fedora's
-    personality prefixes every `-I`/`-L` with the sysroot, mangling a boba
+    personality prefixes every `-I`/`-L` with the sysroot, mangling a nacre
     installed outside it. `PKG_CONFIG_LIBDIR` (which replaces the search path)
     names the cross prefixes.
   - **`WINEPATH` for the runtime DLL:** a cross gcc that links
@@ -484,7 +484,7 @@ tag there never releases.
 - **One tag, one run.** Platform workflows carry no `tags:` trigger; adding one
   silently doubles every release's CI.
 - **The tested binary and the shipped one differ.** Tests gate the sanitized
-  build; the ZIP is `--enable-release` with a release boba, built in the same
+  build; the ZIP is `--enable-release` with a release nacre, built in the same
   job, so a packaging failure is red on every push, not first at release time.
 - **Green master before the tag.** A red required job skips the release job, and
   no release appears. Move the tag to the fixed commit only after master is
@@ -574,7 +574,7 @@ tag there never releases.
     uninstrumented: the memory gate is the Linux and macOS sanitized runs.
     Green on Windows says nothing about a heap error glibc happened to tolerate.
   - **The MSYS2 prefix stays POSIX (`$HOME/.local`):** `PKG_CONFIG_PATH` splits
-    on `:`, so a `C:/…` entry reads as two bogus dirs and configure reports boba
+    on `:`, so a `C:/…` entry reads as two bogus dirs and configure reports nacre
     missing.
   - **Compile in the build step, run in the run step:**
     `config.status --recheck` never descends into `tests/`, so in-step test
@@ -614,12 +614,12 @@ tag there never releases.
   ISIG on and a foreground group** — an interrupt landing between `fork` and
   the child's `TIOCSCTTY`, or inside a raw-mode program, is silently dropped.
   `kill(-pgid, SIGINT)` reaches the same processes and cannot be lost.
-- **A lone Esc is a timing question, and boba owns the clock** (`v0.11.1` or
+- **A lone Esc is a timing question, and nacre owns the clock** (`v0.11.1` or
   newer): the parser parks an `ESC` byte until the next byte decides whether it
   was the Escape key or the start of a sequence, and the runtime flushes a
   parked one as `TUI_KEY_ESCAPE` after `TUI_ESC_TIMEOUT_MS` (50 ms) of quiet.
   Before that release a lone Esc produced no key at all and the NEXT key read as
-  Alt+key, so a stale `libboba` still loses both ladders — the shell's stop and
+  Alt+key, so a stale `libnacre` still loses both ladders — the shell's stop and
   the round cancel — while every unit test passes, because those drive Esc
   through `tui_msg_key(TUI_KEY_ESCAPE, …)`. `configure` probes
   `tui_runtime_input_timeout_ms`; a green `make check` is not the proof of this
@@ -638,9 +638,9 @@ tag there never releases.
   `-std=c99` (strict) would make `sigpipe.h`'s Linux guard fail to compile —
   which is at least loud, and better than losing the protection silently.
 - **`nm_source_items()` sets `*n = 0` / NULL before the first fetch:** call
-  `fetch_begin` first. Borrowed boba payloads (a tab-completion prefix, a
+  `fetch_begin` first. Borrowed nacre payloads (a tab-completion prefix, a
   popup's `selected_text`, textinput text) must be copied before the next call.
-- **boba `tui_textinput_history_add` prepends** (index 0 is the newest; the
+- **nacre `tui_textinput_history_add` prepends** (index 0 is the newest; the
   persisted file is oldest-first and reads back to the same ring).
 - **netrc grammar:** `default` is the one valueless key (it opens a machine-less
   entry). Every other key eats exactly one token, so treating `default` like

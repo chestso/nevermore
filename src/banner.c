@@ -2,7 +2,7 @@
 
 #include <stdlib.h>
 
-#include <boba/unicode.h> /* the width model in force */
+#include <nacre/unicode.h> /* the width model in force */
 
 #include "banner.h"
 #include "identity.h"
@@ -13,7 +13,7 @@ void nm_banner_write(FILE *out, NmColorDepth depth)
         return;
 
     /* The TERM that named the terminal. The model was resolved from it
-     * (boba's grammar), so the two together say which rule is in
+     * (nacre's grammar), so the two together say which rule is in
      * force and what it was resolved from — and a session whose model
      * does not match its TERM (a marker inherited from an outer
      * terminal, a model overridden by hand) is visible right here. */

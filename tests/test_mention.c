@@ -1,6 +1,6 @@
 /* test_mention.c - the `@path` token grammar (src/mention.c).
  *
- * Pure C: no filesystem, no boba, no terminal. Every case here is a
+ * Pure C: no filesystem, no nacre, no terminal. Every case here is a
  * function of a string and a cursor offset, which is the point of the
  * module — the grammar is pinned without a popup or a tmpdir.
  */

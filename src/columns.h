@@ -1,7 +1,7 @@
 /* columns.h - a field of terminal COLUMNS, measured once.
  *
  * printf's field width counts BYTES; a row that aligns columns in a
- * terminal must count DISPLAY columns, which is boba's question
+ * terminal must count DISPLAY columns, which is nacre's question
  * (tui_utf8_display_width: cluster-aware, so a combining mark adds none
  * and a CJK glyph adds two, and model-aware, so the terminal's own rule
  * for a variation selector is the one in force). This is the one place
@@ -9,7 +9,7 @@
  * aligns reads it instead of growing its own `%-14s`.
  *
  * Not the transcript's machinery: markdown_render measures and clips
- * with the same boba calls (tui_utf8_display_width_n / tui_text_fit) for
+ * with the same nacre calls (tui_utf8_display_width_n / tui_text_fit) for
  * layout that a row sink frames, not for padding a cell.
  */
 

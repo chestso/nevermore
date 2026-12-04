@@ -1,22 +1,22 @@
-/* markdown_render.h - nevermore's markdown renderers for boba's
+/* markdown_render.h - nevermore's markdown renderers for nacre's
  * streaming transcript.
  *
  * Pure functions over (text, width, TuiRowSink*): no I/O, no regex,
  * no terminals. The app installs these as TuiTranscriptConfig's
  * render_block / render_live callbacks.
  *
- * Emission granularity is boba's, keyed by block kind: paragraphs,
+ * Emission granularity is nacre's, keyed by block kind: paragraphs,
  * headings, list items, quotes and labeled-fence lines arrive one line
  * per render_block call; tables arrive as the whole block (block mode;
  * render_live gets the provisional table, clipped to rows_cap).
  * Byte-granular kinds (system stream, unlabeled fences) never reach
- * these functions — boba streams them verbatim.
+ * these functions — nacre streams them verbatim.
  *
  * Styling is stream-driven: the reasoning stream (stream id
  * NM_STREAM_ID_REASONING) renders dim, content plain. The stream ids
  * live here because they are the renderer pair's public vocabulary —
  * chat_app.c consumes them from this header (the renderer cannot
- * include chat_app.h), and boba only knows the positions.
+ * include chat_app.h), and nacre only knows the positions.
  */
 
 #ifndef NM_MARKDOWN_RENDER_H
@@ -24,14 +24,14 @@
 
 #include <stddef.h>
 
-#include <boba/stream.h>
+#include <nacre/stream.h>
 
 #include "colors.h" /* NmColorDepth — the tier the roles resolve in */
 #include "highlight.h"
 #include "image.h"
 
-/* nevermore's stream vocabulary, addressed positionally by boba's
- * transcript (-1 is boba's system stream). These are the ids the
+/* nevermore's stream vocabulary, addressed positionally by nacre's
+ * transcript (-1 is nacre's system stream). These are the ids the
  * renderers see in TuiBlock.stream and the ones chat_app posts to. */
 #define NM_STREAM_ID_CONTENT   0
 #define NM_STREAM_ID_REASONING 1

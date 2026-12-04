@@ -1,8 +1,8 @@
 /* mention_ui.h - the `@path` popup: derived state, keys, rendering.
  *
- * The glue between the prompt (a boba text input), the listing
- * (mention_source.h) and the popup (boba's TuiListPopup). It knows
- * boba; it does NOT know NmChatApp — everything it needs from the app
+ * The glue between the prompt (a nacre text input), the listing
+ * (mention_source.h) and the popup (nacre's TuiListPopup). It knows
+ * nacre; it does NOT know NmChatApp — everything it needs from the app
  * arrives through NmMentionHost, which is what keeps the feature out of
  * chat_app.c.
  *
@@ -19,7 +19,7 @@
  * it opens the token's whole directory with the current leaf
  * preselected, which is the "swap this for its neighbour" gesture.
  *
- * Resolved mentions are underlined through boba's style spans (absolute
+ * Resolved mentions are underlined through nacre's style spans (absolute
  * byte ranges, so a token split by soft-wrap or half-scrolled out of
  * view styles exactly where its bytes are). DEFINING them has one
  * owner: `sync`, once per input event; the view does no work of its own.
@@ -30,10 +30,10 @@
 
 #include <stddef.h>
 
-#include <boba/components/list_popup.h>
-#include <boba/components/textinput.h>
-#include <boba/msg.h>
-#include <boba/style.h>
+#include <nacre/components/list_popup.h>
+#include <nacre/components/textinput.h>
+#include <nacre/msg.h>
+#include <nacre/style.h>
 
 #include "mention.h"
 #include "mention_source.h"
@@ -92,7 +92,7 @@ int nm_mention_ui_pre_key(NmMentionUi *ui, const TuiKeyMsg *key);
 
 /* Tab with the popup closed: cursor in (or at the end of) a token opens
  * the popup pinned on that token's directory. 1 = opened. Called by the
- * app BEFORE boba's own completion request, because boba only asks when
+ * app BEFORE nacre's own completion request, because nacre only asks when
  * the character before the cursor is a word character — never the case
  * for `@a.` or `@"x"`, which are exactly the tokens re-entry is for. */
 int nm_mention_ui_reenter(NmMentionUi *ui);

@@ -1502,7 +1502,7 @@ static void test_chat_step_whole_response_in_first_read_delivers_tools(void)
      * in the socket once the round's two flush passes have run, so the
      * FIRST read gets head + body + [DONE]. Wait on the CURRENT
      * interest bits per step (connect/send are async now: the pump
-     * waits writability, then readability — the same thing boba's
+     * waits writability, then readability — the same thing nacre's
      * fill does, spelled inline). */
     NmChatResult result = { 0 };
     NmChatStatus st = NM_CHAT_PENDING;

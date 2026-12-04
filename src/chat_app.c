@@ -6,17 +6,17 @@
  * the primary buffer — no alt screen, no mouse; the terminal keeps
  * the output history.
  *
- * Transcript protocol (boba's streaming IR):
+ * Transcript protocol (nacre's streaming IR):
  *
  *   The component owns a TuiTranscript with two named streams —
- *   "content" (assistant answer) and "reasoning" (CoT) — plus boba's
+ *   "content" (assistant answer) and "reasoning" (CoT) — plus nacre's
  *   system stream (-1) for every non-agent writer: tool panels,
  *   command replies, error bodies. All output goes through stream
  *   messages; the transcript stages units and the runtime's commit
  *   pass (at the top of tui_runtime_flush) writes every unit
  *   finalized within one event drain as ONE atomic
  *   transcript_write. This file never prints to the terminal itself
- *   and never touches cursor/framing bytes — boba is the only caller
+ *   and never touches cursor/framing bytes — nacre is the only caller
  *   of the seam.
  *
  *   nevermore supplies the grammar: src/markdown.c classifies each
@@ -45,12 +45,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <boba/ansi_sequences.h>
-#include <boba/components/list_popup.h>
-#include <boba/components/statusline.h>
-#include <boba/dynamic_buffer.h>
-#include <boba/stream.h>
-#include <boba/unicode.h>
+#include <nacre/ansi_sequences.h>
+#include <nacre/components/list_popup.h>
+#include <nacre/components/statusline.h>
+#include <nacre/dynamic_buffer.h>
+#include <nacre/stream.h>
+#include <nacre/unicode.h>
 
 #include "chat_app.h"
 #include "conf.h"
@@ -76,8 +76,8 @@
 
 /* Stream ids live in markdown_render.h: they are the renderer pair's
  * vocabulary now (the renderer reads blk->stream to decide the reasoning
- * dim), and this file consumes them from there. boba dispatches
- * positionally; -1 is boba's system stream. NM_STREAM_* stays a wire
+ * dim), and this file consumes them from there. nacre dispatches
+ * positionally; -1 is nacre's system stream. NM_STREAM_* stays a wire
  * concept. */
 
 /* Output colors are semantic roles (src/colors.h, the Dracula palette):
@@ -95,7 +95,7 @@ static const TuiAttr NM_DIM = { .dim = 1 };
 #define PROMPT "❯ "
 /* Continuation marker for a multi-row input: spaces of the prompt's width,
  * so a wrapped or Shift+Enter'd row's text aligns exactly under the first
- * row's text (boba space-pads to the same column when no marker is set;
+ * row's text (nacre space-pads to the same column when no marker is set;
  * this makes it explicit). The input's status line is its own row above,
  * so nothing about the chrome can move this column. */
 #define CONTINUATION_PROMPT "  "
@@ -160,20 +160,20 @@ struct NmChatApp
     PopupKind popup_kind;
 
     /* The prompt's `@path` picker (mention_ui.h): derived state, the
-     * popup it borrows, one bit of Esc memory. It knows boba and the
+     * popup it borrows, one bit of Esc memory. It knows nacre and the
      * filesystem; this file gives it the workdir seam, the config
      * switch and the popup-kind latch, and nothing else. */
     NmMentionUi *mention;
 
     /* The prompt's `!` shell mode (shell_ui.h): the armed bit, the run
-     * state machine and the interrupt ladder. It knows boba and proc;
+     * state machine and the interrupt ladder. It knows nacre and proc;
      * this file gives it the post, the echo, the shell request and the
      * clock, and nothing that reaches the session (D9/R2). */
     NmShellUi *shell;
 
     /* The status row (spinner glyph + context gauge + separator rule +
-     * the right-aligned identity block): boba's statusline component,
-     * DECLARED here (compose_status) and laid out by boba against the
+     * the right-aligned identity block): nacre's statusline component,
+     * DECLARED here (compose_status) and laid out by nacre against the
      * terminal width. It used to be a field of the text input. */
     TuiStatusLine *status;
 
@@ -210,7 +210,7 @@ struct NmChatApp
     DynamicBuffer *tool_body;
 
     /* The system-stream carrier (sysout.h): this app's sink posts one
-     * finalized RAW unit per line to boba's system stream, and closes
+     * finalized RAW unit per line to nacre's system stream, and closes
      * the agent's live runs before a notice lands among them. Wired at
      * construction; the sys_line/sys_text/sys_blank wrappers below are
      * its thin front. */
@@ -218,7 +218,7 @@ struct NmChatApp
 
     TuiRuntime *rt; /* weak; set via nm_chat_app_set_runtime */
 
-    /* boba's streaming transcript (owned; created here, attached to
+    /* nacre's streaming transcript (owned; created here, attached to
      * the runtime in set_runtime). All transcript output flows through
      * it: content/reasoning via stream deltas, everything else via the
      * system stream. */
@@ -233,7 +233,7 @@ struct NmChatApp
 
     /* Phase state: 1 while the reasoning stream has received deltas in
      * this turn and has not been finalized. The explicit flag is the
-     * liveness signal a raw-buffer length cannot be: boba's trim keeps
+     * liveness signal a raw-buffer length cannot be: nacre's trim keeps
      * the last completed line (prev is part of the watermark), so
      * raw_len stays non-zero for the REST of the turn. A guard keyed
      * on it fired on every content delta, and stream_end on any stream
@@ -268,12 +268,12 @@ struct NmChatApp
      * (apply_chrome_colors). The prompt and popup styles are set at
      * construction — before the runtime, and so before the truecolor
      * probe can answer — so the view re-applies them the first time the
-     * answer CHANGES. The guard matters: boba's setters relayout, and
+     * answer CHANGES. The guard matters: nacre's setters relayout, and
      * re-applying every frame would be per-frame churn. */
     NmColorDepth applied_depth;
 
     /* The environment's truecolor answer, captured ONCE at
-     * construction. It is a STARTUP fact, like the width model boba
+     * construction. It is a STARTUP fact, like the width model nacre
      * resolves and pins for the same reason: the probe's own copy of it
      * is applied at the first flush, so the frames before that (and the
      * banner) would otherwise read a zeroed profile as 16-color. Read
@@ -339,7 +339,7 @@ struct NmChatApp
 /* The singleton (see file header). */
 static NmChatApp *s_app;
 
-/* boba component slots (defined below). */
+/* nacre component slots (defined below). */
 static TuiInitResult chat_app_init(void *config);
 static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg);
 static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out);
@@ -370,7 +370,7 @@ static void echo_and_clear(NmChatApp *app, const char *text);
 static int app_busy(const NmChatApp *app);
 
 /* ---------------------------------------------------------------- */
-/* Transcript writers (boba's streaming IR owns the committed rows) */
+/* Transcript writers (nacre's streaming IR owns the committed rows) */
 /* ---------------------------------------------------------------- */
 
 /* Build a message, send it to the runtime (which dispatches it to
@@ -389,7 +389,7 @@ static void send_msg(NmChatApp *app, TuiMsg msg)
 }
 
 /* The transcript carrier (the app's NmSysOut sink). One finalized line
- * is ONE RAW unit, CRLF framed INSIDE the payload because boba's raw
+ * is ONE RAW unit, CRLF framed INSIDE the payload because nacre's raw
  * mode wants the terminator in the bytes (it normalizes LF->CRLF and
  * drops framing bytes itself, so this is where the old pend_str
  * invariant now lives). The message copies the payload, so a stack
@@ -400,7 +400,7 @@ static void send_msg(NmChatApp *app, TuiMsg msg)
  * A payload too long for that buffer is not a line, it is a BODY
  * (sys_text: /help, an error's text — kilobytes). Framing a copy of it
  * would CLIP the help screen to the line cap, so the body rides as it
- * came (boba normalizes LF->CRLF inside it) and only its terminator is
+ * came (nacre normalizes LF->CRLF inside it) and only its terminator is
  * framed, as its own message — which is exactly the two posts the
  * pre-sink sys_text made. */
 static void stream_end_all(NmChatApp *app); /* defined with the streams */
@@ -564,14 +564,14 @@ static void hold_discard(NmChatApp *app, int stream_id)
  * normalized so the streamed text never ends a run in blank lines. A
  * delta is split as body + [one line terminator] + [held newline run]:
  * the terminator rides straight through (a single "\n" delta behaves
- * exactly as before — the stream's final line still commits with boba's
+ * exactly as before — the stream's final line still commits with nacre's
  * one-line lookahead), while any further trailing newlines are held. An
  * all-newline delta is entirely trailing, so it is all held. A held run
  * is forwarded the instant interior content follows (so committed order
  * and byte content are unchanged); at stream end it is discarded and
  * replaced by the ONE blank-line separator (sys_blank). Without the
  * hold, a body ending in blank lines — an unterminated fence's trailing
- * blanks, which boba stages verbatim — would commit those blank rows
+ * blanks, which nacre stages verbatim — would commit those blank rows
  * and the separator would stack on top ("too many"). */
 static void stream_text(NmChatApp *app, int stream_id, const char *s,
                         size_t n)
@@ -605,7 +605,7 @@ static void stream_text(NmChatApp *app, int stream_id, const char *s,
  * concurrent), so its order in the transcript reflects when it was
  * spoken. Idempotent: stream_end on an idle stream is a no-op, and the
  * explicit flag is the liveness signal (a raw-buffer length cannot be
- * one — boba's trim keeps the last completed line, so raw_len stays
+ * one — nacre's trim keeps the last completed line, so raw_len stays
  * non-zero for the rest of the turn). */
 static void close_reasoning_phase(NmChatApp *app)
 {
@@ -655,7 +655,7 @@ void nm_chat_app_on_delta(NmStreamChannel channel, const char *text,
      * commit pass's profile ladder renders it or degrades it to the
      * marker. No "if supported" gate: there is no second showing to
      * dedupe against (unlike the attach), so the marker IS the record
-     * on a terminal without graphics. Boba's image-unit handler
+     * on a terminal without graphics. Nacre's image-unit handler
      * finalizes any live text into its own block first, so the unit
      * opens its own block instead of continuing the open paragraph. */
     if (channel == NM_STREAM_IMAGE) {
@@ -728,7 +728,7 @@ static void sys_tool_plan(NmChatApp *app, const NmTool *tool,
  * role, plus an "error: " prefix when the call failed; later rows
  * indent by the elbow's display width (5 columns) so every row's text
  * starts in the same column. Built into the app's reused buffer and
- * sent as ONE system message (boba normalizes LF->CRLF). Per-tool-call
+ * sent as ONE system message (nacre normalizes LF->CRLF). Per-tool-call
  * reuse, never per token. */
 static void sys_tool_result(NmChatApp *app, const char *output,
                             NmToolStatus status)
@@ -875,7 +875,7 @@ static NmColorDepth color_depth(const NmChatApp *app)
     NmColorMode mode = app->cfg ? nm_config_color_mode(app->cfg)
                                 : NM_COLOR_MODE_AUTO;
     /* The construction-time snapshot of the environment's answer — the
-     * profile's truecolor is the SAME fact (boba applies the same env
+     * profile's truecolor is the SAME fact (nacre applies the same env
      * hints at the probe's start), so this is the value until the probe
      * has actually resolved, and the profile's after that. Reading the
      * environment HERE instead would make the tier depend on whatever
@@ -902,7 +902,7 @@ static void apply_chrome_colors(NmChatApp *app)
     NmColorDepth depth = color_depth(app);
     if (app->input) {
         /* Accent prompt (the D5 role): a TuiStyle on the textinput, not
-         * an SGR literal — the input is a boba frame element. */
+         * an SGR literal — the input is a nacre frame element. */
         tui_textinput_set_focused_prompt_style(
             app->input,
             tui_style_foreground(tui_style_new(), nm_color_prompt(depth)));
@@ -1194,7 +1194,7 @@ static void post_image_block(NmChatApp *app, const NmImage *img)
  * (CSI 13;2u) tellable from Enter, so the newline gets a key of its
  * own; flag 16 is what keeps a capital arriving as a capital, since
  * flag 8 alone sends a text key as its UNSHIFTED code (shift+a is
- * CSI 97;2u) — boba decodes the associated text (CSI 97;2;65u), and a
+ * CSI 97;2u) — nacre decodes the associated text (CSI 97;2;65u), and a
  * terminal that reports keys without it still gets its shifted ASCII
  * letters recovered. The price of flag 8 is that the modifier keys are
  * reported as key events of their own (a Shift press is CSI 57441;2u):
@@ -1668,7 +1668,7 @@ static int shell_host_busy(void *ud)
 
 /* The output path (D5): the child's bytes go to the system stream with
  * the CR reading, because they are a terminal's bytes. No rendering, no
- * holding, no second stream: boba drops framing, expands tabs, keeps
+ * holding, no second stream: nacre drops framing, expands tabs, keeps
  * SGR contained and commits the partial row at once, and the sink's one
  * remaining duty (ending the last row) is shell_ui's. */
 static void shell_post(void *ud, const char *bytes, size_t n)
@@ -1769,7 +1769,7 @@ static TuiStyle shell_mark_style(void *ud)
 /* The input's geometry: soft-wrapped at the terminal width, INLINE
  * placement (nevermore composes the frame, so the input carries no screen
  * row of its own), and capped to the rows an INLINE frame may paint.
- * boba requires H <= the screen for an inline component — it counts the
+ * nacre requires H <= the screen for an inline component — it counts the
  * frame's newlines — so without the cap a paste taller than the terminal
  * would strand rows above the frame; capped, it scrolls inside the prompt
  * and the cursor is always one of the rows painted.
@@ -1854,9 +1854,9 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
     app->render_state.depth = color_depth(app);
     app->streams[0].name = "content";
     app->streams[1].name = "reasoning";
-    /* The reasoning stream dims in the live region too: boba paints
+    /* The reasoning stream dims in the live region too: nacre paints
      * the line-granular live rows itself, so the app declares the attr
-     * (TuiStreamSpec.live_attr) and boba applies it (D2). The value is
+     * (TuiStreamSpec.live_attr) and nacre applies it (D2). The value is
      * a static const — the spec borrows the pointer for the
      * transcript's lifetime. */
     app->streams[1].live_attr = &NM_DIM;
@@ -1944,8 +1944,8 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
      * first frame, not here. */
     apply_chrome_colors(app);
 
-    /* The status row: boba's component, declared from the app's live
-     * state on every frame (compose_status) and laid out by boba against
+    /* The status row: nacre's component, declared from the app's live
+     * state on every frame (compose_status) and laid out by nacre against
      * the terminal width. */
     app->status = tui_statusline_create();
     if (!app->status)
@@ -2023,7 +2023,7 @@ const TuiComponent *nm_chat_app_component(NmChatApp *app)
 }
 
 /* ---------------------------------------------------------------- */
-/* boba component slots                                             */
+/* nacre component slots                                             */
 /* ---------------------------------------------------------------- */
 
 /* The app doubles as the model: tui_runtime_create is passed the app
@@ -2042,7 +2042,7 @@ static void chat_app_free(TuiModel *model)
 }
 
 /* ---------------------------------------------------------------- */
-/* boba wiring                                                      */
+/* nacre wiring                                                      */
 /* ---------------------------------------------------------------- */
 
 void nm_chat_app_set_runtime(NmChatApp *app, TuiRuntime *rt)
@@ -2233,7 +2233,7 @@ void nm_chat_app_on_warning(const char *msg, void *userdata)
  * source, a catalog fetch, a balance fetch. */
 #define NM_APP_OWN_SOURCES 3
 
-/* boba's I/O-source pool must hold every job PLUS the app's own
+/* nacre's I/O-source pool must hold every job PLUS the app's own
  * sources: a job left out of the set is never drained, so its child
  * stalls on a full pipe (see NM_PROC_MAX_JOBS in proc.h). */
 typedef char nm_proc_source_budget_fits
@@ -2248,7 +2248,7 @@ typedef char nm_proc_source_budget_fits
  * subscribed or the child blocks writing; the agent's own stream/exec
  * source takes priority so a small cap degrades to "background jobs
  * drain a cycle later", never to "the turn stalls".  An active
- * exec_command's handle is its job's handle — emitted once (boba's
+ * exec_command's handle is its job's handle — emitted once (nacre's
  * contract: a duplicated handle across slots is undefined).  Each entry
  * carries its kind, so the loop knows how to wait (a socket via
  * WSAEventSelect, a job's event via WaitForMultipleObjects). */
@@ -3067,7 +3067,7 @@ static void print_skills(NmChatApp *app)
 /* Show a picker whose first entry is the currently active one: the
  * parent passes the active value (and its metadata) so the popup can
  * prepend it when the catalog omits it (a user-set id, or a query
- * that filters it out). boba's show() resets selection to the first
+ * that filters it out). nacre's show() resets selection to the first
  * item, so the active entry is selected whenever the (prepended) list
  * starts with it. `metas`, when non-NULL, is parallel to `items` and
  * builds the popup's right-aligned metadata column (the model
@@ -3084,7 +3084,7 @@ static int popup_show_with_active(NmChatApp *app, PopupKind kind,
     /* The prepend needs one contiguous pointer pair, sized by the
      * source (+1 for the active entry): a fixed bound silently
      * truncates a live catalog the same way the caller's row cap did.
-     * boba copies every string at set_items, so the scratch block dies
+     * nacre copies every string at set_items, so the scratch block dies
      * on return (a popup open is a user action, never a hot path). */
     size_t slots = (size_t)n_items + 1;
     const char **seen;
@@ -3123,7 +3123,7 @@ static int popup_show_with_active(NmChatApp *app, PopupKind kind,
         tui_list_popup_set_items_meta(app->popup, seen, seen_meta, n);
     else
         tui_list_popup_set_items(app->popup, seen, n);
-    free(block); /* boba strdups at set_items: the scratch is dead */
+    free(block); /* nacre strdups at set_items: the scratch is dead */
     tui_list_popup_set_title(app->popup, title);
     tui_list_popup_set_filter(app->popup, query);
     if (tui_list_popup_filtered_count(app->popup) == 0) {
@@ -3390,7 +3390,7 @@ static void format_model_meta(const NmEntry *m, char *buf, size_t cap)
         meta_append(buf, cap, &off, ctx);
     }
     /* Badge width: 👀 (U+1F440) and 🔧 (U+1F527) are EAW=Wide, so
-     * boba's table already measures them two cells and the terminal
+     * nacre's table already measures them two cells and the terminal
      * agrees — no selector needed. 🖼️ (U+1F5BC) is EAW=Neutral: bare,
      * the table sizes it ONE cell while the terminal presents the
      * emoji two, so its VS16 is LOAD-BEARING (without it the
@@ -3644,7 +3644,7 @@ static void show_models_popup(NmChatApp *app, NmListSource *s,
         sys_line(app, "no models in the catalog");
         return;
     }
-    /* Rows point at the source's own ids (boba copies every string at
+    /* Rows point at the source's own ids (nacre copies every string at
      * set_items, so no row storage is needed); only the formatted meta
      * column is fresh. Everything is sized by the catalog — a fixed
      * bound silently truncates a live one (OpenRouter's ran to 464
@@ -5182,7 +5182,7 @@ static void submit(NmChatApp *app, TuiCmd **cmd_out)
 
 /* Slash-command completion: filter the command list by the word at
  * the cursor; one match inserts directly, several open the popup.
- * Tab on a non-slash word (boba emits TAB_COMPLETE for every word)
+ * Tab on a non-slash word (nacre emits TAB_COMPLETE for every word)
  * or with no prefix at all is a no-op. */
 static void complete_commands(NmChatApp *app, const char *prefix, int word_start)
 {
@@ -5213,7 +5213,7 @@ static void complete_commands(NmChatApp *app, const char *prefix, int word_start
     tui_list_popup_set_items(app->popup, matches, (int)n_matches);
     tui_list_popup_set_title(app->popup, "commands");
     /* The command set is short and fixed by design: show every match
-     * (boba's default viewport is 8 rows, which would hide the tail —
+     * (nacre's default viewport is 8 rows, which would hide the tail —
      * a completion popup that cannot show a command it matched is a
      * lie). Models/providers keep the scrolling default. */
     tui_list_popup_set_size(app->popup, 0, (int)n_matches);
@@ -5389,7 +5389,7 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
     /* The space an accepted file left behind is a one-shot suffix: a
      * punctuation key typed right after it eats it (one edit, one
      * undo). It runs before the ladder below because the key is
-     * consumed here, and before boba because boba would insert it as a
+     * consumed here, and before nacre because nacre would insert it as a
      * second edit. */
     if (nm_mention_ui_pre_key(app->mention, key))
         return;
@@ -5425,7 +5425,7 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
         return;
     }
 
-    /* Tab is the APP's before boba's: boba only emits a completion
+    /* Tab is the APP's before nacre's: nacre only emits a completion
      * request when the byte before the cursor is a word character, which
      * `@a.` and `@"x"` are not — exactly the tokens a re-entry is for.
      * A mention token wins (a '/'-line never has one, so command and
@@ -5496,7 +5496,7 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
         return tui_update_result_none();
 
     case TUI_MSG_TRANSCRIPT_CLEAR:
-        /* boba resets its per-stream state (buffers, blocks, and the
+        /* nacre resets its per-stream state (buffers, blocks, and the
          * classifiers' reset hook); the highlighter state is app-owned,
          * so a clear must reset it here too — a new chat's first fence
          * must not inherit an open block comment from the last one. */
@@ -5581,7 +5581,7 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
  * bytes are identical whether or not a field is present.
  *
  * A field is written WHOLE. Each is a priority-0 (FIXED) segment, which
- * boba never shrinks and never drops; that is what guarantees a marker
+ * nacre never shrinks and never drops; that is what guarantees a marker
  * is never cut, and it matters: a truncated ⚡ cluster loses the VS15
  * selector that makes it one cell. The rate's buffer is sized for the
  * worst a `%.1f` of a double can print, not the ≤26 the rate can
@@ -5621,7 +5621,7 @@ typedef struct
  * is asked for the emoji presentation.
  *
  * The WIDTH of the cluster is the TERMINAL's rule, not a constant —
- * boba's width model, which the startup banner names. Under UTS #51
+ * nacre's width model, which the startup banner names. Under UTS #51
  * (portty) the cluster is the one-cell text glyph; under the grid rule
  * (xterm) the selector picks the glyph but not the cell count, and the
  * base's two cells stand. Kitty's own rule (KITTY, selected under
@@ -5696,14 +5696,14 @@ static TuiSegment status_segment(const char *text, TuiSegmentAlign align,
  * tui_textinput_view. The row, in declaration order: [spinner glyph]
  * [context gauge] [effort] [separator rule] [identity].
  *
- * boba owns the columns and the app owns the content, so the "what gives
+ * nacre owns the columns and the app owns the content, so the "what gives
  * when the row is narrow" ladder is a DECLARATION, not app arithmetic:
  * the glyph and the gauge are LEFT and FIXED (priority 0 — the row's
  * chrome is never cut), the rule is a FILL with priority 1, and the
  * identity is RIGHT with priority 2, a one-column floor and a one-column
  * pad. So the identity elides before the rule gives, the rule gives
  * before the chrome, and the row still reads as the separator between
- * the transcript and the input. boba also change-detects the declaration
+ * the transcript and the input. nacre also change-detects the declaration
  * set, so an unchanged row costs no copy and no relayout — what the
  * app's own status_last/strcmp pair used to buy.
  *
@@ -5718,7 +5718,7 @@ static void compose_status(NmChatApp *app)
         return;
     /* The submit frame carries no chrome: the status row is live, and
      * finalizing it would commit it (see submit). An
-     * empty declaration IS no row — boba's height goes to 0 and its view
+     * empty declaration IS no row — nacre's height goes to 0 and its view
      * paints nothing — so the frame submit finalizes has no chrome row
      * to strand, and the composer's cursor offset follows from the same
      * height. */
@@ -5740,7 +5740,7 @@ static void compose_status(NmChatApp *app)
     char identity[256];
     nm_chat_app_identity(app, identity, sizeof(identity));
 
-    /* The cells' storage outlives the block that fills them: boba's
+    /* The cells' storage outlives the block that fills them: nacre's
      * segment setter copies the text only when it is CALLED, and a
      * segment holds a POINTER, so a cell array scoped to the `if` below
      * would dangle by the time the row is declared. */
@@ -5817,7 +5817,7 @@ static void compose_status(NmChatApp *app)
     /* The credit cluster is ONE SEGMENT PER CELL, so each cell carries
      * its own pressure colour. The cells are ADMITTED here, by rank,
      * against the columns that are left, and declared FIXED (priority 0):
-     * boba elides what it must shrink, and half a cell ("74%·…") says
+     * nacre elides what it must shrink, and half a cell ("74%·…") says
      * nothing, so the cluster decides for itself what fits and the
      * identity — its floor is one column — is what gives way. The rank
      * is semantic (see credit.h): the budget is admitted first, so the
@@ -5830,7 +5830,7 @@ static void compose_status(NmChatApp *app)
                                                 color_depth(app));
 
         /* identity pad_left + identity's one-column floor + the rule's
-         * one-column reserve: the row fits however far boba has to
+         * one-column reserve: the row fits however far nacre has to
          * elide the identity, which is the only thing left to shrink. */
         int fixed = 3;
         if (frame->glyph)
@@ -5888,7 +5888,7 @@ static void compose_status(NmChatApp *app)
 /* View (live region only — never the transcript)                   */
 /* ---------------------------------------------------------------- */
 
-/* Input rendered row count: boba's visible rows for the input — wrapped
+/* Input rendered row count: nacre's visible rows for the input — wrapped
  * rows and the inline row cap included, so it is exactly what the
  * component will paint this frame. Shared by the view and the transcript
  * budget so the two cannot drift. */
@@ -5901,7 +5901,7 @@ static int nm_chat_app_input_rows(const NmChatApp *app)
 static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
 {
     /* The view refreshes the input's status line from the app's live state
-     * before painting the input; boba's component API hands the model in
+     * before painting the input; nacre's component API hands the model in
      * const, so the cast is deliberate (the app is mutable frame state). */
     NmChatApp *app = (NmChatApp *)model;
     if (!app || !out)
@@ -5911,7 +5911,7 @@ static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
      * at construction (the runtime — and so the probe — does not exist
      * yet). Re-apply them the first frame the answer CHANGES, which is
      * the one moment a truecolor terminal's hexes replace the 16-color
-     * floor. The guard is a compare per frame: boba's setters relayout,
+     * floor. The guard is a compare per frame: nacre's setters relayout,
      * so re-applying unconditionally would be per-frame churn. */
     if (color_depth(app) != app->applied_depth)
         apply_chrome_colors(app);
@@ -5939,7 +5939,7 @@ static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
         dynamic_buffer_append_str(out, "\r");
     dynamic_buffer_append_str(out, EL_TO_END);
 
-    /* The status row: DECLARED here (boba lays it out) and painted where
+    /* The status row: DECLARED here (nacre lays it out) and painted where
      * the cursor is — the transcript's rows, then the chrome row, then
      * the input (the input's own leading \r + EL clears its first row,
      * exactly as the separator the input used to emit did). The composer

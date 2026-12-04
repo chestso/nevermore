@@ -1,5 +1,5 @@
 /* test_markdown.c - nevermore's markdown classifier + the streaming
- * integration through boba's transcript.
+ * integration through nacre's transcript.
  *
  * Two halves in one binary (they share the Makefile link set):
  *
@@ -18,10 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <boba/dynamic_buffer.h>
-#include <boba/runtime.h>
-#include <boba/stream.h>
-#include <boba/unicode.h>
+#include <nacre/dynamic_buffer.h>
+#include <nacre/runtime.h>
+#include <nacre/stream.h>
+#include <nacre/unicode.h>
 
 #include "markdown.h"
 #include "markdown_render.h"
@@ -44,7 +44,7 @@ static void cls_init(Cls *c)
     nm_markdown_init(&c->m);
 }
 
-/* Classify one line, mirroring boba's call (prev = the previous
+/* Classify one line, mirroring nacre's call (prev = the previous
  * completed line, or NULL for the first). Advances the prev mirror. */
 static TuiLineClass cls_feed(Cls *c, const char *line, TuiBlockKind *kind)
 {
@@ -216,7 +216,7 @@ static void test_blank_line_inside_loose_list_continues(void)
     ASSERT_EQ(cls_feed(&c, "", &k), TUI_LINE_CONTINUES);
 }
 
-/* The break the model wrote is CONTENT: boba renders no row for a BLANK
+/* The break the model wrote is CONTENT: nacre renders no row for a BLANK
  * verdict, so a blank the reader must see continues its block (the row
  * is drawn by the renderer). A run of blanks collapses to that one row
  * and a leading blank separates nothing. */
@@ -293,7 +293,7 @@ static void test_blank_line_joins_block_granular_blocks(void)
     ASSERT_EQ(cls_feed(&c, "", &k), TUI_LINE_CONTINUES);
     ASSERT_EQ(cls_feed(&c, "", &k), TUI_LINE_BLANK);
 
-    /* a fence opened while a table block is live is a boundary: boba
+    /* a fence opened while a table block is live is a boundary: nacre
      * finalizes the block there, so the blank after the fence's close
      * is the paragraph's own row again */
     cls_init(&c);
@@ -385,7 +385,7 @@ static void test_image_line_inside_paragraph_stays_inline(void)
 
 /* A kind that owns ONE line ends at it: an ATX heading and a standalone
  * IMAGE block cannot own the next line, so a following non-blank line
- * starts a NEW block. boba's CONTINUES EXTENDS the live block (see its
+ * starts a NEW block. nacre's CONTINUES EXTENDS the live block (see its
  * stream.h), so the old answer — a plain line continues whatever
  * preceded it — rode that line inside the image block's bytes: the
  * block's measure then failed, the picture degraded to its marker and
@@ -651,7 +651,7 @@ static void h_flush(H *h) { tui_runtime_flush(h->rt); }
 /* The COMMITTED rows, in order, with the live-frame bytes skipped: the
  * harness's renderer marks every committed row "R|", so the marker is
  * the row's start and the frame's own rows (the pending line, painted
- * by boba) never carry it. Rows are joined with "|", so the empty row a
+ * by nacre) never carry it. Rows are joined with "|", so the empty row a
  * blank line commits is visible as "||". */
 static void committed_rows(const char *out, char *dst, size_t cap)
 {
@@ -716,7 +716,7 @@ static void test_line_lookahead_commits(void)
 }
 
 /* The reader sees the break: the blank line between two paragraphs
- * commits as its own (empty) row. boba draws no row for a BLANK
+ * commits as its own (empty) row. nacre draws no row for a BLANK
  * verdict, which is exactly why the classifier continues the block. */
 static void test_blank_line_commits_an_empty_row(void)
 {
@@ -1203,7 +1203,7 @@ static void test_table_cell_width_is_cluster_based(void)
 }
 
 /* A column too narrow for its widest cell clips on a GRAPHEME-CLUSTER
- * boundary and still pads to the column: boba's tui_text_fit stops
+ * boundary and still pads to the column: nacre's tui_text_fit stops
  * before a wide glyph that would not fit, so the content row keeps the
  * border's width instead of carrying half a glyph (whose width the
  * terminal answers for a byte sequence that is not there). */

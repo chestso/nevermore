@@ -909,7 +909,7 @@ static void test_wire_connect_error_detail_always_set(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* Non-blocking reads (phase 4: boba polls the socket readable)      */
+/* Non-blocking reads (phase 4: nacre polls the socket readable)      */
 /* ---------------------------------------------------------------- */
 
 /* Server: accept, drain the request, then stall — no bytes sent.
@@ -1041,7 +1041,7 @@ static void test_wire_nonblocking_head_resume(void)
     ASSERT_EQ(r->status, 0);
 
     /* Wait for the server's second flush: poll the socket (this is
-     * exactly what boba's on_io_ready will do). Bounded, no
+     * exactly what nacre's on_io_ready will do). Bounded, no
      * infinite hang. */
     int cfd = nm_connection_fd(c);
     ASSERT_TRUE(cfd >= 0);
@@ -1088,11 +1088,11 @@ static void test_wire_nonblocking_head_resume(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* Async connect + resumable send (N1: boba subscriptions seam)      */
+/* Async connect + resumable send (N1: nacre subscriptions seam)      */
 /* ---------------------------------------------------------------- */
 
 /* Poll an fd for the given interest bits (test pump — the same
- * thing boba's fill does, spelled inline). */
+ * thing nacre's fill does, spelled inline). */
 static int wait_interest(intptr_t fd, unsigned interest, int timeout_ms)
 {
     fd_set r, w;
@@ -1202,7 +1202,7 @@ static void test_async_connect_refused_step_errors(void)
     ASSERT_TRUE(i.handle >= 0);
     /* Wait for the failure to land, then step until it surfaces.
      * Spurious wakeups are part of the contract; a bounded
-     * step-poll is the correct consumer shape (what boba does).
+     * step-poll is the correct consumer shape (what nacre does).
      * PENDING is a legitimate early answer — on MSYS2 the first
      * probe can precede the RST — so the pump CONTINUES on PENDING
      * (the contract: step again when the interest is ready) and

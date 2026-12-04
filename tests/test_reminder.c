@@ -1,5 +1,5 @@
 /* test_reminder.c - the reminder framing, the trust boundary and the
- * rule table (pure C: no sockets, no boba, no config store).
+ * rule table (pure C: no sockets, no nacre, no config store).
  *
  * What this pins, in the order the design cares:
  *   - the framing is the ONE place the tag is written;

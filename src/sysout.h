@@ -2,7 +2,7 @@
  * caller supplies.
  *
  * nevermore has two entry paths and two very different ways to print
- * the same line. The chat TUI writes into boba's transcript — one
+ * the same line. The chat TUI writes into nacre's transcript — one
  * finalized RAW unit per line, roles from colors.h, a blank row that
  * closes a block. Ask mode writes lines to stderr — dim ANSI, LF, no
  * committed rows at all. The TEXT of a notice is already one
@@ -19,14 +19,14 @@
  *   - STYLE. A transcript role (NM_SGR_TOOL, a width-counted Comment
  *     row) and a pipe's dim (\033[2m) are different things, so the
  *     caller passes the format string and this module never decorates.
- *   - THE TERMINATOR. boba's raw mode wants CRLF, a stdio line wants
+ *   - THE TERMINATOR. nacre's raw mode wants CRLF, a stdio line wants
  *     LF. The sink appends its own; the composed bytes carry none.
  *   - WHAT A LIVE RUN IS. The transcript's streams must be finalized
  *     before a line posts into them (a raw line inside a live region
  *     lands in the middle of the answer it annotates); ask mode
  *     streams nothing to stderr, so its sink has no close_run.
  *
- * The module is PURE C: no I/O, no boba, no config. */
+ * The module is PURE C: no I/O, no nacre, no config. */
 
 #ifndef NM_SYSOUT_H
 #define NM_SYSOUT_H

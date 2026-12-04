@@ -1,6 +1,6 @@
 /* test_config.c - central config: user file + runtime shadow layer.
  *
- * Pure C (no network, no boba). Every test pins BOTH paths into a
+ * Pure C (no network, no nacre). Every test pins BOTH paths into a
  * per-run scratch directory via nm_config_set_paths — never the real
  * ~/.config or ~/.local/state (a dev box's real config would otherwise
  * change the result, and a test could write into the user's state dir).

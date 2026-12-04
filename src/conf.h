@@ -1,6 +1,6 @@
 /* conf.h - the app's config store: user file + runtime shadow layer.
  *
- * NOT configure's config.h, the build's generated header (BOBA_VERSION,
+ * NOT configure's config.h, the build's generated header (NACRE_VERSION,
  * HAVE_*, NM_TLS_*): nothing includes this file in its stead. The
  * store's symbols are nm_config_* / NmConfig; only the file name moved,
  * because the build owns `config.h`.

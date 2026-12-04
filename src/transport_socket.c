@@ -14,7 +14,7 @@
  * Event-driven shape (phase-4 constraint): nm_socket_read_body is a
  * pure "pull some decoded bytes" step — the phase-1 ask driver calls
  * it in a loop, but the loop lives in the caller, never in here.
- * The dechunker is a byte-at-a-time state machine so a future boba
+ * The dechunker is a byte-at-a-time state machine so a future nacre
  * readable-callback can feed it the same way tests do.
  */
 

@@ -1,7 +1,7 @@
 /* markdown.c - nevermore's markdown line classifier.
  *
  * Character-level scans only (no regex, no allocation on the line
- * path). See markdown.h for the dialect rules; boba/stream.h for
+ * path). See markdown.h for the dialect rules; nacre/stream.h for
  * the verdict semantics. The one non-obvious grammar point: a table is
  * only recognized when the delimiter row (or the header) carries a
  * `|`, so `text` + `---` stays a setext heading and never a
@@ -279,7 +279,7 @@ static TuiLineClass md_classify(void *state, const char *line, size_t len,
         return TUI_LINE_CONTINUES;
     }
 
-    /* Blank line. BLANK costs the reader the line (boba renders no row
+    /* Blank line. BLANK costs the reader the line (nacre renders no row
      * for a separator), so the verdict decides whether the break the
      * model wrote is SEEN: the FIRST blank of a run continues its
      * block, which carries the line and lets the block's renderer draw

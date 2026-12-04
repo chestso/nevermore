@@ -11,9 +11,9 @@
  *     bodies, command replies) build a line with vsnprintf, so they
  *     need byte-exact SGR strings: NM_SGR_*.
  *   - the markdown renderers (markdown_render.c) write through a
- *     boba TuiRowSink, which wants a TuiAttr: nm_attr_*().
+ *     nacre TuiRowSink, which wants a TuiAttr: nm_attr_*().
  *   - the chat frame (prompt, popup, the status row) draws
- *     through boba styles, which want a TuiColor: nm_color_*().
+ *     through nacre styles, which want a TuiColor: nm_color_*().
  *
  * Naming symmetry: every role has a TuiAttr constructor; only the
  * roles the byte writers actually use need an NM_SGR_* alias (a
@@ -26,8 +26,8 @@
 
 #include <string.h>
 
-#include <boba/stream.h>
-#include <boba/style.h>
+#include <nacre/stream.h>
+#include <nacre/style.h>
 
 /* ------------------------------------------------------------------ */
 /* Dracula Classic palette (RGB components)                            */
@@ -103,9 +103,9 @@
  * §1.2.2 ANSI): an editor paints the Standard hexes, while a 16-color
  * terminal can only be asked for a palette INDEX — and a 24-bit
  * sequence on such a terminal is the thing this tier exists to avoid.
- * boba emits exactly what a TuiColor says (an RGB TuiColor is a
+ * nacre emits exactly what a TuiColor says (an RGB TuiColor is a
  * `38;2;…` and nothing else, see style.c), so the tier is the APP's
- * decision: the caller resolves it from boba's
+ * decision: the caller resolves it from nacre's
  * TuiTerminalProfile::truecolor and a depth-aware role picks its
  * spelling. Lives here because it is a COLOR fact, not an animation
  * one — the spinner is only its first consumer. */
@@ -193,7 +193,7 @@ const char *nm_sgr(NmSgrRole role, NmColorDepth depth);
  * disagree about which of the spec's two tables is being painted from. */
 NmColorDepth nm_color_resolve(NmColorMode mode, NmColorDepth hint);
 
-/* The environment's own answer, through BOBA's grammar (the COLORTERM
+/* The environment's own answer, through NACRE's grammar (the COLORTERM
  * values, the direct-color TERM variants) rather than a second reading
  * of the environment here. It is the same answer the runtime's probe
  * applies at the first flush — which is why the banner, emitted before
@@ -389,7 +389,7 @@ static inline TuiColor nm_color_status_rule(NmColorDepth depth)
  * transparent one in chest.so's projects, where a painted band would
  * show as a rectangle under the chrome. That is the one deliberate
  * departure from the spec's UI Color Palette (which otherwise governs
- * every role): the row's colors are all foreground roles, and boba's
+ * every role): the row's colors are all foreground roles, and nacre's
  * declaration never sets a background here. */
 
 /* ------------------------------------------------------------------ */

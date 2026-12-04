@@ -1,6 +1,6 @@
 /* test_skills.c - Agent Skills discovery (the open SKILL.md format).
  *
- * Pure C, no network, no boba. Every test builds its own scratch tree
+ * Pure C, no network, no nacre. Every test builds its own scratch tree
  * AND its own user-tier directory — never the real ~/.agents/skills,
  * and never a directory a previous test wrote (tests are independent of
  * execution order).

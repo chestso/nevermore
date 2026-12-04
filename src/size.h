@@ -3,9 +3,9 @@
  * "24 B" / "812.0 KiB" / "1.2 MiB": the image tier's attach lines and
  * its degradation markers, and /ps's byte column, all read the same
  * text. Its own module because it belongs to none of them — the image
- * tier is not where /ps should reach for a formatter. Pure C: no boba,
+ * tier is not where /ps should reach for a formatter. Pure C: no nacre,
  * no OS, no transport, so any layer can call it (the same reason the
- * image byte half is boba-free).
+ * image byte half is nacre-free).
  *
  * Not the transcript's text machinery — that is markdown /
  * markdown_render. This is the home for the same shape of thing when

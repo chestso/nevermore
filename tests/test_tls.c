@@ -1328,7 +1328,7 @@ static void *stub_server_thread(void *arg)
     return NULL;
 }
 
-/* Poll an fd for the given interest bits (the test pump — what boba's
+/* Poll an fd for the given interest bits (the test pump — what nacre's
  * fill_io_sources + WSAEventSelect does for real). */
 static int win_wait_interest(int fd, unsigned interest, int timeout_ms)
 {

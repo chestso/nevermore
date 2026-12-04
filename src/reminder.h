@@ -22,7 +22,7 @@
  * reminder's bytes are the same bytes the model receives — the
  * transcript shows what the model saw, at the point it was injected.
  *
- * The module is PURE C: no boba, no I/O, no clock, no config. The agent
+ * The module is PURE C: no nacre, no I/O, no clock, no config. The agent
  * fills NmReminderFacts from state it already owns, and nm_reminder_eval
  * turns facts into text. That is what makes the policy unit-testable
  * without a provider, a socket or a terminal.

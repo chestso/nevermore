@@ -6,16 +6,16 @@
  * streams. No alt-screen — nevermore behaves like a chat in your
  * shell, not like an editor.
  *
- * Transcript protocol (boba's streaming IR):
+ * Transcript protocol (nacre's streaming IR):
  *
  *   The component owns a TuiTranscript with two nevermore streams
- *   ("content" = the assistant answer, "reasoning" = CoT) plus boba's
+ *   ("content" = the assistant answer, "reasoning" = CoT) plus nacre's
  *   system stream (-1) for every non-agent writer (tool panels,
  *   command replies, error bodies). All output is posted as stream
- *   messages; boba stages the units and the runtime's commit pass
+ *   messages; nacre stages the units and the runtime's commit pass
  *   writes everything finalized within one event drain as ONE atomic
  *   transcript_write. The app never prints to the terminal itself,
- *   and never touches framing or cursor bytes — boba is the only
+ *   and never touches framing or cursor bytes — nacre is the only
  *   caller of the seam.
  *
  *   nevermore supplies the grammar: markdown.c classifies each line
@@ -33,9 +33,9 @@
 
 #include <stdio.h>
 
-#include <boba/component.h>
-#include <boba/components/textinput.h>
-#include <boba/runtime.h>
+#include <nacre/component.h>
+#include <nacre/components/textinput.h>
+#include <nacre/runtime.h>
 
 #include "agent.h"
 #include "colors.h" /* NmColorDepth — the tier the app resolves */
@@ -49,7 +49,7 @@ typedef struct NmConfig NmConfig;
 /* Create the app: resolves the provider by name, builds the toolset
  * and the agent (wired to the app's own delta/tool/state callbacks).
  * Default model is used when NULL. NULL when the provider is unknown
- * or on OOM. The app doubles as the boba model: pass it as the
+ * or on OOM. The app doubles as the nacre model: pass it as the
  * component config to tui_runtime_create(nm_chat_app_component(app),
  * app, ...) — the runtime then owns it (component->free frees it). */
 NmChatApp *nm_chat_app_new(const char *provider_name, const char *model);
@@ -58,7 +58,7 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model);
  * failed, or standalone use). NULL-safe. */
 void nm_chat_app_free(NmChatApp *app);
 
-/* boba component interface (init/update/view/free). */
+/* nacre component interface (init/update/view/free). */
 const TuiComponent *nm_chat_app_component(NmChatApp *app);
 
 /* Attach the runtime handle after tui_runtime_create. Required for all
@@ -118,7 +118,7 @@ void nm_chat_app_warm_credits(NmChatApp *app);
  * and print plain lines, and the machinery uses built-in defaults. */
 void nm_chat_app_set_config(NmChatApp *app, NmConfig *cfg);
 
-/* boba event-loop integration — main.c wires these into
+/* nacre event-loop integration — main.c wires these into
  * TuiRuntimeConfig (event_data = the app):
  *   fill_io_sources     -> nm_chat_app_interest (translated in main.c)
  *   on_io_ready         -> nm_chat_app_external_ready
@@ -129,7 +129,7 @@ void nm_chat_app_set_config(NmChatApp *app, NmConfig *cfg);
 /* The app's whole wait set, filled in priority order: the agent's live
  * stream/exec source first (when it has one), then one READ entry per
  * registered process job.  An active exec_command's handle IS its
- * job's handle, so it is emitted once — boba treats a duplicated
+ * job's handle, so it is emitted once — nacre treats a duplicated
  * handle as undefined.  Every entry carries its NmSource kind, so the
  * loop knows how to wait on it.  Returns the number of entries written
  * (<= cap), which is what main.c's TuiFillIoSources hands back.  A cap
@@ -206,7 +206,7 @@ NmColorDepth nm_chat_app_color_depth(const NmChatApp *app);
 /* The prompt's textinput (main.c wires history load/save to it). */
 TuiTextInput *nm_chat_app_textinput(NmChatApp *app);
 
-/* The app's streaming transcript (boba's IR). Introspection/test seam;
+/* The app's streaming transcript (nacre's IR). Introspection/test seam;
  * borrowed, valid while the app lives. */
 typedef struct TuiTranscript TuiTranscript;
 TuiTranscript *nm_chat_app_transcript(NmChatApp *app);

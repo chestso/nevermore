@@ -1,6 +1,6 @@
 /* test_context.c - AGENTS.md discovery + system-prompt assembly.
  *
- * Pure C, no network, no boba. Every test builds a scratch tree under
+ * Pure C, no network, no nacre. Every test builds a scratch tree under
  * a per-run temp dir AND its own global dir — never the repo's own
  * AGENTS.md (git-excluded, 0600, and absent in a CI checkout), and
  * never a directory a previous test wrote (tests are independent of

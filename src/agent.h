@@ -3,7 +3,7 @@
  * prompt -> stream (via provider) -> tool calls -> tool results appended
  * -> repeat until the model answers without calling tools. The loop is
  * a plain C state machine driven by NmChatRequest callbacks; no
- * coroutines, no threads. boba owns the event loop and the agent
+ * coroutines, no threads. nacre owns the event loop and the agent
  * yields control back between streaming batches (cli/ wires this via
  * TuiRuntimeConfig callbacks, same pattern as mudlark).
  */
@@ -413,7 +413,7 @@ int nm_agent_reminders(const NmAgent *a);
 int nm_agent_turn(NmAgent *a, const char *user_input,
                   const size_t *image_ids, size_t n_images);
 
-/* Event-driven split of nm_agent_turn (phase 4; boba owns the loop):
+/* Event-driven split of nm_agent_turn (phase 4; nacre owns the loop):
  *
  *   nm_agent_start(a, input, ids, n)  append the user message (with its
  *                              images, if any), open the round-1 stream

@@ -266,7 +266,7 @@ static void ag_take(NmTsServer *s)
     }
 }
 
-/* Drive one turn to completion the way boba will: THE wait (the
+/* Drive one turn to completion the way nacre will: THE wait (the
  * agent's source with its interest, and the peer's fds, in one poll -
  * the peer is serviced by this thread), step, repeat. Bounded spins;
  * no blocking read anywhere. */
@@ -1496,7 +1496,7 @@ static void test_agent_unknown_tool_reports_error_result(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* Step API (phase 4: boba drives the agent from callbacks)         */
+/* Step API (phase 4: nacre drives the agent from callbacks)         */
 /* ---------------------------------------------------------------- */
 
 static void test_agent_step_driven_full_loop(void)

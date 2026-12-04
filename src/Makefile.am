@@ -230,11 +230,11 @@ nevermore_CPPFLAGS = \
     -I$(top_srcdir)/src \
     -I$(top_srcdir)/third_party/stb \
     -DNM_WIRE_HAS_VERSION_HEADER \
-    $(BOBA_CFLAGS) \
+    $(NACRE_CFLAGS) \
     $(OPENSSL_CFLAGS) \
     $(MBEDTLS_CFLAGS)
 
-nevermore_LDADD = $(BOBA_LIBS) $(OPENSSL_LIBS) $(MBEDTLS_LIBS)
+nevermore_LDADD = $(NACRE_LIBS) $(OPENSSL_LIBS) $(MBEDTLS_LIBS)
 
 # Compile every TU, link nothing. `nevermore_OBJECTS` is automake's own
 # list — the exact set, in the exact order, with the exact flags the real

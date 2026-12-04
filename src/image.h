@@ -1,6 +1,6 @@
 /* image.h - the transcript IMAGE tier's policy half.
  *
- * boba owns the transports (kitty APC / iTerm2 1337) and the commit
+ * nacre owns the transports (kitty APC / iTerm2 1337) and the commit
  * gate; this module owns every decision around them: parsing the
  * image markdown line's source, obtaining the bytes (data URIs and
  * local paths - the two sources whose bytes are already ours; remote
@@ -16,7 +16,7 @@
  * display-local; the wire bytes are never touched.
  *
  * The state is a ONE-SLOT cache reached through
- * TuiTranscriptConfig.user_data (NmMarkdownRenderState.img): boba
+ * TuiTranscriptConfig.user_data (NmMarkdownRenderState.img): nacre
  * renders emission units synchronously one at a time, calling
  * measure_image then render_image back-to-back for each IMAGE unit,
  * so a single slot keyed by TuiBlock.image_id suffices - the buffers
@@ -30,7 +30,7 @@
 
 #include <stddef.h>
 
-#include <boba/stream.h>
+#include <nacre/stream.h>
 
 #include "image_bytes.h"
 #include "image_codec.h"
@@ -44,13 +44,13 @@
  * (nm_image_supported) answers from the tier table alone, so a size
  * refusal at measure time posts a block the commit pass then degrades.
  * Render memory is bounded by that same wire cap — one decoded copy in
- * the slot plus boba's transient staged base64, both released with the
+ * the slot plus nacre's transient staged base64, both released with the
  * batch — and a bound beyond that belongs to the renderer that stages
  * the bytes, not to this policy. */
 
 /* The one-slot image state. Owned by the app's render state; zeroing
  * is a valid empty state (image_id 0 can never match a real unit:
- * boba's counter starts at 1). */
+ * nacre's counter starts at 1). */
 typedef struct NmImageSlot
 {
     int image_id;             /* the unit this slot holds; 0 = empty          */
@@ -62,7 +62,7 @@ typedef struct NmImageSlot
                                * probe held only the head */
     int w, h;                 /* source pixels (0 = unknown)                  */
     int format;               /* NmImageFormat of the SOURCE
-                               * (image_bytes.h); boba's TuiImageFormat
+                               * (image_bytes.h); nacre's TuiImageFormat
                                * appears only at the spec */
     int transport;            /* TuiImageTransport, -1 = degrade            */
     int disp_cols, disp_rows; /* the committed display size (cells) */
@@ -77,7 +77,7 @@ typedef struct NmImageSlot
      * wire's and never ride to the terminal. */
     unsigned char *enc;
     size_t enc_cap, enc_len;
-    int render_format; /* the format handed to boba (an NmImageFormat) */
+    int render_format; /* the format handed to nacre (an NmImageFormat) */
 
     /* The DERIVED payload's pixel dims — the cell-box rect the terminal
      * will occupy (disp_cols*cell_w × disp_rows*cell_h, band-aligned for
@@ -91,7 +91,7 @@ typedef struct NmImageSlot
 
 /* Drop the held unit but KEEP the buffer (it is the reuse); used by
  * render-state re-init on transcript clear. Zeroed memory is a valid
- * empty slot (image_id 0 never matches: boba's counter starts at 1),
+ * empty slot (image_id 0 never matches: nacre's counter starts at 1),
  * so there is no separate init. */
 void nm_image_slot_reset(NmImageSlot *s);
 
@@ -126,7 +126,7 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
 
 /* TuiTranscriptConfig.render_image: emit the measured unit through
  * tui_row_image (borrowing the slot's buffer for the call's
- * duration) and close its row — boba writes the terminators the
+ * duration) and close its row — nacre writes the terminators the
  * transport needs (a sixel or an iTerm2 row closes with none: the
  * terminal lands the cursor below the picture). Only reached when
  * measure returned 1. */

@@ -4,9 +4,9 @@
  * regex, no allocation on the render path): runs are emitted straight
  * to the sink.
  *
- * Row-sink contract notes (boba/stream.h):
+ * Row-sink contract notes (nacre/stream.h):
  *   - Prose and fence lines are emitted with one tui_row_text call and
- *     one tui_row_end per logical line; boba owns every framing byte.
+ *     one tui_row_end per logical line; nacre owns every framing byte.
  *     Committed rows carry no width break (the terminal soft-wraps and
  *     portty reflows them); only the live frame wraps at the width.
  *   - A block-mode table is emitted by the same geometry code from
@@ -23,7 +23,7 @@
  *     unterminated opener renders literally, and there is no inline
  *     state in the classifier.
  *   - A styled row resets BEFORE tui_row_end (D8): an attr emitted
- *     after row_end is only legal for boba's own live_attr reset.
+ *     after row_end is only legal for nacre's own live_attr reset.
  */
 
 #include "markdown_render.h"
@@ -31,8 +31,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <boba/text.h>
-#include <boba/unicode.h>
+#include <nacre/text.h>
+#include <nacre/unicode.h>
 
 #include "colors.h"
 #include "image.h"
@@ -791,7 +791,7 @@ static int table_parse(const char *text, size_t len, Table *t)
     return t->nrows > 0 && t->ncols > 0;
 }
 
-/* A cell's width and the prefix that fits its column are boba's walks
+/* A cell's width and the prefix that fits its column are nacre's walks
  * (unicode.h's tui_utf8_display_width_n, text.h's tui_text_fit), so the
  * table's columns are the columns the rest of the app measures. Cells
  * are bytes, never styled spans (D5), so a cell carries no escape
@@ -980,7 +980,7 @@ void nm_markdown_render_state_free(NmMarkdownRenderState *rs)
 }
 
 /* The highlighter for `blk`'s stream, or NULL when there is no state or
- * the stream is out of range (boba's system stream -1, a future id). */
+ * the stream is out of range (nacre's system stream -1, a future id). */
 static NmHighlight *hl_for(const TuiBlock *blk, void *user_data)
 {
     NmMarkdownRenderState *rs = user_data;
@@ -1193,7 +1193,7 @@ void nm_markdown_render_live(const TuiBlock *live, const char *text,
     if (!live || !sink)
         return;
     /* Only block-granular kinds have a LIVE block; line/byte kinds are
-     * painted by boba itself. Table and IMAGE are the two. */
+     * painted by nacre itself. Table and IMAGE are the two. */
     if (live->kind == TUI_BLOCK_IMAGE) {
         render_image_placeholder(live, text, len, sink);
         return;

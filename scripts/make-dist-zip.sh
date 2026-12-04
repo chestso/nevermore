@@ -11,13 +11,13 @@
 #     COPYING                              COPYING
 #     README-PORTABLE.txt                  README-PORTABLE.txt
 #
-# Windows: the .exe links boba as a STATIC archive and uses the OS TLS
+# Windows: the .exe links nacre as a STATIC archive and uses the OS TLS
 # (Schannel), so the only DLLs it can need beyond Windows' own are the
 # MinGW runtime ones. They are read out of the binary's import table and
 # bundled beside it - Windows looks in the executable's own directory
 # first, so the folder is self-contained wherever it goes.
 #
-# macOS: same story in reverse - static boba, Secure Transport, every
+# macOS: same story in reverse - static nacre, Secure Transport, every
 # dependency a system one - wrapped in a .app bundle (Info.plist, icon).
 # A non-system path here means a link-time regression, so the script says
 # so loudly instead of shipping a ZIP that dies on someone else's
@@ -137,10 +137,10 @@ done
 # The import table is read with objdump (any binutils reads a PE, native or
 # cross), walked recursively, and every import that is not something Windows
 # itself provides is resolved from the toolchain's bin dir and copied next to
-# the exe: boba is a static archive and TLS is Schannel, so what is left is
+# the exe: nacre is a static archive and TLS is Schannel, so what is left is
 # the MinGW runtime, and only when the toolchain links it dynamically -
 # Fedora's mingw64 gcc does, and the .exe then names libwinpthread-1.dll
-# (boba's archive calls pthread_once, the mutexes and thread keys), while
+# (nacre's archive calls pthread_once, the mutexes and thread keys), while
 # MSYS2's UCRT64 gcc links the same references in statically and the ZIP
 # carries nothing but the exe. The walk is the contract either way: what
 # ships is what the import table says, never a guess.
@@ -283,7 +283,7 @@ $deps
 EOF
 	if [ -n "$bad" ]; then
 		echo "ERROR: the macOS binary links a non-system library:$bad" >&2
-		echo "  nevermore's only dependency is boba, which links as a static" >&2
+		echo "  nevermore's only dependency is nacre, which links as a static" >&2
 		echo "  archive, and its TLS is the OS's. Something changed: bundle the" >&2
 		echo "  library here (see the Windows branch) or undo the change." >&2
 		exit 1
@@ -364,7 +364,7 @@ Files nevermore writes:
   ~/.local/state/nevermore/             the chat's own settings, history
 To uninstall: delete Nevermore.app and those two, if you want them gone.
 
-The binary links nothing outside /usr/lib and /System/Library: boba is
+The binary links nothing outside /usr/lib and /System/Library: nacre is
 statically linked and TLS is the OS's Secure Transport.
 README
 fi

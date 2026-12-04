@@ -17,7 +17,7 @@
  *   - NM_SPINNER_STARS: the star set (· ✢ * ✶ ✻ ✽) rotating — the
  *     rotation is the animation, so it neither pulses nor blinks.
  *
- * The model is pure: no terminal I/O, no boba, no allocation per tick.
+ * The model is pure: no terminal I/O, no nacre, no allocation per tick.
  * It owns the animation; the APP owns the policy (which agent state
  * shows which style) and the terminal's color tier, which it passes in
  * per tick — the answer is the terminal's, and it can arrive (or
@@ -93,7 +93,7 @@ NmSpinnerFrame nm_spinner_frame(const NmSpinner *s, NmColorDepth depth);
  *
  * `now` is the caller's monotonic clock. The model owns the cadence and
  * the phase; the caller owns the time, which is what keeps this binary
- * boba-free and lets a test drive the animation on virtual seconds. */
+ * nacre-free and lets a test drive the animation on virtual seconds. */
 int nm_spinner_next_ms(const NmSpinner *s, double now);
 
 /* Record that the frame just stepped was painted at `now`: the next

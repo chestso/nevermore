@@ -1025,7 +1025,7 @@ int nm_socket_source_kind(void)
  * only while a background job is live). */
 #define NM_SRC_MIXED_SLICE_MS 50
 
-/* The set-size bound: the source pool is 32 (boba's TUI_IO_SOURCE_MAX),
+/* The set-size bound: the source pool is 32 (nacre's TUI_IO_SOURCE_MAX),
  * and WaitForMultipleObjects refuses more than 64. */
 #define NM_SRC_WAIT_MAX 64
 
@@ -1069,7 +1069,7 @@ static int wait_sockets_w32(const NmSource *const *set, size_t n,
  * Every kind is handled — a POSIX fd, a Windows SOCKET, a Windows
  * HANDLE (a job's auto-reset event).  This is the ONE readiness wait for
  * the BLOCKING drives (ask mode's turn pump, a tool's direct-call pump,
- * a one-shot fetch); the event-driven path never reaches it (boba owns
+ * a one-shot fetch); the event-driven path never reaches it (nacre owns
  * that wait).  A timeout is a normal answer, not a failure: the caller
  * loops and re-checks its deadline, which is what keeps a silent peer
  * (and a silent child) bounded. */

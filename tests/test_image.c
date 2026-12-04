@@ -2,7 +2,7 @@
  *
  * Unit tests for src/image.c (source parsing, base64 decode,
  * header sniffing, tier selection, display math, the one-slot reuse)
- * plus integration through boba's transcript: a data-URI image line
+ * plus integration through nacre's transcript: a data-URI image line
  * in a content stream commits as a kitty APC (golden bytes) on a
  * kitty profile, degrades to the marker on a dumb profile, and the
  * live region shows the one-row placeholder while the payload
@@ -17,8 +17,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#include <boba/runtime.h>
-#include <boba/stream.h>
+#include <nacre/runtime.h>
+#include <nacre/stream.h>
 
 #include "test_helpers.h"
 
@@ -226,7 +226,7 @@ static size_t make_jpeg_far(unsigned char *buf, size_t cap)
 /* Image-ref parsing (markdown's scanner, pure)                   */
 /* ---------------------------------------------------------------- */
 
-/* strlen-driven (a hand-counted literal length is how the boba
+/* strlen-driven (a hand-counted literal length is how the nacre
  * tests over-read a global once already). */
 #define REF_OK(s) nm_markdown_image_ref(s, strlen(s), &r)
 #define REF_NO(s) !nm_markdown_image_ref(s, strlen(s), &r)
@@ -377,7 +377,7 @@ static void test_measure_format_tier_matrix(void)
     ASSERT_TRUE(measure_src(&m, FIX_JPEG_REAL_URI));
     ASSERT_EQ(m.rs.img.transport, TUI_IMAGE_KITTY);
     ASSERT_EQ(m.rs.img.format, NM_IMAGE_FMT_JPEG);       /* the SOURCE */
-    ASSERT_EQ(m.rs.img.render_format, NM_IMAGE_FMT_PNG); /* what boba gets */
+    ASSERT_EQ(m.rs.img.render_format, NM_IMAGE_FMT_PNG); /* what nacre gets */
     ASSERT_TRUE(m.rs.img.enc_len > 0);
     ASSERT_TRUE(strncmp((const char *)m.rs.img.enc, PNG_MAGIC, 8) == 0);
     ASSERT_EQ(m.rs.img.w, 16);
@@ -540,7 +540,7 @@ static void test_supported_matches_the_tier_table(void)
     ASSERT_FALSE(nm_image_supported(&m.profile, NM_IMAGE_FMT_PNG));
 
     /* An unresolved verdict answers no: the UI then leaves the image to
-     * the submit echo, and boba's gate holds the unit until it lands. */
+     * the submit echo, and nacre's gate holds the unit until it lands. */
     m_profile(&m, 1, 0, 10, 20);
     m.profile.resolved = 0;
     ASSERT_FALSE(nm_image_supported(&m.profile, NM_IMAGE_FMT_PNG));
@@ -900,7 +900,7 @@ static void test_integration_kitty_commits_apc(void)
 
     /* decode the committed payload: 70x40, the source 1:1 at top-left,
      * the sliver transparent — the terminal's scale-to-cells is then an
-     * identity (the chafa rule, end to end through boba's framing) */
+     * identity (the chafa rule, end to end through nacre's framing) */
     const char *semi = strchr(strstr(out, "\x1b_Ga=T,f=100"), ';');
     const char *st = strstr(semi, "\x1b\\");
     ASSERT_NOT_NULL(semi);
@@ -990,7 +990,7 @@ static void test_integration_kitty_transcodes_jpeg(void)
     ih_free(h);
 }
 
-/* sixel: the commit carries one DCS (boba framing the app's quantized
+/* sixel: the commit carries one DCS (nacre framing the app's quantized
  * payload) and NO row terminator of its own: the terminal lands the
  * text cursor BELOW the picture, so the row closes without a break (one
  * would leave a blank line under the image). The ONE CRLF that follows
@@ -1212,7 +1212,7 @@ static void test_integration_live_placeholder_not_payload(void)
 
 /* ---------------------------------------------------------------- */
 /* The byte half (src/image_bytes.c): base64, data URLs, sniffing, */
-/* the file probe. Pure C — no boba on this path, which is the point  */
+/* the file probe. Pure C — no nacre on this path, which is the point  */
 /* (session.c links it too).                                          */
 /* ---------------------------------------------------------------- */
 

@@ -1,5 +1,5 @@
 /* test_file_ledger.c - the per-session file ledger (pure C: no
- * filesystem, no boba, no config store).
+ * filesystem, no nacre, no config store).
  *
  * What this pins, in the order the design cares:
  *   - a first read is nothing to say; the SAME read again is a REPEAT

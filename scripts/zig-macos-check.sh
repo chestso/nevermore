@@ -237,9 +237,9 @@ fi
 # ---------------------------------------------------------------------
 # Out of tree, so the source tree stays clean, and wiped first: every TU
 # must be compiled by THIS run — a reused tree would report yesterday's
-# objects as today's OK. boba comes from the install this box already
+# objects as today's OK. nacre comes from the install this box already
 # has (the prefix the native build links); its HEADERS are all a compile
-# needs, and a macOS boba is not buildable here.
+# needs, and a macOS nacre is not buildable here.
 srcdir=$PWD
 rm -rf "$builddir"
 mkdir -p "$builddir"
@@ -253,7 +253,7 @@ if ! PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig" \
 	tail -20 configure.log
 	exit 1
 fi
-grep -E '^  (compiler|TLS backend|boba|test runner):' configure.log || true
+grep -E '^  (compiler|TLS backend|nacre|test runner):' configure.log || true
 
 # compile-check compiles every object and links NOTHING, so the missing
 # macOS SDK never comes up. Two trees' worth: src/ (the app's TUs) and

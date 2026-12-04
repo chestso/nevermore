@@ -33,12 +33,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Checkout boba (dependency)
+      - name: Checkout nacre (dependency)
         uses: actions/checkout@v5
         with:
-          repository: chestso/boba
+          repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
-          # new boba API or behavior (currently the keyboard protocol:
+          # new nacre API or behavior (currently the keyboard protocol:
           # TuiKeyboardEnhancements carries the flag set, the inline
           # render mode reconciles it, Ctrl+C/Ctrl+D keep their
           # INTERRUPT/EOF verdicts under the protocol, the probe
@@ -61,7 +61,7 @@ jobs:
           # codepoint, so a pasted newline is one edit with one undo
           # entry — plus the status line component —
           # components/statusline.h's TuiStatusLine + TuiSegment, which
-          # the app DECLARES and boba lays out, replacing the text
+          # the app DECLARES and nacre lays out, replacing the text
           # input's status line: TuiSpan and
           # tui_textinput_set_status_line are gone, and the input no
           # longer counts a chrome row — plus the list popup's metadata
@@ -122,7 +122,7 @@ jobs:
           # (so a row attribute can be an ANSI palette slot, not only a
           # 24-bit triple) and the list popup can draw its selected row
           # in reverse video — the two things a 16-color terminal needs
-          # from boba, since the app owns the tier DECISION and boba
+          # from nacre, since the app owns the tier DECISION and nacre
           # owns emitting it.
           # And, at this pin, the textinput's geometry reset: the model is
           # OPAQUE and sized through ONE TuiTextInputGeometry struct
@@ -135,7 +135,7 @@ jobs:
           # frame may paint, so a paste taller than the terminal scrolls
           # inside the prompt instead of stranding the frame's top rows;
           # and with the ring opaque, prompt history persistence keeps the
-          # durable copy nevermore writes (history.c) because boba's can
+          # durable copy nevermore writes (history.c) because nacre's can
           # no longer be read.
           # And, at this pin, the history ring's READ access:
           # tui_textinput_history_count and tui_textinput_history_entry
@@ -143,7 +143,7 @@ jobs:
           # borrowed until the next add). nevermore does not read them
           # yet: the prompt's history is persisted from the app's own
           # durable copy (history.c), and the file and the escaping stay
-          # the app's. The pin moves to a boba that can answer.
+          # the app's. The pin moves to a nacre that can answer.
           # And, at this pin, the system stream's carriage return:
           # TUI_STREAM_TERMINAL says a bare CR in a child process's output
           # marks the open transcript row and the next glyph replaces it —
@@ -152,8 +152,8 @@ jobs:
           # break; TUI_STREAM_LINES keeps CR = row break, and the app
           # posts its own prose that way. The app's shell mode is what
           # wants the terminal reading.
-          # A floating master would let boba churn break this repo's CI
-          # mid-work. v0.11.3 is the boba release that carries all of the
+          # A floating master would let nacre churn break this repo's CI
+          # mid-work. v0.11.3 is the nacre release that carries all of the
           # above, the byte path the shell stream relies on (a character
           # cut across two messages is completed, not mangled, and the
           # transcript closes every committed write at default, so a
@@ -196,7 +196,7 @@ jobs:
           # with kitty's own rule; test_chat_app pins the identity and
           # effort markers under it beside grid, wcwidth and uts51.
           ref: v0.11.6
-          path: boba
+          path: nacre
           fetch-depth: 0
 
       - name: Install dependencies
@@ -211,17 +211,17 @@ jobs:
             sudo apt-get install -y libssl-dev
           fi
 
-      - name: Build and install boba
-        # --enable-release: boba is the DEPENDENCY, not the subject under
+      - name: Build and install nacre
+        # --enable-release: nacre is the DEPENDENCY, not the subject under
         # test here. Its default build is ASan+UBSan, which every one of
         # this job's test binaries would then carry link-time and
-        # startup-time, and which buys no coverage this repo owns — boba's
-        # own CI is where boba's suite runs. Nothing here runs boba's
+        # startup-time, and which buys no coverage this repo owns — nacre's
+        # own CI is where nacre's suite runs. Nothing here runs nacre's
         # `make check` (make install does not), and nothing should: a
         # second copy of that suite in this repo's CI is a duplicate gate
-        # that fails on boba's schedule, not this repo's.
+        # that fails on nacre's schedule, not this repo's.
         run: |
-          cd boba
+          cd nacre
           ./autogen.sh
           mkdir build && cd build
           ../configure --prefix="$HOME/.local" --enable-release
@@ -313,17 +313,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Checkout boba (dependency)
+      - name: Checkout nacre (dependency)
         uses: actions/checkout@v5
         with:
-          repository: chestso/boba
+          repository: chestso/nacre
           # The same pin as the linux job above (keep them together):
-          # configure resolves boba through pkg-config, and a missing
-          # boba.pc is a hard error, so a tarball job cannot skip the
+          # configure resolves nacre through pkg-config, and a missing
+          # nacre.pc is a hard error, so a tarball job cannot skip the
           # dependency it does not compile. The tag is the one the linux
           # build job's note explains.
           ref: v0.11.6
-          path: boba
+          path: nacre
           fetch-depth: 0
 
       - name: Install dependencies
@@ -332,17 +332,17 @@ jobs:
           sudo apt-get install -y \
             autoconf automake libtool make pkg-config
 
-      - name: Build and install boba
-        # --enable-release: boba is the DEPENDENCY, not the subject under
+      - name: Build and install nacre
+        # --enable-release: nacre is the DEPENDENCY, not the subject under
         # test here. Its default build is ASan+UBSan, which every one of
         # this job's test binaries would then carry link-time and
-        # startup-time, and which buys no coverage this repo owns — boba's
-        # own CI is where boba's suite runs. Nothing here runs boba's
+        # startup-time, and which buys no coverage this repo owns — nacre's
+        # own CI is where nacre's suite runs. Nothing here runs nacre's
         # `make check` (make install does not), and nothing should: a
         # second copy of that suite in this repo's CI is a duplicate gate
-        # that fails on boba's schedule, not this repo's.
+        # that fails on nacre's schedule, not this repo's.
         run: |
-          cd boba
+          cd nacre
           ./autogen.sh
           mkdir build && cd build
           ../configure --prefix="$HOME/.local" --enable-release

@@ -9,7 +9,7 @@
  * Streaming loop: pull nm_read_body chunks into the connection's
  * reused read buffer, feed the SSE parser, dispatch complete events.
  * The loop lives here (phase-1 blocking ask); phase 4 lifts it into
- * a boba socket-readable callback around the same feed/dispach seam
+ * a nacre socket-readable callback around the same feed/dispach seam
  * (nm_openai_stream_step) without touching the parser layers.
  *
  * Memory model (memory-reuse principle): one NmSseParser and one read

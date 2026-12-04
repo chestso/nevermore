@@ -8,7 +8,7 @@
  * that could drift from the buffer, which is why typing, undo, history
  * recall and re-editing an old mention all take the same code path.
  *
- * This module is PURE C: no I/O, no boba, no config, no clock. It owns
+ * This module is PURE C: no I/O, no nacre, no config, no clock. It owns
  * the grammar (what a mention is, where it starts and ends, how a path
  * is quoted) and nothing else — the filesystem lives in mention_source.h
  * and the popup in mention_ui.h. That split is what makes the grammar

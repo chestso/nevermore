@@ -1,9 +1,9 @@
 /* history.h - prompt history persistence (ported from ditty/cli/history.h)
  *
- * The in-memory ring and Up/Down navigation are boba textinput
- * features, but boba's model is opaque (0.8): the ring cannot be read
+ * The in-memory ring and Up/Down navigation are nacre textinput
+ * features, but nacre's model is opaque (0.8): the ring cannot be read
  * back. nevermore therefore keeps the durable copy itself, recorded
- * through nm_history_record alongside boba's ring, and persists it —
+ * through nm_history_record alongside nacre's ring, and persists it —
  * multiline entries are escaped one-per-line under
  * $XDG_STATE_HOME/nevermore/history (%LOCALAPPDATA%\nevermore\history on
  * Windows), loaded at startup and saved at exit.
@@ -12,7 +12,7 @@
 #ifndef NM_HISTORY_H
 #define NM_HISTORY_H
 
-#include <boba/components/textinput.h>
+#include <nacre/components/textinput.h>
 
 /* Entries kept, by the ring and by the durable copy alike (see
  * nm_history_record): one number so Up/Down walks exactly the entries
@@ -35,9 +35,9 @@ const char *nm_history_path(void);
 /* Test seam: override the file path (NULL = restore the default). */
 void nm_history_set_path(const char *path);
 
-/* Record a submitted prompt: it enters boba's ring (Up/Down navigation)
+/* Record a submitted prompt: it enters nacre's ring (Up/Down navigation)
  * and nevermore's durable copy, newest first, duplicates squashed, capped
- * at NM_HISTORY_MAX. This is the only add path — boba's model is opaque
+ * at NM_HISTORY_MAX. This is the only add path — nacre's model is opaque
  * since 0.8, so its ring cannot be read back and the copy written to disk
  * is nevermore's own. Non-input state; pass a NULL input for the durable
  * copy alone. */

@@ -6,7 +6,7 @@
  * order, non-empty, and cover the whole line — which is the contract
  * the renderer relies on (each run maps to one styled write).
  *
- * No boba, no I/O: this binary links highlight.c alone.
+ * No nacre, no I/O: this binary links highlight.c alone.
  */
 
 #include <stdio.h>

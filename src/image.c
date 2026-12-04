@@ -24,11 +24,11 @@
  * nothing sane is that long. */
 #define IMG_PATH_MAX 1024
 
-/* boba's vocabulary at the boba boundary: the slot holds nevermore's
- * NmImageFormat (the shared codec's), and the ONE place boba's enum
+/* nacre's vocabulary at the nacre boundary: the slot holds nevermore's
+ * NmImageFormat (the shared codec's), and the ONE place nacre's enum
  * appears is the spec it fills. The display prep only ever produces
  * PNG (kitty, iTerm2) or INDEXED8 (sixel); the mapping stays total over
- * the wire formats so a stray value cannot reach boba undefined. */
+ * the wire formats so a stray value cannot reach nacre undefined. */
 static TuiImageFormat to_tui_format(int format)
 {
     switch (format) {
@@ -500,11 +500,11 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
     if (out_rows) {
         /* The rows the committed unit occupies: the picture's own cells
          * (the terminal advances past it) plus the block's own trailing
-         * blank line, when the model wrote one. The BREAKS are boba's
+         * blank line, when the model wrote one. The BREAKS are nacre's
          * framing, not ours: a sixel or an iTerm2 row closes WITHOUT a
          * terminator (the terminal lands the cursor below the picture),
          * so the unit's rows are the picture's height, never a count of
-         * the CRLFs. Never 0 — boba degrades an image unit that
+         * the CRLFs. Never 0 — nacre degrades an image unit that
          * reports no rows to its marker. */
         *out_rows =
             s->disp_rows + (nm_markdown_trailing_blank(text, len) ? 1 : 0);
@@ -539,7 +539,7 @@ void nm_image_render(const TuiBlock *blk, const char *text, size_t len,
     }
     (void)col_span; /* the display size was fixed at measure time */
     tui_row_image(sink, &spec);
-    /* the image's row closes here, and boba writes the terminators its
+    /* the image's row closes here, and nacre writes the terminators its
      * transport needs: kitty reserves the picture's rows, while a sixel
      * or an iTerm2 row closes with NO terminator (the terminal lands
      * the cursor below the picture) */

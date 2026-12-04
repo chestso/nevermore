@@ -8,7 +8,7 @@
 # Prerequisites (must be installed via pacman before running):
 #   - mingw-w64-ucrt-x86_64-... (none — Schannel is in the OS)
 #   -
-#   - boba (must be installed to $MINGW_PREFIX — required)
+#   - nacre (must be installed to $MINGW_PREFIX — required)
 #
 # Usage:
 #   ./scripts/build-ucrt64.sh            # autogen + configure + make + check

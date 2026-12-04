@@ -3,7 +3,7 @@
  * Small by design: the whole module is the composition cap, the
  * empty-line rule, and the notice's ordering contract. Everything that
  * is a CARRIER — where the bytes go and what ends a line — belongs to
- * the sink, so this file does not know boba exists. */
+ * the sink, so this file does not know nacre exists. */
 
 #include <stdio.h>
 #include <string.h>

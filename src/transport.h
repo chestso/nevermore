@@ -247,15 +247,15 @@ const char *nm_connection_connect_error(void);
 void nm_connection_set_connect_error(const char *detail);
 
 /* ---------------------------------------------------------------- */
-/* Async connect + resumable send (N1; boba subscriptions seam)      */
+/* Async connect + resumable send (N1; nacre subscriptions seam)      */
 /* ---------------------------------------------------------------- */
 
-/* Interest bits, mirroring boba's TUI_IO_* (the app forwards these
+/* Interest bits, mirroring nacre's TUI_IO_* (the app forwards these
  * straight into its fill_io_sources array). */
 #define NM_INTEREST_READ  (1u << 0) /* readable / EOF */
 #define NM_INTEREST_WRITE (1u << 1) /* connect completion, send room */
 
-/* What an NmSource's handle names — mirrors boba's TUI_SRC_* kinds.
+/* What an NmSource's handle names — mirrors nacre's TUI_SRC_* kinds.
  * main.c translates one to the other. POSIX has only descriptors; a
  * socket and a pipe readiness event are both non-sockets on Windows,
  * which is the whole reason the kind exists. */
@@ -264,7 +264,7 @@ void nm_connection_set_connect_error(const char *detail);
 #define NM_SRC_HANDLE 2 /* a Windows waitable HANDLE (a job's event) */
 
 /* One waitable I/O source: the object, what to wait for, and what the
- * object IS. The event loop (boba) needs the kind on Windows — a
+ * object IS. The event loop (nacre) needs the kind on Windows — a
  * SOCKET rides WSAEventSelect, a HANDLE rides WaitForMultipleObjects
  * directly — and every nevermore layer that feeds the loop (a
  * transport connection, the agent's active stream/tool, a background
@@ -291,7 +291,7 @@ int nm_socket_source_kind(void);
  * CLI's catalog fetch, a tool's direct-call pump, ask mode's turn pump
  * (which is why it takes a SET: a job left out of the wait set is a
  * child blocked on a full pipe); the event-driven path never reaches it
- * (boba owns that wait).  A timeout is a normal answer, not a failure:
+ * (nacre owns that wait).  A timeout is a normal answer, not a failure:
  * the caller loops and re-checks its deadline, which is what keeps a
  * silent peer bounded. */
 int nm_source_wait_any(const NmSource *set, size_t n, int timeout_ms);
@@ -299,7 +299,7 @@ int nm_source_wait_any(const NmSource *set, size_t n, int timeout_ms);
 /* Current wait interest for the event loop: {handle, flags, kind} —
  * handle is -1 when there is nothing to wait on. Each connection
  * answers for itself; the app aggregates multiple sources into its
- * fill array (why the boba seam is fill-array). WRITE while the connect
+ * fill array (why the nacre seam is fill-array). WRITE while the connect
  * is in flight; the handshake's OWN declared direction while it is in
  * flight (the backend reports it: a connected socket is writable almost
  * always, so a standing WRITE there would busy-loop); READ|WRITE while a
@@ -486,7 +486,7 @@ long nm_read_body(NmConnection *conn, char *buf, size_t buf_len);
  * reports would-block so the body stream is event-driven there too. */
 NmTransportStatus nm_connection_set_nonblocking(NmConnection *conn);
 
-/* The OS socket fd, for an event loop's poll set (boba's
+/* The OS socket fd, for an event loop's poll set (nacre's
  * get_external_fd). -1 if not connected. TLS connections still expose
  * the underlying fd, but reads must go through nm_read_body. */
 int nm_connection_fd(NmConnection *conn);

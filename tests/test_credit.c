@@ -18,7 +18,7 @@
 #include <string.h>
 #include <time.h>
 
-#include <boba/unicode.h>
+#include <nacre/unicode.h>
 
 /* ------------------------------------------------------------------ */
 /* Unit tests: grammar, units, window tags, compression                */

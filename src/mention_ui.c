@@ -203,7 +203,7 @@ int nm_mention_ui_active(const NmMentionUi *ui)
 /* Styling: resolved mentions are underlined                        */
 /* ---------------------------------------------------------------- */
 
-/* Hand boba the byte ranges of the mentions that RESOLVE right now.
+/* Hand nacre the byte ranges of the mentions that RESOLVE right now.
  * Fresh stat per token (a handful at most): a mention that stops
  * resolving loses its underline on the next event, so the prompt never
  * claims a path that is not there. */
@@ -291,7 +291,7 @@ static void populate(NmMentionUi *ui, const char *preselect)
     free((char *)metas);
     free(block);
 
-    /* The title names the directory being browsed; boba appends the
+    /* The title names the directory being browsed; nacre appends the
      * match count. */
     char title[128];
     snprintf(title, sizeof(title), "@ %s",

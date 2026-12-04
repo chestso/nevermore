@@ -7,7 +7,7 @@
  * Phase 3 runs the turn to completion (blocking, ask mode). The
  * structure is feed/emit shaped for phase 4: the streaming step is
  * one chat_step call driving on_delta, the tool step is
- * execute->append->re-request — boba lifts each step into a
+ * execute->append->re-request — nacre lifts each step into a
  * socket-readable callback without touching the seams.
  *
  * Memory model: the session owns the message store; per-turn strings
@@ -2981,7 +2981,7 @@ int nm_agent_turn(NmAgent *a, const char *user_input,
     /* Pump: step until the turn leaves the busy states. PENDING steps
      * wait on the stream's CURRENT interest bits (connect/send phases
      * wait writability, the response phase waits readability — the
-     * same bits boba's fill callback declares), on the source the pause
+     * same bits nacre's fill callback declares), on the source the pause
      * belongs to (the agent's stream, an async tool, the <env> stage),
      * AND on every registered job.
      *

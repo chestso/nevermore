@@ -46,7 +46,7 @@
 #include "connection_layout.h"
 
 #ifdef HAVE_CONFIG_H
-#include "config.h" /* BOBA_VERSION */
+#include "config.h" /* NACRE_VERSION */
 #endif
 
 #ifdef _WIN32
@@ -77,8 +77,8 @@
 #define NM_WIRE_VERSION "dev"
 #endif
 
-#ifndef BOBA_VERSION
-#define BOBA_VERSION "unknown"
+#ifndef NACRE_VERSION
+#define NACRE_VERSION "unknown"
 #endif
 
 /* ---------------------------------------------------------------- */
@@ -605,8 +605,8 @@ int nm_wire_recorder_init(const char *provider, const char *model)
     char when[64];
     banner_wall_time(when, sizeof(when));
     fprintf(f, "# nevermore wire debug — one JSON event per line below.\n");
-    fprintf(f, "# run %s pid %d nevermore %s (boba %s)\n", when,
-            (int)NM_GETPID(), NM_WIRE_VERSION, BOBA_VERSION);
+    fprintf(f, "# run %s pid %d nevermore %s (nacre %s)\n", when,
+            (int)NM_GETPID(), NM_WIRE_VERSION, NACRE_VERSION);
     fprintf(f, "# provider %s model %s\n", provider ? provider : "(none)",
             model && *model ? model : "(none)");
     fprintf(f, "# keys configured:");

@@ -10,7 +10,7 @@ the rule, never as a pointer to a note that does not ship.
 
 nevermore is an interactive coding agent in pure C: five providers (Ollama
 local and cloud, OpenRouter, OpenCode Go and Zen) over a hand-rolled
-HTTP/1.1 + SSE transport with OS-native TLS, a boba TUI front end modeled on
+HTTP/1.1 + SSE transport with OS-native TLS, a nacre TUI front end modeled on
 ditty, and first-class portty support.
 
 Pre-alpha: **no backwards-compatibility constraint.** APIs change freely; never
@@ -37,9 +37,9 @@ at its root (refactor the types and seams), not by patching around it.
 ## Principles
 
 - **Event-driven.** No polling loops, no threads beyond what tests and the OS
-  require, no blocking sleeps. boba owns the event loop and nevermore reacts
-  (socket readable, feed parser, callback, render). If a boba limitation forces
-  a compromise (a blocking read, a poll, a side thread), **improve boba**
+  require, no blocking sleeps. nacre owns the event loop and nevermore reacts
+  (socket readable, feed parser, callback, render). If a nacre limitation forces
+  a compromise (a blocking read, a poll, a side thread), **improve nacre**
   instead of working around it here.
 - **Memory reuse.** Never churn the heap. Transport read buffers and SSE/JSON
   parse buffers are allocated once per connection (or app lifetime) and reused;
@@ -97,7 +97,7 @@ docs/               wire specs and platform notes
 - `chat_app.c`, `markdown*.c`, `colors.c`, `spinner.c`, `image*.c`, `sysout.c`,
   `banner.c`: the TUI
 - `columns.c`, `size.c`: the two formatters a row shares — a field filled to a
-  count of terminal COLUMNS (boba's display width, never a byte field width),
+  count of terminal COLUMNS (nacre's display width, never a byte field width),
   and a human byte size
 
 ## Providers and catalogs
@@ -1037,8 +1037,8 @@ Two halves, one sniffer.
   32 MP) from the sniffer's dims **before** stb allocates, since the wire cap
   bounds bytes, not a decompression bomb. Failure degrades to the marker with
   the existing `undecodable source` reason.
-- **Display** (`image.c`): boba transports, the profile ladder, the one-slot
-  cache. It stores `NmImageFormat`; boba's `TuiImageFormat` appears only at the
+- **Display** (`image.c`): nacre transports, the profile ladder, the one-slot
+  cache. It stores `NmImageFormat`; nacre's `TuiImageFormat` appears only at the
   spec it fills. `nm_image_supported` is the tier table's front door, shared by
   the attach path and the commit pass so the "if supported" answer cannot drift.
 - **Attach** lives in the session: `NmImage` holds the canonical `data:` URL,
@@ -1088,21 +1088,21 @@ Two halves, one sniffer.
 
 ## Chat UI
 
-- **chat_app** (`chat_app.c`) is the boba Elm component: textinput, popups,
-  spinner, and a boba `TuiTranscript` driven by nevermore's markdown grammar
+- **chat_app** (`chat_app.c`) is the nacre Elm component: textinput, popups,
+  spinner, and a nacre `TuiTranscript` driven by nevermore's markdown grammar
   (`markdown.c`, `markdown_render.c`).
-- **The prompt area is one geometry.** `apply_input_geometry` gives boba's
+- **The prompt area is one geometry.** `apply_input_geometry` gives nacre's
   textinput the whole answer in one struct: `NATURAL` sizing soft-wrapped at the
   terminal width, `INLINE` placement (the composer paints the frame, so the input
   carries no screen row of its own), and a row cap of `term_h - 2` — the status
-  row plus the slack the transcript budget keeps. boba requires an inline
+  row plus the slack the transcript budget keeps. nacre requires an inline
   component's rows to fit the screen; capped, a paste taller than the terminal
   scrolls inside the prompt with the cursor on a row it actually painted, instead
   of stranding the frame's top rows in the terminal. The transcript budget
   reads `tui_textinput_visible_rows` — the number the component will paint,
   wrapped rows and cap included — so the two row counts cannot drift.
-- **Prompt history has one owner per side.** boba's ring is navigation (Up/Down
-  with prefix matching) and, since boba 0.8, an opaque model: nevermore keeps the
+- **Prompt history has one owner per side.** nacre's ring is navigation (Up/Down
+  with prefix matching) and, since nacre 0.8, an opaque model: nevermore keeps the
   durable copy it writes (`history.c` — newest first, duplicates squashed, capped
   at `NM_HISTORY_MAX`, the same cap the ring is given), feeds both through
   `nm_history_record`, and writes that copy oldest-first at exit, so a save/load
@@ -1130,8 +1130,8 @@ Two halves, one sniffer.
   and a decoder that knew only 2..8 read it as a submit). `/config` prints the
   terminal's answer as well as the value. The flags are popped at stop in both
   render modes.
-- **Status row** (`compose_status`). A boba `TuiStatusLine` the app declares and
-  boba lays out (it was once a field of the text input, which could not measure
+- **Status row** (`compose_status`). A nacre `TuiStatusLine` the app declares and
+  nacre lays out (it was once a field of the text input, which could not measure
   it). At most ten segments: the spinner glyph (left, fixed; its color rides the
   frame the spinner hands over), then the gauge fields (counts, output count,
   cache rate; one segment each so each carries its own color:
@@ -1145,7 +1145,7 @@ Two halves, one sniffer.
   (see below); then a `─` fill (priority 1) and the right-aligned identity
   (priority 2). The ladder is a declaration, not app arithmetic: the identity
   elides before the rule gives, the rule before the chrome, and a row with a
-  fill is always exactly the terminal width. **boba owns the columns; the app
+  fill is always exactly the terminal width. **nacre owns the columns; the app
   owns the content** (`compose_gauge`, `nm_chat_app_identity`). A field with
   nothing to report is a segment the row does not declare, and each field is
   written whole into a buffer sized for the worst its type can print. The
@@ -1163,7 +1163,7 @@ Two halves, one sniffer.
   an exhausted window keeps its slot and turns red instead of jumping to the
   front. Each cell carries an ADMISSION RANK (budget last to leave) and
   `compose_status` admits the cells against the columns that are left before
-  declaring them FIXED: boba elides what it must shrink, and half a cell
+  declaring them FIXED: nacre elides what it must shrink, and half a cell
   (`74%·…`) says nothing, so the cluster decides what fits and the identity —
   whose floor is one column — is what gives way. `/credits` reads the same
   numbers from the other end: percent cells are REMAINING (the wire's `percent`
@@ -1187,7 +1187,7 @@ Two halves, one sniffer.
   green **pulses** (a 16-point cosine between Dracula's `#282A36` and `#50FA7B`,
   sampled since the link carries no libm); on a 16-color terminal it **blinks**,
   with the dark phase declared as spaces so the row never shifts. The tier is
-  passed into the tick, since the model knows nothing of boba, and the frame
+  passed into the tick, since the model knows nothing of nacre, and the frame
   comes back by value, so no consumer can lean on pointer identity.
 - **The spinner is a timer with its own clock.** It is one entry in the app's
   timer table: `nm_spinner_next_ms` reports the ETA to the next frame, one
@@ -1202,7 +1202,7 @@ Two halves, one sniffer.
 ### `@` file mentions
 
 `mention.{h,c}` (pure), `mention_source.{h,c}` + `mention_source_posix.c` /
-`mention_source_w32.c` (I/O), `mention_ui.{h,c}` (boba glue). The feature is a
+`mention_source_w32.c` (I/O), `mention_ui.{h,c}` (nacre glue). The feature is a
 prompt-side file picker: typing `@` at a token boundary browses the working
 directory, and a completed mention is plain text the user can backspace into.
 
@@ -1215,7 +1215,7 @@ directory, and a completed mention is plain text the user can backspace into.
   dismissed) and the list on screen.
 - **Typing opens; moving never does.** Arrowing through a line must not make
   popups flash. `Tab` re-enters on demand — and the app routes Tab **before**
-  boba, because boba only asks for completion when the byte before the cursor is
+  nacre, because nacre only asks for completion when the byte before the cursor is
   a word character, which `@a.` and `@"x"` are not.
 - **The grammar** is `@bare` (to whitespace) or `@"quoted"`, bounded at buffer
   start or after whitespace or `( [ { , ;`. An open quote is a valid in-progress
@@ -1232,7 +1232,7 @@ directory, and a completed mention is plain text the user can backspace into.
   recursion — ranked prefix-first then subsequence, directories first, deduped by
   case-folded name. `pinned_browse` (re-entry) lists the whole directory and
   preselects the token's own leaf.
-- **Styling** is boba style spans (`tui_textinput_set_spans`), declared by
+- **Styling** is nacre style spans (`tui_textinput_set_spans`), declared by
   `sync` only: absolute byte ranges, so a token split by soft-wrap or half
   scrolled out of view is underlined where its bytes are. Only mentions that
   RESOLVE are declared (a fresh stat per token), so the prompt never claims a
@@ -1275,9 +1275,9 @@ stop it.
 - **The output path is the prompt's own.** `NmProcOpts` gives the child the
   user's environment, raw bytes (`nm_proc_take_raw`, no dumb-terminal rendering),
   a hidden job (`/ps` lists what the user started, and the prompt owns this one)
-  and a PTY the size of the terminal. The bytes go to boba's system stream with
+  and a PTY the size of the terminal. The bytes go to nacre's system stream with
   `TUI_STREAM_TERMINAL`: a child's bytes are a terminal's bytes, so a
-  bare CR is a carriage return and a progress meter animates on one row. boba
+  bare CR is a carriage return and a progress meter animates on one row. nacre
   owns framing, tabs, UTF-8 completeness and SGR containment; the only thing the
   module owes it is the trailing row (one LF if the last post ended mid-row) and
   the footer.
@@ -1299,12 +1299,12 @@ stop it.
 
 ### Color tier
 
-`colors.{h,c}` plus boba. Dracula publishes two tables (Standard §1.2.1, ANSI
+`colors.{h,c}` plus nacre. Dracula publishes two tables (Standard §1.2.1, ANSI
 §1.2.2), and the app paints from whichever the terminal can show. `NmColorDepth`
 lives in `colors.h` because a tier is a color fact. **Every** role goes through
 one tier-aware constructor: `nm_color_pick()` for `TuiColor` roles, `nm_sgr()`
 for raw-SGR writers, `nm_attr_*()` for the markdown renderer's `TuiAttr`s.
-boba's `TuiAttr` carries a `TuiColor` so an attribute can be a palette slot, and
+nacre's `TuiAttr` carries a `TuiColor` so an attribute can be a palette slot, and
 the row sink never downsamples.
 
 - For every role named in both tables the two **agree** (`AnsiCyan` is
@@ -1324,11 +1324,11 @@ the row sink never downsamples.
 
 Read before touching `chat_app`. The inline chat renders in the primary terminal
 buffer, and the terminal itself **is** the output history. chat_app does not
-own transcript mechanics: it owns a boba `TuiTranscript` and posts stream
-messages; boba is the only caller of `tui_runtime_transcript_write`.
+own transcript mechanics: it owns a nacre `TuiTranscript` and posts stream
+messages; nacre is the only caller of `tui_runtime_transcript_write`.
 
 - **Streams.** `content` (0, the assistant answer), `reasoning` (1, CoT), and
-  boba's system stream `-1` for every non-agent writer (tool panels, command
+  nacre's system stream `-1` for every non-agent writer (tool panels, command
   replies, errors, `/help`). The ids are `NM_STREAM_ID_*` in `markdown_render.h`
   (the renderer reads `blk->stream` to dim reasoning); `NM_STREAM_*` stays a
   wire concept.
@@ -1356,12 +1356,12 @@ messages; boba is the only caller of `tui_runtime_transcript_write`.
   live region renders in `view()`. Tables and standalone image lines are
   block-granular (table cells stay span-free, since the width math counts SGR
   bytes as glyphs).
-  - **A blank line the model wrote is content.** boba draws no row for a `BLANK`
+  - **A blank line the model wrote is content.** nacre draws no row for a `BLANK`
     verdict, so the first blank of a run continues its block and the renderer
     draws the empty row; the second blank is a separator. Tables and images are
     each followed by the blank the model wrote.
   - **A kind that owns one line ends at it** (an ATX heading, a standalone
-    image). boba's `CONTINUES` extends whatever is live, and only the classifier
+    image). nacre's `CONTINUES` extends whatever is live, and only the classifier
     knows the grammar, so a following non-blank line opens its own block. Table
     rows are the deliberate exception (GFM).
 - **Submit is the one place the frame persists.** The rendered input line
@@ -1377,8 +1377,8 @@ messages; boba is the only caller of `tui_runtime_transcript_write`.
   first tick would paint. Slash commands are excluded.
 - **Reasoning is phase-sequential.** Content starting finalizes the reasoning
   stream first. Reasoning **dims**, committed and live: the renderer reads
-  `blk->stream` and boba applies `TuiStreamSpec.live_attr` (`&NM_DIM`) to live
-  rows it paints itself, the one deliberate exception to "boba never styles".
+  `blk->stream` and nacre applies `TuiStreamSpec.live_attr` (`&NM_DIM`) to live
+  rows it paints itself, the one deliberate exception to "nacre never styles".
 - **A tool block is one call.** The plan (name plus every argument,
   `nm_tool_plan`) prints before the tool runs, then the full output body (the
   `╰─` elbow, `NM_SGR_TOOL_ELBOW`, Zinc `#10B1AE`), then one blank line. The
@@ -1390,24 +1390,24 @@ messages; boba is the only caller of `tui_runtime_transcript_write`.
   logical line reaches the terminal as one byte run (`\r\n` only at its real
   end), so the terminal owns soft-wrapping and history reflows on resize. The
   live region wraps explicitly (the row sink wraps at sink width for
-  `SINK_FRAME`/`SINK_COUNT` only, with an EL before each row), because boba
+  `SINK_FRAME`/`SINK_COUNT` only, with an EL before each row), because nacre
   counts rows by newlines in the frame buffer and a soft-wrapped live row breaks
   the cursor math.
 - **Images render once, at commit, never live.** A standalone `![alt](src)` line
   is a block-granular image block. While model-authored text streams,
   `render_live` paints one dim placeholder row, because megabytes of base64 must
   never touch the live region. Rendering depends on the terminal profile, so
-  boba **defers** the unit (and everything freezing behind it, in order) until
-  the probe's verdict. boba encodes (kitty `f=100`, iTerm2 1337, explicit cells,
+  nacre **defers** the unit (and everything freezing behind it, in order) until
+  the probe's verdict. nacre encodes (kitty `f=100`, iTerm2 1337, explicit cells,
   `C=1`) and nevermore decides (`image.c`). Degradation is a one-line marker
   (alt · format WxH · size · reason), and the payload is never the fallback
-  text. `TuiBlock.image_id` is boba-assigned and monotonic across clear.
+  text. `TuiBlock.image_id` is nacre-assigned and monotonic across clear.
   nevermore's own images are explicit whole-unit messages
   (`tui_msg_stream_image`), with no classifier and no live region; the
   classifier path serves model-authored lines only.
 - **The banner** is a plain write before the first flush, outside the seam's
   jurisdiction. It states the identity (the UA, verbatim), the **width model**
-  boba resolved at startup (the terminal's rule for a cluster; a mismatch
+  nacre resolved at startup (the terminal's rule for a cluster; a mismatch
   reserves a column the terminal does not draw and wraps the status row) and the
   TERM that decided it, the color tier, so a bug report can read them off.
 
@@ -1449,10 +1449,10 @@ ready". Never spin, never block, **never treat PENDING as a verdict.**
 
 ### Windows sockets and Schannel
 
-- **`WSAEventSelect` owns the socket's mode.** boba subscribes every agent/job
+- **`WSAEventSelect` owns the socket's mode.** nacre subscribes every agent/job
   fd, which pins it non-blocking, and while the association stands
   `ioctlsocket(fd, FIONBIO, 0)` fails with WSAEINVAL (10022). Dissociating first
-  would drop boba's binding, so nevermore never does: the transport treats the
+  would drop nacre's binding, so nevermore never does: the transport treats the
   flip as best-effort and the backend waits for readiness itself.
 - **`FD_READ` re-arms while data remains**, so one chunk per dispatch is safe.
 - **`DecryptMessage`:** the DATA buffer returns the plaintext (shorter than its

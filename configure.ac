@@ -121,19 +121,19 @@ fi
 # Check for pkg-config
 PKG_PROG_PKG_CONFIG
 
-# boba is required (TUI: textinput, viewport, runtime event loop)
-PKG_CHECK_MODULES([BOBA], [boba],
-    [have_boba=yes],
-    [AC_MSG_ERROR([boba TUI library is required: pkg-config found no boba.pc.
-  boba is a separate project — a sibling checkout built and installed on
+# nacre is required (TUI: textinput, viewport, runtime event loop)
+PKG_CHECK_MODULES([NACRE], [nacre],
+    [have_nacre=yes],
+    [AC_MSG_ERROR([nacre TUI library is required: pkg-config found no nacre.pc.
+  nacre is a separate project — a sibling checkout built and installed on
   its own (see README.md's Dependencies), then found through pkg-config
   (PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig").
-  A distro package providing boba.pc works the same way.])])
-AC_DEFINE([HAVE_BOBA], [1], [boba TUI library is available])
-BOBA_VERSION_STRING=$($PKG_CONFIG --modversion boba)
-AC_DEFINE_UNQUOTED([BOBA_VERSION], ["$BOBA_VERSION_STRING"], [boba library version])
+  A distro package providing nacre.pc works the same way.])])
+AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
+NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
+AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])
 
-dnl The app calls the newest part of boba's API: styled byte ranges on the
+dnl The app calls the newest part of nacre's API: styled byte ranges on the
 dnl text input, an edit revision, a whole-token replace, the list popup's
 dnl empty-state/footer/preselection rows, the textinput's geometry
 dnl reset (one TuiTextInputGeometry struct, an opaque model read through
@@ -153,19 +153,19 @@ dnl declaration too, so a stale install fails here by name instead of
 dnl misbehaving in silence.
 dnl
 dnl Compile, not link: a cross tree (the macOS pre-flight) has no
-dnl macOS boba to link against — its dependency is this box's install,
+dnl macOS nacre to link against — its dependency is this box's install,
 dnl by the script's own design — and a probe that cannot pass there
 dnl would gate the whole check on a link the box cannot perform. A
 dnl header that declares these and a library that lacks them is the
 dnl other failure, and it is a loud one: an undefined symbol at link.
-AC_MSG_CHECKING([for the boba API this tree needs])
+AC_MSG_CHECKING([for the nacre API this tree needs])
 ac_save_CFLAGS="$CFLAGS"
-CFLAGS="$CFLAGS $BOBA_CFLAGS"
+CFLAGS="$CFLAGS $NACRE_CFLAGS"
 AC_COMPILE_IFELSE(
-  [AC_LANG_PROGRAM([[#include <boba/components/textinput.h>
-                     #include <boba/components/list_popup.h>
-                     #include <boba/stream.h>
-                     #include <boba/runtime.h>]],
+  [AC_LANG_PROGRAM([[#include <nacre/components/textinput.h>
+                     #include <nacre/components/list_popup.h>
+                     #include <nacre/stream.h>
+                     #include <nacre/runtime.h>]],
                    [[TuiTextSpan span;
                      TuiTextInputGeometry geom = { 0 };
                      (void)tui_textinput_set_spans(0, &span, 0);
@@ -183,7 +183,7 @@ AC_COMPILE_IFELSE(
                      (void)TUI_ESC_TIMEOUT_MS;]])],
   [AC_MSG_RESULT([yes])],
   [AC_MSG_RESULT([no])
-   AC_MSG_ERROR([the installed boba is too old: this tree needs
+   AC_MSG_ERROR([the installed nacre is too old: this tree needs
   tui_textinput_set_spans, tui_textinput_revision,
   tui_textinput_replace_range, TuiTextInputGeometry with
   tui_textinput_set_geometry/tui_textinput_geometry and
@@ -192,7 +192,7 @@ AC_COMPILE_IFELSE(
   tui_list_popup_set_selected, tui_msg_stream_text with
   TUI_STREAM_TERMINAL, and the lone-Esc timeout
   (tui_runtime_input_timeout_ms, TUI_ESC_TIMEOUT_MS).
-  Rebuild and install the boba checkout (`make install` in its build
+  Rebuild and install the nacre checkout (`make install` in its build
   dir), then re-run configure here.])])
 CFLAGS="$ac_save_CFLAGS"
 
@@ -357,6 +357,6 @@ echo "
 nevermore $NEVERMORE_VERSION
   compiler:    $CC
   TLS backend: $tls_backend
-  boba:        $BOBA_VERSION_STRING
+  nacre:        $NACRE_VERSION_STRING
   test runner: ${TEST_RUNNER:-none}
 "

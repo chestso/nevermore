@@ -14,7 +14,7 @@
  * backspace, select-all-delete, Ctrl+C and undo-past-the-`!` all leave
  * the mode through that one rule instead of a per-key exit code.
  *
- * This module knows boba (it reads the prompt's buffer and declares the
+ * This module knows nacre (it reads the prompt's buffer and declares the
  * `!` mark) and proc (it owns the job). It does NOT know the app: no
  * session, no agent, no tool context, no config — a shell exchange has
  * no function here it could call to reach the wire. That is the
@@ -27,9 +27,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <boba/components/textinput.h>
-#include <boba/msg.h>
-#include <boba/style.h>
+#include <nacre/components/textinput.h>
+#include <nacre/msg.h>
+#include <nacre/style.h>
 
 #include "proc.h"
 

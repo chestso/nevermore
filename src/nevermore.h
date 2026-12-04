@@ -2,7 +2,7 @@
  *
  * nevermore: an interactive coding agent in pure C. Five providers
  * (Ollama local + Cloud, OpenRouter, OpenCode Go + Zen) over a
- * pluggable, OS-native-TLS transport; boba TUI front-end;
+ * pluggable, OS-native-TLS transport; nacre TUI front-end;
  * first-class citizen of the portty terminal.
  */
 
