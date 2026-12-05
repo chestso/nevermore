@@ -250,7 +250,9 @@ Sources:
 
 - OpenRouter: `/api/v1/models?limit=1000`.
 - Ollama cloud: `/v1/models?verbose=true` (the whole catalog in one request; the
-  native `/api/tags` plus one `/api/show` per model cost 29.9 s for 23 models).
+  native `/api/tags` plus one `/api/show` per model cost 29.9 s for the
+  23-model catalog of the 2026-10-23 probe — 27 rows at the 2026-12-05
+  re-probe, so the fan-out's cost only scales).
   The native machine is the fallback for a peer that does not speak it.
 - OpenCode tiers: the tier's own tokenless `GET {base}/models` is the
   truth — every entry has carried full first-party metadata since the

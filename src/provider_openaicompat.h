@@ -148,7 +148,9 @@ const NmModel *nm_openaicompat_models(const NmProvider *p,
 /* Join a catalog level list into the owned "|"-joined string
  * NmModel.effort_levels holds. `arr` is a JSON array in one of two
  * shapes: objects carrying the value in `field` (ollama's
- * supported_reasoning_levels[].effort)
+ * supported_reasoning_levels[].effort — each entry also carries a
+ * description sibling since the 2026-12-05 re-probe; the join keys
+ * on the field, so the sibling rides untouched)
  * or plain strings (models.dev's effort values[]) when `field` is
  * NULL. Returns the malloc'd string, or NULL when the array is
  * absent/empty (no levels known). The caller owns it. */

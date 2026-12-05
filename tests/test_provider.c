@@ -498,7 +498,13 @@ static int ollama_server_verbose_mode;
 /* The verbose document: the OpenAI list AND the parallel "models"
  * array. The two arrays are in DIFFERENT orders (same set) — the live
  * document has them that way, and a merge by index would attribute
- * one model's window to another. */
+ * one model's window to another. The rows carry the 2026-12-05
+ * re-probe's members verbatim (base_instructions, priority,
+ * shell_type, visibility, supported_in_api, support_verbosity,
+ * supports_reasoning_summary_parameter, and the level entries'
+ * description sibling — OLLAMA-CLOUD-API.md §6.16): the reader keys
+ * on slug/effort, so the new members ride untouched, which is the
+ * property this fixture pins. */
 static const char *ollama_verbose_body(void)
 {
     return "{\"object\":\"list\",\"data\":["
@@ -506,10 +512,36 @@ static const char *ollama_verbose_body(void)
            "{\"id\":\"gpt-oss:20b\",\"object\":\"model\"}],"
            "\"models\":["
            "{\"slug\":\"gpt-oss:20b\",\"display_name\":\"GPT OSS 20b\","
-           "\"context_window\":131072,\"input_modalities\":[\"text\"]},"
+           "\"context_window\":131072,\"input_modalities\":[\"text\"],"
+           "\"base_instructions\":\"You are a coding assistant. Help "
+           "the user complete software tasks using the available "
+           "tools. Follow the user's instructions and the "
+           "repository's guidance.\","
+           "\"priority\":0,\"shell_type\":\"unified_exec\","
+           "\"visibility\":\"list\",\"supported_in_api\":true,"
+           "\"support_verbosity\":false,"
+           "\"supports_reasoning_summary_parameter\":false,"
+           "\"supported_reasoning_levels\":["
+           "{\"effort\":\"low\",\"description\":\"low reasoning effort\"},"
+           "{\"effort\":\"medium\",\"description\":\"medium reasoning "
+           "effort\"},"
+           "{\"effort\":\"high\",\"description\":\"high reasoning effort\"}],"
+           "\"default_reasoning_level\":\"medium\"},"
            "{\"slug\":\"gemma4:31b\",\"display_name\":\"Gemma 4 31b\","
            "\"context_window\":262144,"
-           "\"input_modalities\":[\"text\",\"image\"]}]}";
+           "\"input_modalities\":[\"text\",\"image\"],"
+           "\"base_instructions\":\"You are a coding assistant. Help "
+           "the user complete software tasks using the available "
+           "tools. Follow the user's instructions and the "
+           "repository's guidance.\","
+           "\"priority\":0,\"shell_type\":\"unified_exec\","
+           "\"visibility\":\"list\",\"supported_in_api\":true,"
+           "\"support_verbosity\":false,"
+           "\"supports_reasoning_summary_parameter\":false,"
+           "\"supported_reasoning_levels\":["
+           "{\"effort\":\"none\",\"description\":\"Disable thinking\"},"
+           "{\"effort\":\"medium\",\"description\":\"Enable thinking\"}],"
+           "\"default_reasoning_level\":\"none\"}]}";
 }
 
 /* The machine's ONE round, dispatched by the request's PATH, not by
@@ -729,7 +761,8 @@ static void test_ollama_models_tags_and_show(void)
  * OpenAI list AND a parallel "models" array (slug, display_name,
  * context_window, input_modalities) — the whole catalog in ONE round
  * trip, where the native machine needs N+1 (the cloud charged 29.9 s
- * for 23 models, live-measured; the one request takes 1.6 s).
+ * for the 23-model catalog of the 2026-10-23 probe, live-measured —
+ * 27 rows at the 2026-12-05 re-probe; the one request takes 1.6 s).
  *
  * The rows are keyed by "slug", never by the position: the live
  * document's "data" and "models" arrays are in DIFFERENT orders, and
@@ -754,12 +787,21 @@ static void test_ollama_models_verbose_catalog(void)
     ASSERT_EQ(models[0].image_gen, 0);             /* never claimed */
     ASSERT_EQ(models[0].context_length, 131072);   /* context_window */
     ASSERT_EQ(models[0].tools, 0);                 /* the wire says nothing */
+    ASSERT_STR_EQ(models[0].effort_levels, "low|medium|high");
+    ASSERT_STR_EQ(models[0].effort_default, "medium");
     ASSERT_STR_EQ(models[1].id, "gemma4:31b");
     ASSERT_STR_EQ(models[1].label, "Gemma 4 31b");
     ASSERT_EQ(models[1].vision, 1); /* input_modalities carries "image" */
     ASSERT_EQ(models[1].image_gen, 0);
     ASSERT_EQ(models[1].context_length, 262144);
     ASSERT_EQ(models[1].tools, 0);
+    /* The re-probe's ladders, verbatim and values-only: the level
+     * entries carry a description sibling (gemma4's "none" is the
+     * "Disable thinking" level the 2026-12-05 pair proved the chat
+     * route honors), and the join keys on effort — descriptions
+     * dropped, "none" kept, source order kept. */
+    ASSERT_STR_EQ(models[1].effort_levels, "none|medium");
+    ASSERT_STR_EQ(models[1].effort_default, "none");
 
     nm_ts_stop(srv);
     ollama_server_verbose_mode = 0;

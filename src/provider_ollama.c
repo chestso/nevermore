@@ -1,6 +1,7 @@
 /* provider_ollama.c - Ollama Cloud (+ the shared Ollama wire surface)
  *
- * Two providers, one wire (docs/OLLAMA-CLOUD-API.md, live-probed):
+ * Two providers, one wire (docs/OLLAMA-CLOUD-API.md, live-probed,
+ * catalog re-probed 2026-12-05):
  * this file holds Ollama Cloud (https://ollama.com, bearer key) and
  * the wire/catalog helpers; provider_ollama_local.c is the local
  * daemon (http://localhost:11434, no auth) forwarding here with its
@@ -64,9 +65,14 @@ static void ollama_api_root(const char *chat_base, char *out, size_t cap)
  *
  * The builder is a thin wrapper, not the plain bearer one, for one
  * reason: the effort wire shape is tier-split. The cloud's
- * top-level field is proven (2026-11-07); the local daemon's
- * OpenAI-surface mapping is unprobed, so local sends nothing
- * (NM_EFFORT_NONE) rather than guessing a field. */
+ * top-level field is proven (2026-11-07), and the 2026-12-05
+ * re-probe proved the VALUES land too: reasoning_effort "none"
+ * suppressed the reasoning field on a model whose ladder offers
+ * it, while thinking:false on the same prompt still produced one —
+ * the catalog's level ladder is the one switch the route honors.
+ * The local daemon's OpenAI-surface mapping is still unprobed, so
+ * local sends nothing (NM_EFFORT_NONE) rather than guessing a
+ * field. */
 static void ollama_chat_endpoint(const NmProvider *p, const NmChatRequest *req,
                                  const char *api_key,
                                  NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
@@ -306,15 +312,22 @@ static void ollama_commit(size_t slot, OllamaFetch *o)
  * POST /api/show per model.
  *
  * The native machine needs N+1 round trips and the cloud charges
- * 0.6-1.4 s each: 23 models took 29.9 s (measured), and the picker
- * waited for every one of them. The one-request shape answers the same
- * facts in ~1.2 s.
+ * 0.6-1.4 s each: the 23-model catalog of the 2026-10-23 probe took
+ * 29.9 s (measured), and the picker waited for every one of them —
+ * the catalog has since grown to 27 rows (re-probed 2026-12-05),
+ * so the fan-out's cost only scales. The one-request shape answers
+ * the same facts in ~1.2 s.
  *
  * The two shapes AGREE where both speak: the context_window of every
  * probed model (minimax-m2.7 196608, minimax-m3 512000, gemma4:31b
  * 262144, kimi-k3 1048576, minimax-m3.1-flash 1000000) is the
  * /api/show context_length, and an "image" in input_modalities is the
- * /api/show capabilities' "vision".
+ * /api/show capabilities' "vision". Re-probed 2026-12-05 on
+ * gemma4:31b 262144, kimi-k3 1048576 and clef:27b 65536; the rows
+ * have grown new members since (base_instructions, shell_type,
+ * visibility, supported_in_api, ... — OLLAMA-CLOUD-API.md §6.16), and
+ * none of them changes the mapping. minimax-m2.7 has since left the
+ * catalog; its number stays as the founding probe's.
  *
  * The LOCAL daemon keeps the native machine: its /v1/models is the
  * OpenAI list without the verbose half, and its round trips are
@@ -384,9 +397,13 @@ static int ollama_verbose_parse(OllamaFetch *o, const NmJson *doc)
         if (models[out].context_length > 0)
             with_ctx++;
         /* Reasoning effort: supported_reasoning_levels[].effort +
-         * default_reasoning_level (probed 2026-11-07; some models
-         * are binary none/medium toggles, some carry no levels at
-         * all — both read as-is, values only). */
+         * default_reasoning_level (probed 2026-11-07, re-probed
+         * 2026-12-05: every level entry now carries a description
+         * alongside effort — the join keys on effort, so the values
+         * still read as-is. Ladders vary per model (beam runs
+         * low..max, kimi-k3 none..max), 18 of the 27 rows offer a
+         * "none" level, the gpt-oss rows are low/medium/high only,
+         * and some rows carry no levels at all). */
         models[out].effort_levels = nm_effort_join(
             nm_json_get(e, "supported_reasoning_levels"), "effort");
         const char *def = nm_json_str(nm_json_get(e, "default_reasoning_level"));
