@@ -3960,6 +3960,15 @@ static NmCfgView config_row_effective(NmChatApp *app, const char *k,
         l = (p && p->resolved && p->kbd_protocol) ? "terminal: kitty protocol"
                                                   : "terminal: legacy encodings";
     }
+    /* The color tier is the TERMINAL's answer too, when `auto` means
+     * "the terminal's own answer": name the table the paint actually
+     * uses — the same disclosure the kbd row gives. The fact is
+     * color_depth()'s own resolution (the probe's truecolor once the
+     * runtime resolved, the construction-time env hint before that), so
+     * the row can never disagree with what is on screen. */
+    if (strcmp(k, NM_CFG_KEY_COLOR) == 0 && v && strcmp(v, "auto") == 0)
+        l = (color_depth(app) == NM_COLOR_RGB) ? "terminal: truecolor"
+                                               : "terminal: 16 colors";
     if (layer)
         *layer = l;
     return view;

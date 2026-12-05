@@ -7456,6 +7456,77 @@ static void test_config_lists_scoped_model_keys(void)
     harness_free(h);
 }
 
+/* /config reports the terminal's COLOR answer for `auto` — the same
+ * disclosure the kbd row gives: `auto` is a hint ("the terminal's own
+ * answer"), and the row names the table the paint actually uses. A
+ * forced mode is the user's write, so the store's own layer stands. */
+static void test_config_reports_the_color_tier(void)
+{
+    pin_cfg_paths("colortier");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    ASSERT_NOT_NULL(h);
+    NmConfig *cfg = cfg_for(h);
+    ASSERT_NOT_NULL(cfg);
+
+    /* The 16-color pin: the row names the tier, not the spelling. */
+    harness_type(h, "/config");
+    harness_enter(h);
+    const char *out = harness_read(h);
+    char *row = config_row_line(out, "  color ");
+    ASSERT_NOT_NULL(row);
+    ASSERT_TRUE(strstr(row, "auto") != NULL);
+    ASSERT_TRUE(strstr(row, "terminal: 16 colors") != NULL);
+    free(row);
+    /* harness_read hands back the WHOLE transcript, so the beats after
+     * a change anchor past everything already seen. */
+    size_t seen = strlen(out);
+
+    /* A forced mode is the user's write: no terminal layer on it. */
+    store_set(NM_CFG_KEY_COLOR, "rgb");
+    harness_type(h, "/config");
+    harness_enter(h);
+    out = harness_read(h);
+    row = config_row_line(out + seen, "  color ");
+    ASSERT_NOT_NULL(row);
+    ASSERT_TRUE(strstr(row, "rgb") != NULL);
+    ASSERT_TRUE(strstr(row, "(runtime)") != NULL);
+    ASSERT_FALSE(strstr(row, "terminal:") != NULL);
+    free(row);
+    store_clear(NM_CFG_KEY_COLOR);
+
+    nm_config_free(cfg);
+    harness_free(h);
+
+    /* The same store on a TRUECOLOR terminal: the row follows the
+     * answer — the construction-time hint first, then the probe's own
+     * fact once it has resolved (the row must not move when it does). */
+    h = harness_new_rgb("ollama:local", "test-model", NULL);
+    ASSERT_NOT_NULL(h);
+    cfg = cfg_for(h);
+    ASSERT_NOT_NULL(cfg);
+    harness_type(h, "/config");
+    harness_enter(h);
+    out = harness_read(h);
+    row = config_row_line(out, "  color ");
+    ASSERT_NOT_NULL(row);
+    ASSERT_TRUE(strstr(row, "terminal: truecolor") != NULL);
+    free(row);
+    seen = strlen(out);
+    h->rt->probe_state = 3;
+    h->rt->profile.resolved = 1;
+    h->rt->profile.truecolor = 1;
+    harness_type(h, "/config");
+    harness_enter(h);
+    out = harness_read(h);
+    row = config_row_line(out + seen, "  color ");
+    ASSERT_NOT_NULL(row);
+    ASSERT_TRUE(strstr(row, "terminal: truecolor") != NULL);
+    free(row);
+
+    nm_config_free(cfg);
+    harness_free(h);
+}
+
 /* /config <key>: the detail card. The row is the overview's own
  * (config_row_effective — the terminal's kbd answer shows here
  * exactly as it does there), then the key table's desc + vals, then
@@ -7487,6 +7558,13 @@ static void test_config_card(void)
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "terminal: legacy encodings") != NULL);
     ASSERT_TRUE(strstr(out, "keyboard protocol tier") != NULL);
+
+    /* The color card carries the tier the same way. */
+    harness_type(h, "/config color");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "terminal: 16 colors") != NULL);
+    ASSERT_TRUE(strstr(out, "which color table to paint from") != NULL);
 
     /* A bare `model` is the active provider's scoped row. */
     harness_type(h, "/config model");
@@ -11447,6 +11525,7 @@ int main(void)
     RUN_TEST(test_config_command_reports_and_resets);
     RUN_TEST(test_config_shows_the_pinned_model);
     RUN_TEST(test_config_rows_separate_unset_from_a_default);
+    RUN_TEST(test_config_reports_the_color_tier);
     RUN_TEST(test_config_shows_the_store_value_for_the_reasoning_echo);
     RUN_TEST(test_config_set_and_runtime_layer);
     RUN_TEST(test_model_memory_is_per_provider);
