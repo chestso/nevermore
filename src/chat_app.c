@@ -3907,6 +3907,62 @@ static void config_row(NmChatApp *app, const char *key, NmCfgView view,
              layer ? layer : view.layer);
 }
 
+/* The overview row's EFFECTIVE value and layer for ONE plain key: the
+ * store's resolution, corrected by the surfaces that know better than
+ * the store (a frozen echo, an inert family latch, the terminal's own
+ * kbd answer). ONE helper behind /config's listing and the /config
+ * <key> card, so the card can never disagree with the overview. */
+static NmCfgView config_row_effective(NmChatApp *app, const char *k,
+                                      const char **layer)
+{
+    NmCfgSource src = NM_CFG_DEFAULT;
+    const char *v = app_config_resolve(app, k, &src);
+    NmCfgView view = nm_config_view(v, src);
+    /* NULL = the view's own layer; a surface that knows better than the
+     * store names its own below. */
+    const char *l = NULL;
+    /* The reasoning echo can be FROZEN for this conversation: once
+     * a request has carried a trace, the mode sent then holds (a
+     * prefix that gains or loses the field is a different prefix —
+     * prompt cache). Show what the NEXT request will use, not what
+     * the store says. */
+    if (strcmp(k, NM_CFG_KEY_REASONING_ECHO) == 0 && app->agent) {
+        NmReasoningEcho eff = nm_agent_reasoning_echo(app->agent);
+        if (nm_agent_reasoning_echo_frozen(app->agent)) {
+            view.value = nm_config_reasoning_echo_name(eff);
+            l = "frozen this chat";
+        }
+    }
+    /* The signature echo freezes on its OWN latch — so it shows the
+     * frozen mode when latched, and the store's value otherwise. */
+    if (strcmp(k, NM_CFG_KEY_SIGNATURE_ECHO) == 0 && app->agent) {
+        NmReasoningEcho eff = nm_agent_signature_echo(app->agent);
+        if (nm_agent_signature_echo_frozen(app->agent)) {
+            view.value = nm_config_reasoning_echo_name(eff);
+            l = "frozen this chat";
+        }
+    }
+    /* A latched family is INERT while the policy is off: the walk
+     * neither earns nor honours it (family_skip is the one switch
+     * the user owns). The value stays visible — /config reset is
+     * what clears it — so say what it is doing: nothing. */
+    if (strcmp(k, NM_CFG_KEY_SKIP_FAMILIES) == 0 &&
+        !nm_connection_family_skip() && v && strcmp(v, "none") != 0)
+        l = "inert: family_skip off";
+    /* The keyboard protocol tier is the TERMINAL's answer, not the
+     * store's value: `auto` means "if the terminal answers", so say
+     * what it answered. */
+    if (strcmp(k, NM_CFG_KEY_KBD) == 0 && v && strcmp(v, "auto") == 0 &&
+        app->rt) {
+        const TuiTerminalProfile *p = tui_runtime_terminal_profile(app->rt);
+        l = (p && p->resolved && p->kbd_protocol) ? "terminal: kitty protocol"
+                                                  : "terminal: legacy encodings";
+    }
+    if (layer)
+        *layer = l;
+    return view;
+}
+
 /* /config: the store's current state. The paths first (that is the
  * question the command answers), then one row per key — the EFFECTIVE
  * value (including a machinery-written runtime latch) and the layer
@@ -3926,51 +3982,8 @@ static void print_config(NmChatApp *app)
              n == 1 ? "" : "s");
     for (size_t i = 0; nm_config_key_at(i); i++) {
         const char *k = nm_config_key_at(i);
-        NmCfgSource src = NM_CFG_DEFAULT;
-        const char *v = app_config_resolve(app, k, &src);
-        NmCfgView view = nm_config_view(v, src);
-        /* NULL = the view's own layer; a surface that knows better than
-         * the store names its own below. */
         const char *layer = NULL;
-        /* The reasoning echo can be FROZEN for this conversation: once
-         * a request has carried a trace, the mode sent then holds (a
-         * prefix that gains or loses the field is a different prefix —
-         * prompt cache). Show what the NEXT request will use, not what
-         * the store says. */
-        if (strcmp(k, NM_CFG_KEY_REASONING_ECHO) == 0 && app->agent) {
-            NmReasoningEcho eff = nm_agent_reasoning_echo(app->agent);
-            if (nm_agent_reasoning_echo_frozen(app->agent)) {
-                view.value = nm_config_reasoning_echo_name(eff);
-                layer = "frozen this chat";
-            }
-        }
-        /* The signature echo freezes on its OWN latch — so it shows the
-         * frozen mode when latched, and the store's value otherwise. */
-        if (strcmp(k, NM_CFG_KEY_SIGNATURE_ECHO) == 0 && app->agent) {
-            NmReasoningEcho eff = nm_agent_signature_echo(app->agent);
-            if (nm_agent_signature_echo_frozen(app->agent)) {
-                view.value = nm_config_reasoning_echo_name(eff);
-                layer = "frozen this chat";
-            }
-        }
-        /* A latched family is INERT while the policy is off: the walk
-         * neither earns nor honours it (family_skip is the one switch
-         * the user owns). The value stays visible — /config reset is
-         * what clears it — so say what it is doing: nothing. */
-        if (strcmp(k, NM_CFG_KEY_SKIP_FAMILIES) == 0 &&
-            !nm_connection_family_skip() && v && strcmp(v, "none") != 0)
-            layer = "inert: family_skip off";
-        /* The keyboard protocol tier is the TERMINAL's answer, not the
-         * store's value: `auto` means "if the terminal answers", so say
-         * what it answered. */
-        if (strcmp(k, NM_CFG_KEY_KBD) == 0 && v && strcmp(v, "auto") == 0 &&
-            app->rt) {
-            const TuiTerminalProfile *p =
-                tui_runtime_terminal_profile(app->rt);
-            layer = (p && p->resolved && p->kbd_protocol)
-                        ? "terminal: kitty protocol"
-                        : "terminal: legacy encodings";
-        }
+        NmCfgView view = config_row_effective(app, k, &layer);
         config_row(app, k, view, layer);
     }
     /* The ACTIVE provider's pricing/routing knobs: the canonical place
