@@ -7359,10 +7359,11 @@ static void test_catalog_fetch_deadline_does_not_bound_the_connect(void)
  * The budget used to be a TOTAL one (2 s from the request to the last
  * byte), which made a peer that was merely SLOW indistinguishable from
  * a peer that was HUNG: the OpenRouter catalog (~790 KB, 2.0-2.7 s on
- * the wire) landed exactly on that line, and the live catalog
- * degraded to the three-row static table in 3 of 20 live runs —
- * silently. The gap here is 3 s of virtual time: over the old total
- * budget, under the idle one. */
+ * the wire at the 2026-10-23 probe; the 2026-12-05 re-probe found the
+ * edge caching it, ~907 KB in 0.2-0.4 s) landed exactly on that line,
+ * and the live catalog degraded to the three-row static table in
+ * 3 of 20 live runs — silently. The gap here is 3 s of virtual time:
+ * over the old total budget, under the idle one. */
 static const char slow_catalog_body[] =
     "{\"object\":\"list\",\"data\":[{\"id\":\"glm-5.3\",\"type\":\"chat\","
     "\"name\":\"GLM-5.3\",\"limit\":{\"context\":1000000},"

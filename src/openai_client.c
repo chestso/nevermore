@@ -1878,14 +1878,19 @@ NmChatResult nm_openai_chat(const NmOpenaiEndpoint *ep,
  * never cut"). It used to be a TOTAL response budget: the clock ran
  * from the request to the last body byte, so a peer that was merely
  * SLOW was indistinguishable from a peer that was HUNG. The OpenRouter
- * catalog is ~790 KB and takes 2.0-2.7 s to arrive (the server
- * generates it per request; the link is not the limit), so the 2 s total
- * budget landed the fetch exactly ON the line: the live catalog
- * degraded to the three-row static table in 3 of 20 live runs, SILENTLY
- * (no error, no hint — the gauge's denominator read `-` and every
- * capability claim read "unknown"). The clock now RESETS on progress
- * (every body byte), so a body that keeps arriving is never cut, and
- * only a peer that goes quiet for the whole window is given up on.
+ * catalog measured ~790 KB in 2.0-2.7 s at the 2026-10-23 probe (the
+ * server generated it per request; the link was not the limit), so the
+ * 2 s total budget landed the fetch exactly ON the line: the live
+ * catalog degraded to the three-row static table in 3 of 20 live runs,
+ * SILENTLY (no error, no hint — the gauge's denominator read `-` and
+ * every capability claim read "unknown"). The clock now RESETS on
+ * progress (every body byte), so a body that keeps arriving is never
+ * cut, and only a peer that goes quiet for the whole window is given
+ * up on. The 2026-12-05 re-probe moved the wire — the Cloudflare edge
+ * now caches the catalog (~907 KB in 0.2-0.4 s) — but a stale
+ * revalidate or a miss puts the generation cost back on the round, so
+ * the inactivity rule stays: it is sized for the slow case, not the
+ * fast one.
  *
  * The window is the silence budget, so it is sized for the slowest
  * observed peer rather than the fastest: the ollama cloud answers

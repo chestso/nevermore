@@ -2396,7 +2396,8 @@ static void test_reasoning_details_serialized_when_attached(void)
         NULL, NULL, 0, NULL,
         "[{\"type\":\"reasoning.text\",\"signature\":\"sig-1\","
         "\"format\":\"google-gemini-v1\"},"
-        "{\"type\":\"reasoning.encrypted\",\"data\":\"opaque\"}]"
+        "{\"type\":\"reasoning.encrypted\",\"data\":\"opaque\","
+        "\"format\":\"openai-responses-v1\",\"id\":\"rs_1\",\"index\":0}]"
     };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2417,7 +2418,9 @@ static void test_reasoning_details_serialized_when_attached(void)
                        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
                        "\"signature\":\"sig-1\",\"format\":"
                        "\"google-gemini-v1\"},{\"type\":"
-                       "\"reasoning.encrypted\",\"data\":\"opaque\"}]") !=
+                       "\"reasoning.encrypted\",\"data\":\"opaque\","
+                       "\"format\":\"openai-responses-v1\",\"id\":\"rs_1\","
+                       "\"index\":0}]") !=
                 NULL);
 }
 
@@ -2476,7 +2479,11 @@ static void test_reasoning_details_malformed_omitted(void)
  * delivered ONCE at stream completion (the assembled-tool-calls
  * pattern), on its own channel. The array's presence is the trigger,
  * not the reasoning text: the trailing encrypted element arrives on a
- * chunk whose reasoning text is null (the 2026-10-27 dump's shape). */
+ * chunk whose reasoning text is null (the 2026-10-27 dump's shape).
+ * The encrypted element's own members are the 2026-12-05 re-probe's:
+ * it also carries format, an id and an index — the capture is
+ * verbatim either way, and the assertion pins that the extra members
+ * ride it untouched. */
 static void test_reasoning_details_accumulate_across_chunks(void)
 {
 
@@ -2500,7 +2507,9 @@ static void test_reasoning_details_accumulate_across_chunks(void)
                                         "\"finish_reason\":null}]}\n\n"
                                         "data: {\"choices\":[{\"delta\":{\"reasoning\":null,"
                                         "\"reasoning_details\":[{\"type\":\"reasoning.encrypted\","
-                                        "\"data\":\"opaque\"}]},\"finish_reason\":null}]}\n\n"
+                                        "\"data\":\"opaque\",\"format\":"
+                                        "\"openai-responses-v1\",\"id\":\"rs_1\","
+                                        "\"index\":0}]},\"finish_reason\":null}]}\n\n"
                                         "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"},"
                                         "\"finish_reason\":\"stop\"}]}\n\n"
                                         "data: [DONE]\n\n"),
@@ -2514,7 +2523,9 @@ static void test_reasoning_details_accumulate_across_chunks(void)
                   "\"format\":\"google-gemini-v1\",\"text\":\"Let\"},"
                   "{\"type\":\"reasoning.text\",\"signature\":\"sigB\","
                   "\"format\":\"google-gemini-v1\"},"
-                  "{\"type\":\"reasoning.encrypted\",\"data\":\"opaque\"}]");
+                  "{\"type\":\"reasoning.encrypted\",\"data\":\"opaque\","
+                  "\"format\":\"openai-responses-v1\",\"id\":\"rs_1\","
+                  "\"index\":0}]");
     /* The text channel is untouched by any of this. */
     ASSERT_EQ(cap.n_reasoning, 2);
     ASSERT_STR_EQ(cap.reasoning, "Let me");

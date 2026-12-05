@@ -193,7 +193,10 @@ entry counts and `getenv` is never consulted directly.
 
 The engine is `NmFetchStream` (`openai_client.c`), an async one-shot JSON fetch
 with a per-request **inactivity** budget (5 s of silence). A total budget cannot
-tell a slow peer from a hung one (OpenRouter's ~790 KB catalog takes 2-3 s).
+tell a slow peer from a hung one (the OpenRouter catalog is ~907 KB: ~0.3 s from
+the Cloudflare edge cache that serves it today, 2-3 s when a miss makes the
+origin generate it — the re-probe's "fast until it isn't", docs/OPENROUTER-API.md
+§2).
 
 The catalog source (`source.c`) is the model picker's data seam: `NmListSource`,
 not `NmSource`, because `transport.h` owns `NmSource` for a waitable I/O source.

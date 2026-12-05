@@ -1,7 +1,7 @@
 /* provider_openrouter.c - OpenRouter provider
  *
- * Wire behavior live-verified against the endpoint (Sep 2026) —
- * docs/OPENROUTER-API.md. The chat surface is OpenAI-compatible
+ * Wire behavior live-verified against the endpoint (Sep 2026,
+ * re-probed 2026-12-05) — docs/OPENROUTER-API.md. The chat surface is OpenAI-compatible
  * (byte-identical SSE + tool-call framing; SSE comment keep-alives
  * like ": OPENROUTER PROCESSING" are standard-grammar comments the
  * parser ignores), so chat + the step API go through the shared
@@ -9,8 +9,10 @@
  * (Bearer $OPENROUTER_API_KEY) and the APP ATTRIBUTION headers
  * differ.
  *
- * Catalog: GET /v1/models is public (tokenless), 445 entries as of
- * Sep 2026. Entry mapping differs from the OpenAI shape: label is
+ * Catalog: GET /v1/models is public (tokenless), 472 entries as of
+ * Dec 2026 (re-counted 2026-12-05; the entries also carry more keys
+ * than the row reader consumes, and the supported_parameters
+ * vocabulary has grown past it — none of it changes the mapping). Entry mapping differs from the OpenAI shape: label is
  * "name" (not display_name), context is TOP-LEVEL context_length
  * (not context_window), vision is architecture.input_modalities
  * containing "image" (not capabilities.vision). GET /models/{id} 404s
@@ -288,7 +290,7 @@ static int array_has(NmJson *arr, const char *want)
 }
 
 /* The ":batch" model variants — the batch-adapter twins of their base
- * models (75 of the 468 catalog entries, Oct 2026), priced at half the
+ * models (90 of the 472 catalog entries, Dec 2026), priced at half the
  * base model's rate. They are served ONLY by the Batch API: a sync
  * chat/completions request naming one fails with
  *   404 {"error":{"message":"<id> cannot be used with the
@@ -316,14 +318,21 @@ static int openrouter_skip_entry(NmJson *entry, void *ud)
 /* The catalog endpoint: the shared tokenless one, plus the query that
  * asks for the WHOLE list.
  *
- * /v1/models documents `limit` (default 500, max 1000) and nevermore
- * sends neither `offset` nor `limit` — so the list it gets is whatever
- * the default decides, and the day the catalog crosses 500 the list
- * truncates SILENTLY: the same failure shape as the budget, one class
- * over (nevermore cannot see a model it never fetched). ?limit=1000 is
- * the documented max, and the response's own `total_count` says how
- * many there are (the shared merge loop compares it — the count is a
- * fact, not a shrug). */
+ * /v1/models documents `limit` (default 500, max 1000): a client that
+ * omits it gets whatever the default decides, and the day the catalog
+ * crosses 500 such a list truncates SILENTLY — nevermore cannot see a
+ * model it never fetched. ?limit=1000 is the documented max, and the
+ * response's own `total_count` says how many there are: the shared
+ * merge loop compares it, so a list that comes back SHORT is a fact,
+ * not a shrug (the wire log says so).
+ *
+ * The EDGE sets the pace, not the origin (re-measured 2026-12-05): the
+ * Cloudflare front serves the catalog from cache (~907 KB in 0.2-0.4 s,
+ * CF-Cache-Status HIT, max-age 120) where the uncached origin measured
+ * 2.0-2.7 s per request, so a stale revalidate or a miss puts the
+ * generation cost back on the round — which is why the fetch's budget
+ * is an INACTIVITY one: a slow-but-alive catalog is never cut,
+ * whatever the front is doing. */
 static void openrouter_catalog_endpoint(const NmProvider *p,
                                         const char *api_key,
                                         NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
