@@ -4481,6 +4481,121 @@ static void effort_command(NmChatApp *app, const char *arg)
 }
 
 /* ---------------------------------------------------------------- */
+/* /config <key>: the detail card                                     */
+/* ---------------------------------------------------------------- */
+
+/* The scoped bases' one-line descs. They carry no KEYS[] row (the key
+ * is `base.<provider>`), so this is their declaration site — beside
+ * the card, the only surface that prints them. NULL for a base the
+ * dispatcher should not reach (scoped_key_ok has already vetted it). */
+static const char *scoped_base_desc(const char *base)
+{
+    if (strcmp(base, NM_CFG_KEY_MODEL) == 0)
+        return "the model remembered for this provider";
+    if (strcmp(base, NM_CFG_KEY_ROUTING) == 0)
+        return "the routing variant this provider serves";
+    if (strcmp(base, NM_CFG_KEY_TIER) == 0)
+        return "the service tier this provider serves";
+    if (strcmp(base, NM_CFG_KEY_MAX_PRICE) == 0)
+        return "a price ceiling for this provider's models";
+    return NULL;
+}
+
+/* /config <key>: the detail card. The row first — the same EFFECTIVE
+ * value and layer the overview prints (config_row_effective, so a
+ * frozen echo or a runtime latch shows here exactly as it does there)
+ * — then what the knob does, which values it accepts (the key table's
+ * own words: one declaration, no drift), then the escape hatches.
+ * A bare `model` names the active provider's scoped row; a scoped key
+ * resolves the same way the overview's loop does; `reasoning_effort`
+ * is agent-owned runtime state, so its card is the /effort bare
+ * form's own listing (the current model's levels — nothing here could
+ * word them better). Local-only: writes the transcript, never the
+ * session. */
+static void config_card(NmChatApp *app, const char *key)
+{
+    if (strcmp(key, "reasoning_effort") == 0) {
+        if (!app->agent) {
+            sys_role(app, NM_SGR_ERROR, "config: no agent");
+            return;
+        }
+        effort_command(app, "");
+        return;
+    }
+    if (!app->cfg) {
+        sys_line(app, "no config: this session does not persist settings");
+        return;
+    }
+    const char *k = key;
+    char own[NM_CFG_SCOPED_KEY];
+    if (strcmp(key, NM_CFG_KEY_MODEL) == 0) {
+        /* `model` is remembered per provider, so a bare card is this
+         * provider's row — the same pointer the write refusal gives,
+         * answered instead of scolded. No provider to name: the /model
+         * words stand. */
+        /* `model` is remembered per provider, so a bare card is this
+         * provider's row — the same pointer the write refusal gives,
+         * answered instead of scolded. No provider to name (or a name
+         * too long for the scoped spelling): the /model words stand. */
+        app_knob_key(app, NM_CFG_KEY_MODEL, own, sizeof(own));
+        if (!own[0]) {
+            sys_role(app, NM_SGR_ERROR,
+                     "config: 'model' is remembered per provider — use "
+                     "/model, or 'model.<provider>'");
+            return;
+        }
+        k = own;
+    }
+    char base[NM_CFG_SCOPED_KEY];
+    int is_scoped = 0;
+    if (nm_config_scoped_key_ok(k)) {
+        is_scoped = 1;
+        const char *dot = strchr(k, '.');
+        size_t blen = (size_t)(dot - k);
+        if (blen >= sizeof(base))
+            blen = sizeof(base) - 1;
+        memcpy(base, k, blen);
+        base[blen] = '\0';
+    } else if (!nm_config_env_name(k)) {
+        sys_role(app, NM_SGR_ERROR, "config: unknown key '%s'", key);
+        return;
+    }
+    const char *layer = NULL;
+    NmCfgView view = config_row_effective(app, k, &layer);
+    config_row(app, k, view, layer);
+    if (is_scoped) {
+        const char *desc = scoped_base_desc(base);
+        if (desc)
+            sys_line(app, "  %s", desc);
+        char space[256];
+        if (strcmp(base, NM_CFG_KEY_MODEL) == 0)
+            /* The model's grammar is an id; the setter worth naming is
+             * /model (the scoped spelling is the memory, not the UX). */
+            snprintf(space, sizeof(space), "a model id; set with /model");
+        else
+            knob_value_space(app, base, space, sizeof(space));
+        if (*space)
+            sys_line(app, "  accepted: %s", space);
+        /* No env spelling to name: the model's run-level override is
+         * NM_ENV_MODEL (never this key's), and the pricing knobs have
+         * none at all. */
+        sys_line(app, "  reset: /config reset %s", k);
+        return;
+    }
+    const char *desc = nm_config_key_desc(k);
+    if (desc)
+        sys_line(app, "  %s", desc);
+    const char *vals = nm_config_key_values(k);
+    if (vals)
+        sys_line(app, "  accepted: %s", vals);
+    const char *env = nm_config_env_name(k);
+    if (env)
+        sys_line(app, "  env: %s    reset: /config reset %s", env, k);
+    else
+        sys_line(app, "  reset: /config reset %s", k);
+}
+
+/* ---------------------------------------------------------------- */
 /* Process jobs: /ps and /kill (the human's window)                  */
 /* ---------------------------------------------------------------- */
 
@@ -5006,7 +5121,19 @@ static void run_command(NmChatApp *app, const char *text, TuiCmd **cmd_out)
             config_set(app, kbuf, vbuf);
             return;
         }
-        sys_role(app, NM_SGR_ERROR, "config: expected 'set <key> <value>' or 'reset [key|all]'");
+        /* Anything else is a key name: the detail card. The old
+         * fall-through was a syntax error — the one moment the user
+         * asked for help with a key and got scolded instead. Extra
+         * words after the key are ignored (the card is not a parser). */
+        {
+            char ckey[NM_CFG_SCOPED_KEY];
+            size_t clen = kwlen;
+            if (clen >= sizeof(ckey))
+                clen = sizeof(ckey) - 1;
+            memcpy(ckey, what, clen);
+            ckey[clen] = '\0';
+            config_card(app, ckey);
+        }
         return;
     }
     if (NAME_IS("routing")) {

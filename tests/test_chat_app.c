@@ -7456,6 +7456,72 @@ static void test_config_lists_scoped_model_keys(void)
     harness_free(h);
 }
 
+/* /config <key>: the detail card. The row is the overview's own
+ * (config_row_effective — the terminal's kbd answer shows here
+ * exactly as it does there), then the key table's desc + vals, then
+ * the escape hatches. The card is a local-only reply: the shadow
+ * stays absent, so the next request is exactly the one a session
+ * without the card would make. */
+static void test_config_card(void)
+{
+    pin_cfg_paths("card");
+    AppHarness *h = harness_new("ollama:local", "m", NULL);
+    ASSERT_NOT_NULL(h);
+    NmConfig *cfg = cfg_for(h);
+
+    /* A plain key: row + desc + grammar + escape hatches, all from the
+     * key table's own words. */
+    harness_type(h, "/config rounds");
+    harness_enter(h);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "rounds") != NULL);
+    ASSERT_TRUE(strstr(out, "max tool rounds one request may spend") != NULL);
+    ASSERT_TRUE(strstr(out, "accepted: whole number >= 1; 0 refused") != NULL);
+    ASSERT_TRUE(strstr(out, "env: NEVERMORE_MAX_ROUNDS") != NULL);
+    ASSERT_TRUE(strstr(out, "reset: /config reset rounds") != NULL);
+
+    /* The row is the overview's own: kbd's `auto` reports the
+     * terminal's answer, not the store's spelling. */
+    harness_type(h, "/config kbd");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "terminal: legacy encodings") != NULL);
+    ASSERT_TRUE(strstr(out, "keyboard protocol tier") != NULL);
+
+    /* A bare `model` is the active provider's scoped row. */
+    harness_type(h, "/config model");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "model.ollama:local") != NULL);
+    ASSERT_TRUE(strstr(out, "the model remembered for this provider") != NULL);
+    ASSERT_TRUE(strstr(out, "set with /model") != NULL);
+
+    /* The scoped spelling by hand: the same row. */
+    harness_type(h, "/config model.ollama:local");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "model.ollama:local") != NULL);
+
+    /* reasoning_effort is agent-owned, so its card is /effort's own
+     * listing. */
+    harness_type(h, "/config reasoning_effort");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "reasoning_effort") != NULL);
+
+    /* An unknown key keeps the refusal that names the offender. */
+    harness_type(h, "/config nosuchkey");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "config: unknown key 'nosuchkey'") != NULL);
+
+    /* Transcript-only: the card wrote no setting anywhere. */
+    ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
+
+    nm_config_free(cfg);
+    harness_free(h);
+}
+
 /* /config set: one plain key — validated, normalized, persisted — and
  * the machinery reads it back from the store at the point of use (no
  * proxied copy). /config shows a runtime (machinery-written) value's
@@ -11372,6 +11438,7 @@ int main(void)
     RUN_TEST(test_model_popup_does_not_block_on_a_wire_catalog);
     RUN_TEST(test_model_exact_id_never_fetches_on_the_ui_thread);
     RUN_TEST(test_config_lists_scoped_model_keys);
+    RUN_TEST(test_config_card);
     RUN_TEST(test_config_absent_is_no_persistence);
     RUN_TEST(test_connect_knobs_via_config_command);
     RUN_TEST(test_connect_knobs_from_config_reach_transport);

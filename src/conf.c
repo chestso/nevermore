@@ -146,7 +146,7 @@ static const struct
      * resolve (main.c used to hardcode the same fallback). */
     { NM_CFG_KEY_PROVIDER, "NEVERMORE_PROVIDER", "ollama:local",
       "the provider this run resolves and sends to",
-      "set with /provider, not /config set" },
+      "a provider name; set with /provider" },
     /* There is deliberately NO `model` entry: the model is a scoped key
      * (`model.<provider>`) plus the run-level overrides -m /
      * $NEVERMORE_MODEL, never a plain key (see conf.h). */
