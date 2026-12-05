@@ -644,6 +644,14 @@ NmCfgView nm_config_view(const char *value, NmCfgSource src);
  * model has no key, so its env spelling is NM_ENV_MODEL. */
 const char *nm_config_env_name(const char *key);
 
+/* The user-facing words for a key, declared beside its name/env/
+ * default (the key table) so no surface can drift: `desc` is one line
+ * of what the knob does, `vals` the accepted grammar as the user
+ * writes it (the text of the branch of normalize_value that enforces
+ * it). NULL for an unknown key. */
+const char *nm_config_key_desc(const char *key);
+const char *nm_config_key_values(const char *key);
+
 /* Key vocabulary, for a view that does not want to repeat the list.
  * NULL past the end. */
 const char *nm_config_key_at(size_t i);

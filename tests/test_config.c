@@ -902,6 +902,65 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_KEEPALIVE_IDLE);
     ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_TOOL_TIMEOUT);
     ASSERT_NULL(nm_config_key_at(30));
+    /* Every key owns its user-facing words: a desc (one line, present
+     * for every key) and a vals grammar that restates the
+     * normalize_value branch that enforces it. A new key appended to
+     * the table fails here until its row is written. */
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_PROVIDER));
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_ROUNDS));
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_TIMEOUT));
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_TEMPERATURE));
+    ASSERT_NULL(nm_config_key_desc("no-such-key"));
+    ASSERT_NULL(nm_config_key_values("no-such-key"));
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_ROUNDS),
+                  "whole number >= 1; 0 refused");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_REASONING_ECHO),
+                  "off|tools|all (on/off spellings still parse)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SIGNATURE_ECHO),
+                  "off|tools|all (on/off spellings still parse)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TIMEOUT),
+                  "milliseconds, or off = no limit");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_CONNECT_TIMEOUT),
+                  "milliseconds (whole number >= 1)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_HANDSHAKE_TIMEOUT),
+                  "milliseconds, or off = no limit");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_FAMILY_SKIP), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SKIP_FAMILIES),
+                  "none, or ipv4[+ipv6]");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_REMINDERS), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SEARXNG),
+                  "a URL, verbatim");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SEARXNG_ENABLED),
+                  "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SEARXNG_TIMEOUT),
+                  "milliseconds (whole number >= 1)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_RUN_COMMAND_TIMEOUT),
+                  "milliseconds, or off = no limit");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_POLL_TIMEOUT),
+                  "milliseconds (off refused)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_LOGIN_SHELL), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_KBD),
+                  "auto|on|off (kitty = on, legacy = off)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_COLOR),
+                  "auto|16|rgb (truecolor/ansi fold in)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SPINNER_RAMP), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SERVED_NOTICE), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SKILLS), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TEMPERATURE),
+                  "decimal 0..2, at most 9 fraction digits, e.g. 0.7");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_MAX_TOKENS),
+                  "whole number >= 1");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_IMAGE_LIVE),
+                  "whole number >= 1, or off (0 refused)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_CREDITS_TTL),
+                  "milliseconds >= 1000, or off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_MENTIONS), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SHELL_MODE), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_KEEPALIVE), "on|off");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_KEEPALIVE_IDLE),
+                  "milliseconds (off refused)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TOOL_TIMEOUT),
+                  "milliseconds, or off = no limit");
     /* The model is not a key: no plain spelling, no env name of its own
      * (the run-level override's spelling is NM_ENV_MODEL). */
     ASSERT_NULL(nm_config_env_name(NM_CFG_KEY_MODEL));

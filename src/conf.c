@@ -124,74 +124,127 @@ NmConfig *nm_config_store(void) { return g_store; }
 /* Key table / validation                                            */
 /* ---------------------------------------------------------------- */
 
-/* The key vocabulary with its environment spelling and built-in
- * default — the ONE declaration init_keys, nm_config_default,
- * nm_config_key_at and nm_config_env_name all read. The default text
- * is a stringized macro where a module owns the value. */
+/* The key vocabulary with its environment spelling, built-in default
+ * and the user-facing words (what the knob does, which values it
+ * takes) — the ONE declaration init_keys, nm_config_default,
+ * nm_config_key_at, nm_config_env_name, nm_config_key_desc and
+ * nm_config_key_values all read. The default text is a stringized
+ * macro where a module owns the value. The `vals` text restates the
+ * branch of normalize_value that actually enforces the grammar —
+ * never looser, never wider (the refusal and the /config card quote
+ * it, so a drift would lie on every error message). */
 static const struct
 {
     const char *name;
     const char *env;
-    const char *def; /* NULL = no built-in default */
+    const char *def;  /* NULL = no built-in default */
+    const char *desc; /* one line: what the knob does */
+    const char *vals; /* the accepted grammar, user's terms */
 } KEYS[NM_CFG_NKEYS] = {
     /* provider HAS a built-in default: it is the active-provider source
      * the scoped `model.<provider>` lookup keys on, so it must always
      * resolve (main.c used to hardcode the same fallback). */
-    { NM_CFG_KEY_PROVIDER, "NEVERMORE_PROVIDER", "ollama:local" },
+    { NM_CFG_KEY_PROVIDER, "NEVERMORE_PROVIDER", "ollama:local",
+      "the provider this run resolves and sends to",
+      "set with /provider, not /config set" },
     /* There is deliberately NO `model` entry: the model is a scoped key
      * (`model.<provider>`) plus the run-level overrides -m /
      * $NEVERMORE_MODEL, never a plain key (see conf.h). */
     { NM_CFG_KEY_ROUNDS, "NEVERMORE_MAX_ROUNDS",
-      NM_STR(NM_AGENT_DEFAULT_MAX_ROUNDS) },
+      NM_STR(NM_AGENT_DEFAULT_MAX_ROUNDS),
+      "max tool rounds one request may spend",
+      "whole number >= 1; 0 refused" },
     /* The two echo knobs default to `all`: the copies ride back unless
      * the user says otherwise (the provider's own declaration still
      * fills the default where it has one — see agent.c). */
-    { NM_CFG_KEY_REASONING_ECHO, "NEVERMORE_REASONING_ECHO", "all" },
-    { NM_CFG_KEY_SIGNATURE_ECHO, "NEVERMORE_SIGNATURE_ECHO", "all" },
+    { NM_CFG_KEY_REASONING_ECHO, "NEVERMORE_REASONING_ECHO", "all",
+      "re-send assistant thinking traces to the model",
+      "off|tools|all (on/off spellings still parse)" },
+    { NM_CFG_KEY_SIGNATURE_ECHO, "NEVERMORE_SIGNATURE_ECHO", "all",
+      "re-send signature traces to the model",
+      "off|tools|all (on/off spellings still parse)" },
     { NM_CFG_KEY_TIMEOUT, "NEVERMORE_TIMEOUT_MS",
-      NM_STR(NM_AGENT_DEFAULT_TIMEOUT_MS) },
+      NM_STR(NM_AGENT_DEFAULT_TIMEOUT_MS),
+      "one whole request's ceiling",
+      "milliseconds, or off = no limit" },
     { NM_CFG_KEY_CONNECT_TIMEOUT, "NEVERMORE_CONNECT_TIMEOUT_MS",
-      NM_STR(NM_CONNECT_ATTEMPT_MS) },
+      NM_STR(NM_CONNECT_ATTEMPT_MS),
+      "one TCP connect attempt's ceiling",
+      "milliseconds (whole number >= 1)" },
     { NM_CFG_KEY_HANDSHAKE_TIMEOUT, "NEVERMORE_HANDSHAKE_TIMEOUT_MS",
-      NM_STR(NM_HANDSHAKE_TIMEOUT_MS) },
-    { NM_CFG_KEY_FAMILY_SKIP, "NEVERMORE_CONNECT_FAMILY_SKIP", "off" },
-    { NM_CFG_KEY_SKIP_FAMILIES, "NEVERMORE_CONNECT_SKIP_FAMILIES", "none" },
-    { NM_CFG_KEY_REMINDERS, "NEVERMORE_REMINDERS", "on" },
-    { NM_CFG_KEY_SEARXNG, "NEVERMORE_SEARXNG_URL", NM_WEBSEARCH_DEFAULT_URL },
-    { NM_CFG_KEY_SEARXNG_ENABLED, "NEVERMORE_SEARXNG_ENABLED", "on" },
+      NM_STR(NM_HANDSHAKE_TIMEOUT_MS),
+      "the TLS handshake's ceiling",
+      "milliseconds, or off = no limit" },
+    { NM_CFG_KEY_FAMILY_SKIP, "NEVERMORE_CONNECT_FAMILY_SKIP", "off",
+      "skip a family after connect errors", "on|off" },
+    { NM_CFG_KEY_SKIP_FAMILIES, "NEVERMORE_CONNECT_SKIP_FAMILIES",
+      "none", "which families family_skip skips",
+      "none, or ipv4[+ipv6]" },
+    { NM_CFG_KEY_REMINDERS, "NEVERMORE_REMINDERS", "on",
+      "re-send the reminder lines each request", "on|off" },
+    { NM_CFG_KEY_SEARXNG, "NEVERMORE_SEARXNG_URL",
+      NM_WEBSEARCH_DEFAULT_URL,
+      "the SearXNG instance web search queries", "a URL, verbatim" },
+    { NM_CFG_KEY_SEARXNG_ENABLED, "NEVERMORE_SEARXNG_ENABLED", "on",
+      "web search on/off (self-disables on probe fail)", "on|off" },
     { NM_CFG_KEY_SEARXNG_TIMEOUT, "NEVERMORE_SEARXNG_TIMEOUT_MS",
-      NM_STR(NM_WEBSEARCH_DEFAULT_TIMEOUT_MS) },
+      NM_STR(NM_WEBSEARCH_DEFAULT_TIMEOUT_MS),
+      "the web-search request's ceiling",
+      "milliseconds (whole number >= 1)" },
     { NM_CFG_KEY_RUN_COMMAND_TIMEOUT, "NEVERMORE_RUN_COMMAND_TIMEOUT_MS",
-      NM_STR(NM_RUN_COMMAND_TIMEOUT_MS_DEFAULT) },
+      NM_STR(NM_RUN_COMMAND_TIMEOUT_MS_DEFAULT),
+      "the run_command tool's ceiling",
+      "milliseconds, or off = no limit" },
     { NM_CFG_KEY_POLL_TIMEOUT, "NEVERMORE_POLL_TIMEOUT_MS",
-      NM_STR(NM_POLL_TIMEOUT_MS_DEFAULT) },
-    { NM_CFG_KEY_LOGIN_SHELL, "NEVERMORE_LOGIN_SHELL", "off" },
-    { NM_CFG_KEY_KBD, "NEVERMORE_KBD", "auto" },
-    { NM_CFG_KEY_COLOR, "NEVERMORE_COLOR", "auto" },
-    { NM_CFG_KEY_SPINNER_RAMP, "NEVERMORE_SPINNER_RAMP", "on" },
+      NM_STR(NM_POLL_TIMEOUT_MS_DEFAULT),
+      "the poll worker's wait", "milliseconds (off refused)" },
+    { NM_CFG_KEY_LOGIN_SHELL, "NEVERMORE_LOGIN_SHELL", "off",
+      "run ! commands under a login shell", "on|off" },
+    { NM_CFG_KEY_KBD, "NEVERMORE_KBD", "auto",
+      "keyboard protocol tier", "auto|on|off (kitty = on, legacy = off)" },
+    { NM_CFG_KEY_COLOR, "NEVERMORE_COLOR", "auto",
+      "which color table to paint from",
+      "auto|16|rgb (truecolor/ansi fold in)" },
+    { NM_CFG_KEY_SPINNER_RAMP, "NEVERMORE_SPINNER_RAMP", "on",
+      "ramp the spinner with streamed volume", "on|off" },
     /* The served-by line's own key: a terminal-only notice, gated
      * separately. */
-    { NM_CFG_KEY_SERVED_NOTICE, "NEVERMORE_SERVED_NOTICE", "on" },
-    { NM_CFG_KEY_SKILLS, "NEVERMORE_SKILLS", "on" },
+    { NM_CFG_KEY_SERVED_NOTICE, "NEVERMORE_SERVED_NOTICE", "on",
+      "show the served-by notice", "on|off" },
+    { NM_CFG_KEY_SKILLS, "NEVERMORE_SKILLS", "on",
+      "discover and offer skills", "on|off" },
     /* The sampling knobs have NO built-in default: unset is the value
      * that keeps the field off the request (the provider's own default
      * rules), which is what every build did before these keys existed.
      * A `def` of NULL is also what /config prints as `-`. */
-    { NM_CFG_KEY_TEMPERATURE, "NEVERMORE_TEMPERATURE", NULL },
-    { NM_CFG_KEY_MAX_TOKENS, "NEVERMORE_MAX_TOKENS", NULL },
-    { NM_CFG_KEY_IMAGE_LIVE, "NEVERMORE_IMAGE_LIVE", "1" },
-    { NM_CFG_KEY_CREDITS_TTL, "NEVERMORE_CREDITS_TTL_MS", "300000" },
+    { NM_CFG_KEY_TEMPERATURE, "NEVERMORE_TEMPERATURE", NULL,
+      "sampling temperature (off the request when unset)",
+      "decimal 0..2, at most 9 fraction digits, e.g. 0.7" },
+    { NM_CFG_KEY_MAX_TOKENS, "NEVERMORE_MAX_TOKENS", NULL,
+      "output token cap (off the request when unset)",
+      "whole number >= 1" },
+    { NM_CFG_KEY_IMAGE_LIVE, "NEVERMORE_IMAGE_LIVE", "1",
+      "live-image attach round budget",
+      "whole number >= 1, or off (0 refused)" },
+    { NM_CFG_KEY_CREDITS_TTL, "NEVERMORE_CREDITS_TTL_MS", "300000",
+      "how long the credits line is reused",
+      "milliseconds >= 1000, or off" },
     /* Appended, never inserted: the vocabulary is a stable list
      * (test_config pins every index), so a new key joins the end. */
-    { NM_CFG_KEY_MENTIONS, "NEVERMORE_MENTIONS", "on" },
-    { NM_CFG_KEY_SHELL_MODE, "NEVERMORE_SHELL_MODE", "on" },
-    { NM_CFG_KEY_KEEPALIVE, "NEVERMORE_KEEPALIVE", "on" },
+    { NM_CFG_KEY_MENTIONS, "NEVERMORE_MENTIONS", "on",
+      "resolve @file mentions into the prompt", "on|off" },
+    { NM_CFG_KEY_SHELL_MODE, "NEVERMORE_SHELL_MODE", "on",
+      "the ! shell mode", "on|off" },
+    { NM_CFG_KEY_KEEPALIVE, "NEVERMORE_KEEPALIVE", "on",
+      "TCP keepalive on pooled sockets", "on|off" },
     { NM_CFG_KEY_KEEPALIVE_IDLE, "NEVERMORE_KEEPALIVE_IDLE_MS",
-      NM_STR(NM_KEEPALIVE_IDLE_MS) },
+      NM_STR(NM_KEEPALIVE_IDLE_MS),
+      "keepalive idle time", "milliseconds (off refused)" },
     /* Appended with the generic tool-worker change; the stable index
      * list is append-only. */
     { NM_CFG_KEY_TOOL_TIMEOUT, "NEVERMORE_TOOL_TIMEOUT_MS",
-      NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT) },
+      NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT),
+      "the tool worker's ceiling", "milliseconds, or off = no limit" },
 };
 
 static void init_keys(NmConfig *c)
@@ -1129,6 +1182,28 @@ const char *nm_config_env_name(const char *key)
     for (size_t i = 0; i < NM_CFG_NKEYS; i++)
         if (key && strcmp(key, KEYS[i].name) == 0)
             return KEYS[i].env;
+    return NULL;
+}
+
+/* What the knob does, and which values it takes — the user-facing
+ * words the /config card prints and the invalid-value refusal quotes.
+ * Both are declared beside the key's name/env/default (KEYS[], the
+ * ONE declaration) so no other surface can drift from them. NULL for
+ * an unknown key; a NULL `vals` inside the table means "any non-empty
+ * value" (normalize_value's fall-through). */
+const char *nm_config_key_desc(const char *key)
+{
+    for (size_t i = 0; i < NM_CFG_NKEYS; i++)
+        if (key && strcmp(key, KEYS[i].name) == 0)
+            return KEYS[i].desc;
+    return NULL;
+}
+
+const char *nm_config_key_values(const char *key)
+{
+    for (size_t i = 0; i < NM_CFG_NKEYS; i++)
+        if (key && strcmp(key, KEYS[i].name) == 0)
+            return KEYS[i].vals;
     return NULL;
 }
 
