@@ -1,11 +1,12 @@
-# OpenRouter API Reference (live-verified 2026-09-12, extended 2026-10-31)
+# OpenRouter API Reference (live-verified 2026-09-12, re-probed 2026-12-05)
 
 > Status: verified against the live wire (unauthenticated catalog +
 > authenticated chat probes, Sep 2026; the batch surface in §6 on
 > 2026-10-23; the routing surface in §7 on 2026-10-24; the app
 > attribution surface in §9 on 2026-10-26; the prompt-cache surface
-> in §10 on 2026-10-28). Every claim below was probed on the real
-> endpoint unless marked otherwise.
+> in §10 on 2026-10-28; the catalog, key and SSE framing re-probed
+> on 2026-12-05, counts refreshed where they moved). Every claim
+> below was probed on the real endpoint unless marked otherwise.
 > nevermore consumes OpenRouter through the shared OpenAI-compatible
 > client (`src/openai_client.c`).
 
@@ -34,9 +35,11 @@ the app's identity rides every chat round (§9).
 rides it (`curl`'s `num_connects=0`). The idle ladder held the connection
 **open and answering past 120 s** at every rung. nevermore's `keepalive`
 (default on) reuses it across boot fetches and a turn's rounds. Evidence
-dumps: `/tmp/nm-ka-*` (2026-11-18).
+dumps: `/tmp/nm-ka-*` (2026-11-18). Re-checked 2026-12-05: the second
+request still rides the socket (`num_connects=0`, on both the HTTP/1.1
+keep-alive front and the h2 one curl negotiates by default).
 
-## 2. Model catalog (live test, 445 entries, Sep 2026)
+## 2. Model catalog (live test, Sep 2026; 472 entries, 2026-12-05)
 
 `GET /api/v1/models` → `{"data":[...], "total_count":N, "links":{...}}`
 (no `object:"list"` wrapper field — unlike OpenAI; the array is
@@ -56,6 +59,16 @@ Per-model entry (verified keys):
 | `top_provider`         | object | `max_completion_tokens`, `is_moderated`                                                |
 | `supported_parameters` | array  | incl. `tools`, `tool_choice`, `reasoning`, `response_format`                           |
 
+The catalog entries now carry more keys nevermore does not consume
+(2026-12-05 re-probe): `alias_target`, `benchmarks`, `created`,
+`default_parameters`, `description`, `endpoints`, `expiration_date`,
+`hugging_face_id`, `is_open_weight`, `knowledge_cutoff`, `links`,
+`per_request_limits`, `reasoning`, `supported_voices` — and the
+`supported_parameters` vocabulary has grown to `web_search_options`,
+`prediction`, `structured_outputs`, `strict_tool_schemas`, `min_p`,
+`top_a`, `parallel_tool_calls`, none of which the request composer
+sends.
+
 **`GET /api/v1/models/{id}` 404s even for valid ids** (probed with
 both `id` and `canonical_slug`) — the per-model endpoint is not
 usable; always consume the full `/models` list.
@@ -64,23 +77,29 @@ usable; always consume the full `/models` list.
 (live-verified 2026-10-23): `/api/v1/models` documents `limit`
 (default **500**, max 1000) and `offset`; its prose says that
 omitting BOTH returns the full list, but the parameter's default
-decides otherwise — the catalog carries **469** entries today
-(394 after nevermore's `:batch` veto; re-counted 2026-10-24), so the
-default has not bitten yet. nevermore sends `?limit=1000` (the
+decides otherwise — the catalog carries **472** entries today (382
+after nevermore's `:batch` veto; re-counted 2026-12-05, up from
+469/394 on 2026-10-24), so the default has not bitten yet. nevermore
+sends `?limit=1000` (the
 documented max) and compares the rows that came back against the
 response's own `total_count`: a list that came back SHORT is a fact,
 not a shrug (nevermore cannot see a model it never fetched), and the
 wire log says so.
 
-**The catalog is SLOW to generate** (measured 2026-10-23): ~790 KB in
-2.0-2.7 s, ten runs, while the link itself does 2 MB/s (models.dev's
-5.9 MB in 2.9 s) — the server generates the list per request. A
-fetch budget that counts the WHOLE transfer therefore lands exactly
-on that wire: nevermore's per-request budget is an INACTIVITY one (it
-resets on every body byte), so a slow-but-alive catalog is never cut.
+**The catalog's speed is the EDGE's, not the origin's** (re-measured
+2026-12-05): the Cloudflare front now serves `GET /models` with
+`CF-Cache-Status: HIT` and `Cache-Control: max-age=120,
+stale-while-revalidate=3600`, and ~907 KB landed in 0.2-0.4 s — where
+the 2026-10-23 probe measured ~790 KB in 2.0-2.7 s, ten runs, a
+per-request generation with no cache in front. The wire moved from
+"slow by construction" to "fast until it isn't" (a stale revalidate
+or a cache miss puts the generation cost back on the round), which is
+why nevermore's per-request budget stays an INACTIVITY one (it resets
+on every body byte): a slow-but-alive catalog is never cut, whatever
+the front is doing.
 
 Vision detection: `architecture.input_modalities` contains `"image"`
-(64+ models incl. video/audio/file modalities, Sep 2026).
+(339 models incl. video/audio/file modalities, 2026-12-05).
 
 **Tool use is ROUTING, not tolerance**: OpenRouter filters a request's
 candidate endpoints by the parameters it carries, so sending `tools`
@@ -89,10 +108,12 @@ candidate endpoints by the parameters it carries, so sending `tools`
 "No endpoints found that support tool use..."}}`, observed live on
 `google/gemini-3.1-flash-lite-image` (its list is
 `include_reasoning, max_tokens, reasoning, reasoning_effort,
-response_format, seed, temperature, top_p`). 8 of the 11
-image-output models in the Sep 2026 catalog are in that state; only
-`google/gemini-3-pro-image`, `openrouter/auto` and `openrouter/auto-beta`
-claim tools.
+response_format, seed, temperature, top_p` — list re-read unchanged,
+2026-12-05). 7 of the 12 image-output models in the 2026-12-05
+catalog are in that state; the five that claim tools are
+`google/gemini-nano-banana-2.1`, `google/gemini-3-pro-image`,
+`openrouter/auto`, `openrouter/auto-code` and `openrouter/auto-beta`
+(up from 3 of 11 in Sep 2026).
 nevermore therefore gates the toolset on the claim (`NmModel.tools`;
 see provider.h): listed without `"tools"` = omit tools + tool_choice,
 absent list = the catalog says nothing = send them.
@@ -184,7 +205,9 @@ turn ends, and the human decides what comes next.
 Each element is a carrier of its own:
 
 - Gemini: `{"type":"reasoning.text","signature":…,"format":"google-gemini-v1"}`
-- OpenAI's own shape: `{"type":"reasoning.encrypted","data":…}`
+- OpenAI's own shape: `{"type":"reasoning.encrypted","data":…}` — the
+  encrypted element now also carries `format: "openai-responses-v1"`,
+  an `id` (`rs_…`) and an `index` (re-probed 2026-12-05)
 
 The elements ACCUMULATE across the round — one per chunk, in stream
 order (a reasoning-text element per reasoning delta, then the
@@ -307,7 +330,7 @@ unprobed; if it is refused rather than ignored, that surfaces as a 400 on
 a conversation that is already sending signatures — the exposure is
 bounded to those conversations, and none has been seen.
 
-## 4. Errors (live test)
+## 4. Errors (live test; shapes re-probed 2026-12-05)
 
 - 401 (no/invalid key): `{"error":{"message":"...","code":401}}`
   (+ `user_id` on authenticated-but-bad requests). Same `error`
@@ -334,8 +357,8 @@ Same shape as OpenAI. Reasoning models may spend the token budget on
 Probed with the real key against
 `google/gemini-3.1-flash-lite-image` and `openai/gpt-5-image-mini`
 (image-output models are the catalog rows whose
-`architecture.output_modalities` contains `"image"`; ~11 of them,
-Sep 2026 — auto-beta included).
+`architecture.output_modalities` contains `"image"`; 12 of them,
+Dec 2026 — auto-beta included).
 
 - **Delivery: `delta.images` on a stream chunk**, the OpenAI
   content-part shape, ONE event carrying the whole image inline
@@ -398,11 +421,14 @@ them. Probed live (authenticated key) on 2026-10-23.
 
 ### 6.1 The `:batch` variants
 
-The catalog carries **75 `:batch` entries of 468** (Oct 2026): the
-batch-adapter twin of a base model, priced at exactly half of it
+The catalog carries **90 `:batch` entries of 472** (Dec 2026, up
+from 75 of 468 in Oct): the batch-adapter twin of a base model, priced
+at exactly half of it
 (`anthropic/claude-haiku-5.5` = $0.10/$0.50 per M tokens,
-`anthropic/claude-haiku-5.5:batch` = $0.05/$0.25). Vendors: OpenAI 39,
-Anthropic 15, Google 9, Mistral 6, the rest one or two each.
+`anthropic/claude-haiku-5.5:batch` = $0.05/$0.25 — both re-read
+2026-12-05). Vendors (2026-12-05): OpenAI 40, Anthropic 15, Google 12,
+Mistral 5, DeepSeek/X.AI/Qwen 3 each, Moonshot/Z.AI/Morph 2 each,
+Meta/Thinking Machines/MiniMax 1 each.
 
 **A `:batch` id is not a sync model.** `POST /v1/chat/completions`
 naming one fails with **404**:
@@ -597,7 +623,9 @@ the models API:
 
 Measured on the live catalog (2026-10-24, `?limit=1000`): **469** rows,
 17 `:free`, 75 `:batch`, and **zero** `:nitro`/`:floor`/`:exacto` — the
-routing variants are not listed, exactly as documented.
+routing variants are not listed, exactly as documented. Re-counted
+2026-12-05: **472** rows, 12 `:free`, 90 `:batch`, still zero routing
+variants.
 
 To resolve an id to its catalog entry: split on `:`, KEEP the catalog
 variant, DROP the routing ones —
@@ -715,7 +743,9 @@ openai/gpt-6-astra   openai/flex              tier flex        5 / 25
 Prices in $/Mtok (prompt / completion). Two shapes to remember:
 `service_tier` is `null` — not absent — on a standard endpoint, and
 the `tag` carries the region segment (when there is one) before the
-tier.
+tier. Re-read 2026-12-05: the shape is unchanged, and gpt-5.2's list
+grew a fourth `azure` null-tier row between the standard `openai` and
+`openai/fast` ones.
 
 This is why `service_tier` (pin the grade) and the routing variants
 (admit the grade into a sort) are different levers, and why the tier a
@@ -767,9 +797,10 @@ its read-side projection.
 A client must not build against it: it is not fetchable (no endpoint,
 no auth), its pricing grammar is per-modality with `overrides` keyed on
 item counts, image detail and UTC windows (which is why a client-side
-cost estimate is a guess), and it already lags the live API — its tier
-enum has no `ultrafast` while the endpoints list reports one. It is
-vocabulary, never a target.
+cost estimate is a guess). Its tier enum DID lag the live API at the
+2026-10-30 read (no `ultrafast` while the endpoints list reported one);
+re-read 2026-12-05 it carries `ultrafast` too — the lag closed, the
+conclusion did not move. It is vocabulary, never a target.
 
 ## 8. Provider notes for the nevermore side
 
@@ -994,10 +1025,12 @@ keeps. Probed facts the design rests on:
   TTL, 2x for the 1-hour one (`"ttl":"1h"`); reads at 0.05x**
   (Sonnet 5.5, Opus 5.5) **or 0.1x** (every other Claude). The
   catalog's `pricing.input_cache_read` / `input_cache_write` /
-  `input_cache_write_1h` are exactly these rates — all 30 `anthropic/*`
-  rows carry the three, 313 of the 464 rows fetched on 2026-10-28
-  carry the read rate — and every billed cent in the probes matched
-  them. The first marked round on `anthropic/claude-haiku-5.5`
+  `input_cache_write_1h` are exactly these rates — all 38 `anthropic/*`
+  rows carry the three (38 such rows in the 2026-12-05 catalog, up
+  from 30), 313 of the 464 rows fetched on 2026-10-28 carried the
+  read rate (345 of 472 on 2026-12-05) — and every billed cent in the
+  probes matched them. The first marked round on
+  `anthropic/claude-haiku-5.5`
   ($0.10/M input): 2231 x $0.125/M + 4 x $0.10/M = $0.000279275, the
   reported prompt cost to the digit; the hit round: 2231 x $0.01/M +
   4 x $0.10/M = $0.00002271, again exact.
@@ -1145,9 +1178,10 @@ relying on the implicit hit.
 
 ---
 
-## 11. Credits and key usage (live, 2026-10-31)
+## 11. Credits and key usage (live, 2026-10-31; re-probed 2026-12-05)
 
-Two tokenless-once-authed GETs, both free, and neither on the chat path:
+Two tokenless-once-authed GETs, both free, and neither on the chat
+path (both re-probed 2026-12-05: 200, field sets unchanged):
 
 ```bash
 curl -H "Authorization: Bearer $OPENROUTER_API_KEY" \
