@@ -2813,6 +2813,8 @@ static void print_help(NmChatApp *app)
                   "  /provider [name|q] show, switch, or pick a provider\n"
                   "                     (fresh session)\n"
                   "  /config            every setting, its value + source\n"
+                  "  /config <k>        one setting: what it does, accepted\n"
+                  "                     values, how to reset it\n"
                   "  /config set <k> <v>  write one key to the session shadow\n"
                   "  /config reset [k|all]  drop a shadow line + runtime value\n"
                   "  /routing [mode]    the routing variant (:nitro/:floor/:exacto)\n"
@@ -4052,6 +4054,10 @@ static void print_config(NmChatApp *app)
         const char *v = nm_config_resolve(app->cfg, k, &src);
         config_row(app, k, nm_config_view(v, src), NULL);
     }
+    /* The one-line pointer to the detail card: the overview stays a
+     * dense dump (progressive disclosure — the explanation is a
+     * keystroke away, not printed thirty times over). */
+    sys_line(app, "/config <key> explains one key");
 }
 
 /* One line of truth when an echo change cannot take effect yet: the mode

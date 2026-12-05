@@ -7522,6 +7522,16 @@ static void test_config_card(void)
     ASSERT_TRUE(strstr(out, "invalid value 'nope' — accepted: "
                             "whole number >= 1; 0 refused") != NULL);
 
+    /* The overview ends with the pointer; /help lists the form. */
+    harness_type(h, "/config");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "/config <key> explains one key") != NULL);
+    harness_type(h, "/help");
+    harness_enter(h);
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "/config <k>") != NULL);
+
     /* Transcript-only: the card wrote no setting anywhere. */
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
