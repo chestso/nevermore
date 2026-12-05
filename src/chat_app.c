@@ -4162,6 +4162,42 @@ static void config_reset(NmChatApp *app, const char *key)
     note_frozen_echo(app, key);
 }
 
+/* The accepted-value grammar for the invalid-value refusal — the SAME
+ * words the /config card prints, so the refusal and the card cannot
+ * disagree: the key table's `vals` for a plain key, the provider's own
+ * vocabulary for a scoped base (a model id for the memory), the
+ * current model's levels for the reasoning effort. Empty when nothing
+ * better than "invalid" is known. */
+static void config_value_space(NmChatApp *app, const char *key, char *out,
+                               size_t cap)
+{
+    out[0] = '\0';
+    if (strcmp(key, "reasoning_effort") == 0) {
+        const char *levels =
+            app->agent ? nm_agent_effort_levels(app->agent) : NULL;
+        snprintf(out, cap, "%s", levels ? levels : "");
+        return;
+    }
+    if (nm_config_scoped_key_ok(key)) {
+        char base[NM_CFG_SCOPED_KEY];
+        const char *dot = strchr(key, '.');
+        size_t blen = (size_t)(dot - key);
+        if (blen >= sizeof(base))
+            blen = sizeof(base) - 1;
+        memcpy(base, key, blen);
+        base[blen] = '\0';
+        if (strcmp(base, NM_CFG_KEY_MODEL) == 0) {
+            snprintf(out, cap, "a model id; set with /model");
+            return;
+        }
+        knob_value_space(app, base, out, cap);
+        return;
+    }
+    const char *vals = nm_config_key_values(key);
+    if (vals)
+        snprintf(out, cap, "%s", vals);
+}
+
 /* /config set <key> <value>: validate + normalize + persist one plain
  * key on the shadow layer, clearing its runtime layer first (so the
  * user's write is what the machinery sees). provider/model are set by
@@ -4214,10 +4250,20 @@ static void config_set(NmChatApp *app, const char *key, const char *value)
         return;
     }
     /* Validate + persist first: an invalid value must not disturb the
-     * runtime layer (the machinery's value stands). */
+     * runtime layer (the machinery's value stands). The refusal names
+     * the accepted grammar (config_value_space — the same words the
+     * card prints) so the user never has to go hunting for a legal
+     * spelling. */
     if (config_persist(app, key, value) != 0) {
-        sys_role(app, NM_SGR_ERROR, "config: %s: invalid value '%s'",
-                 key, value);
+        char space[256];
+        config_value_space(app, key, space, sizeof(space));
+        if (*space)
+            sys_role(app, NM_SGR_ERROR,
+                     "config: %s: invalid value '%s' — accepted: %s",
+                     key, value, space);
+        else
+            sys_role(app, NM_SGR_ERROR, "config: %s: invalid value '%s'",
+                     key, value);
         return;
     }
     /* Read back after the write: the value shown is the normalized
