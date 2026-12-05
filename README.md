@@ -173,8 +173,9 @@ conversation — and the switch is `shell_mode off`.
 
 - `/model`, `/provider`: switch model or provider (the model picker filters, see
   below)
-- `/config`, `/config set <key> <value>`, `/config reset [key|all]`: show every
-  setting and where it came from; change or reset one
+- `/config`, `/config <key>`, `/config set <key> <value>`, `/config reset [key|all]`:
+  show every setting and where it came from; one key's detail card (what it
+  does, accepted values, how to reset it); change or reset one
 - `/routing [mode]`, `/tier [name]`, `/maxprice [prompt,completion]`: the
   provider's routing mode, service tier and price ceiling (OpenRouter today; no
   argument prints the value and the accepted spellings)
