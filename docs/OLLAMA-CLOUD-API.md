@@ -21,8 +21,10 @@ provider wiring and `test/ollama-server.py` for the wire-test fixture.
 
 Every claim marked "live test" or "verified" below was probed against the live
 cloud with a **free-tier key (Sep 2026)** and re-probed with a **paid Pro
-subscription key (Sep 2026)**, not derived from upstream docs. Findings that
-differ per tier are marked with which key they were verified on.
+subscription key (Sep 2026)**, not derived from upstream docs; the
+catalog/account surfaces were swept again on **2026-12-05** and the deltas are
+marked inline. Findings that differ per tier are marked with which key they
+were verified on.
 
 - **Website:** https://ollama.com/
 - **Docs:** https://docs.ollama.com/
@@ -81,7 +83,8 @@ Source: https://ollama.com/pricing
 >    cloud model (name without the tag suffix; `deepseek-v4-flash:0731` → row
 >    `deepseek-v4-flash`) with Input / Cached input / Output columns, plus a
 >    separate peak-pricing table (12:00–18:00 UTC weekdays, currently
->    deepseek-only, exactly 2× standard rates). No JS, no login. Reconciled
+>    deepseek-only, exactly 2× standard rates). No JS, no login (re-probed
+>    2026-12-05: same three columns, server-rendered). Reconciled
 >    against actual charges to the cent (Sep 2026).
 > 2. **`https://ollama.com/settings`** — the account page embeds the **exact
 >    per-request cost** (5-decimal USD in a `title` attribute; the visible text
@@ -95,9 +98,13 @@ Source: https://ollama.com/pricing
 > period, plus purchased credits (§6.20), and `GET /api/usage` returns history
 > over 24h / 7d / 30d (§6.17). The earlier "no remaining-quota field anywhere,
 > and the usage meter is badly lagged" conclusion is obsolete: the two
-> endpoints reconcile to the cent (probed 2026-10-31). Plan identity is still
-> only **`POST /api/me`** (bearer key; GET returns 405), which answers the
-> account `ID`, email, name and `"Plan": "pro"`, and nothing else. The settings
+> endpoints reconcile to the cent (probed 2026-10-31, shapes re-probed
+> unchanged 2026-12-05). Plan identity is still only **`POST /api/me`**
+> (bearer key; GET returns 405), which answers the account `ID`, email, name
+> and `"Plan": "pro"` — re-probed 2026-12-05: the shape has grown into a full
+> profile document (`CreatedAt`, `Bio`, `AvatarURL`, `FirstName`/`LastName`,
+> `Links` joined the `ID`/`Email`/`Name`/`Plan` of the Sep 2026 probe), but it
+> still carries no usage or balance figures. The settings
 > page (browser cookies, §6.0) shows the same figures as dollars and a
 > per-model meter; a legacy plan keeps its session and weekly percent windows
 > in `/api/balance` instead of a dollar allowance.
@@ -433,19 +440,20 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 
 **Response fields:**
 
-| Field                | Type    | Description                                    |
-| -------------------- | ------- | ---------------------------------------------- |
-| `model`              | string  | Model name used                                |
-| `created_at`         | string  | ISO 8601 timestamp                             |
-| `message.role`       | string  | Always `assistant`                             |
-| `message.content`    | string  | The generated response text                    |
-| `message.thinking`   | string  | Chain-of-thought reasoning (if model supports) |
-| `message.tool_calls` | array   | Tool/function calls (if tools were provided)   |
-| `done`               | boolean | Whether generation is complete                 |
-| `done_reason`        | string  | `stop`, `length`, or `tools`                   |
-| `total_duration`     | number  | Total time in nanoseconds                      |
-| `prompt_eval_count`  | number  | Number of tokens in the prompt                 |
-| `eval_count`         | number  | Number of tokens generated                     |
+| Field                      | Type    | Description                                                                                                                                                                                                                                  |
+| -------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                    | string  | Model name used                                                                                                                                                                                                                              |
+| `created_at`               | string  | ISO 8601 timestamp                                                                                                                                                                                                                           |
+| `message.role`             | string  | Always `assistant`                                                                                                                                                                                                                           |
+| `message.content`          | string  | The generated response text                                                                                                                                                                                                                  |
+| `message.thinking`         | string  | Chain-of-thought reasoning (if model supports)                                                                                                                                                                                               |
+| `message.tool_calls`       | array   | Tool/function calls (if tools were provided)                                                                                                                                                                                                 |
+| `done`                     | boolean | Whether generation is complete                                                                                                                                                                                                               |
+| `done_reason`              | string  | `stop`, `length`, or `tools`                                                                                                                                                                                                                 |
+| `total_duration`           | number  | Total time in nanoseconds                                                                                                                                                                                                                    |
+| `prompt_eval_count`        | number  | Number of tokens in the prompt                                                                                                                                                                                                               |
+| `prompt_eval_cached_count` | number  | Prompt tokens served from the prefix cache, present when the runner measured it (live on the cloud native route and on local v0.40.16, probed 2026-12-05; the OpenAI-compat surface maps it to `prompt_tokens_details.cached_tokens`, §6.16) |
+| `eval_count`               | number  | Number of tokens generated                                                                                                                                                                                                                   |
 
 ---
 
@@ -562,6 +570,16 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 > missing context length are unchanged: the context window still needs
 > `/api/show` (or the verbose `/v1/models` shape, section 6.16). 23 models
 > listed as of Oct 2026.
+>
+> **Update (live-verified 2026-12-05):** 27 models listed, every entry
+> carrying a `capabilities` array. Models this document named from the
+> Sep/Oct probes that are gone today: `qwen3.5:397b`, `minimax-m2.7`,
+> `nemotron-3-nano:30b`, `mistral-large-3:675b`. Others present today
+> include `mistral-large-4`, `nemotron-3-super`, `nemotron-3-ultra`, `kimi-k3.1-pro`,
+> `kimi-k2.6`, `kimi-k2.7-code`, `ergo`, `hy4`, `inkling-2-small`,
+> `mimo-v2.6-flash`, `mimo-v2.6-pro`, `muse-spark-open`. Several entries
+> (`glm-5.2`, `beam`, `glm-5.4`, `minimax-m3.1-flash`, …) still report
+> `size: 0`, so the stub-`details` caveat stands.
 
 ---
 
@@ -656,8 +674,9 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 { "version": "0.0.0" }
 ```
 
-> Note: Cloud returns `0.0.0.0` as version (placeholder). Local daemon returns
-> the actual installed version (e.g. `0.5.0`).
+> Note: Cloud returns `0.0.0` as version (placeholder; re-probed 2026-12-05).
+> Local daemon returns the actual installed version
+> (e.g. `0.40.16`).
 
 ---
 
@@ -961,7 +980,7 @@ The `options` object controls generation behavior. It can be passed to both
 | `top_k`            | int     | 40      | Top-K sampling: consider top K tokens          |
 | `min_p`            | float   | 0.0     | Minimum probability relative to top token      |
 | `seed`             | int     | -1      | Random seed for reproducibility                |
-| `num_ctx`          | int     | 2048    | Context window size in tokens                  |
+| `num_ctx`          | int     | 4096    | Context window size in tokens                  |
 | `num_predict`      | int     | -1      | Max tokens to generate (-1 = unlimited)        |
 | `num_keep`         | int     | 0       | Tokens to keep from prompt                     |
 | `num_thread`       | int     | auto    | Number of CPU threads (local only)             |
@@ -975,6 +994,10 @@ The `options` object controls generation behavior. It can be passed to both
 | `mirostat`         | int     | 0       | Mirostat version (0, 1, or 2)                  |
 | `mirostat_tau`     | float   | 5.0     | Mirostat target entropy                        |
 | `mirostat_eta`     | float   | 0.1     | Mirostat learning rate                         |
+
+> `num_ctx` default: 2048 in the older daemons, **4096 now** — measured on
+> v0.40.16 (2026-12-05): the local `/api/ps` entry for a chat run with no
+> `num_ctx` sent reports `context_length: 4096`.
 
 > `keep_alive` (not in `options`) controls how long a model stays loaded in
 > memory after the request. Format: `"5m"` (5 minutes), `"30s"`, or `"0"` to
@@ -1030,7 +1053,10 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 
 > **Live testing note:** Returned `"unauthorized"` on the cloud API. This
 > endpoint works on the local daemon, where it shows models currently loaded in
-> memory with their size, processor, and expiration time.
+> memory with their size, VRAM size, expiration time, effective context length
+> and runner — a v0.40.16 entry (probed 2026-12-05, `qwen2.5:0.5b`) carries
+> `name`, `model`, `size`, `digest`, `details`, `expires_at`, `size_vram`,
+> `context_length` (4096 with no `num_ctx` sent) and `runner: "llamacpp"`.
 
 ---
 
@@ -1182,11 +1208,13 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 > and context-length info is only available via the native `/api/show` endpoint
 > (section 6.4). This endpoint also works **without authentication** (HTTP 200
 > with no API key); only chat/generate requests enforce auth. As of Sep 2026 the
-> cloud lists 19 models. On a free key several of them are gated behind a
+> cloud lists 19 models (27 as of 2026-12-05). On a free key several of them
+> are gated behind a
 > subscription (see the 402 note in section 6.16); the catalog listing itself is
-> tier-independent — a paid Pro key sees the identical bare list.
+> tier-independent — a paid Pro key sees the identical bare list (re-probed
+> 2026-12-05: same bare `data` entries, `owned_by: "ollama"`).
 
-#### GET /v1/models?verbose=true — the catalog in ONE request (live-verified 2026-10-23)
+#### GET /v1/models?verbose=true — the catalog in ONE request (live-verified 2026-10-23, re-probed 2026-12-05)
 
 The bare list above is the OpenAI-shaped half. The cloud's
 `/v1/models` also answers a **verbose** half: the same document
@@ -1227,14 +1255,42 @@ curl -H "Authorization: Bearer $OLLAMA_API_KEY" \
 }
 ```
 
+**Update (2026-12-05 re-probe): the rows have grown new fields.** The
+2026-10-23 shape above is unchanged, but every row now also carries:
+
+| Field                                  | Description (probed across all 27 rows)                                                                                                                                                                                    |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base_instructions`                    | A coding-agent system prompt — the SAME string on every row ("You are a coding assistant. Help the user complete software tasks using the available tools. Follow the user's instructions and the repository's guidance.") |
+| `priority`                             | Integer, `0` on every row today                                                                                                                                                                                            |
+| `shell_type`                           | `unified_exec` on every API-listed row; `disabled` on `clef:27b`                                                                                                                                                           |
+| `visibility`                           | `list`, except `clef:27b` which says `hide` — it is still present in BOTH arrays, so a client need not special-case it                                                                                                     |
+| `supported_in_api`                     | Boolean, `true` except `clef:27b` (`false`)                                                                                                                                                                                |
+| `support_verbosity`                    | Boolean, `false` on every row that has it                                                                                                                                                                                  |
+| `supports_reasoning_summary_parameter` | Boolean, `false` on every row                                                                                                                                                                                              |
+
+and the `supported_reasoning_levels` entries now carry a `description`
+alongside `effort`. Two of those efforts matter to callers:
+
+- **`"none"` ("Disable thinking")** is offered by 18 of the 27 rows —
+  and it works: `"reasoning_effort": "none"` suppressed the `reasoning`
+  field on `minimax-m3.1-flash` while `"thinking": false` on the same
+  prompt still produced one (live pair, 2026-12-05; see the
+  parameter-handling note below). gpt-oss rows offer only
+  low/medium/high.
+- **`"xhigh"`/`"max"` ladders** vary per model (`beam`:
+  low→medium→high→xhigh→max; `kimi-k3`: none→low→high→max).
+
 **The facts the two shapes agree on** (probed 2026-10-23, five
-models): `context_window` is the `/api/show` `model_info`'s
+models; re-probed 2026-12-05 on gemma4:31b 262144, kimi-k3 1048576,
+clef:27b 65536): `context_window` is the `/api/show` `model_info`'s
 architecture-prefixed `context_length` (minimax-m2.7 196608,
 minimax-m3 512000, gemma4:31b 262144, kimi-k3 1048576,
 minimax-m3.1-flash 1000000), and an `"image"` in `input_modalities` is
-the `/api/show` `capabilities`' `"vision"`.
+the `/api/show` `capabilities`' `"vision"`. (minimax-m2.7 has since
+left the catalog; its row keeps the historical number.)
 
-**Two traps, both live-verified:**
+**Two traps, both live-verified (the order trap re-verified 2026-12-05
+on all 27 rows):**
 
 - **The two arrays are in DIFFERENT orders** (same set, different
   order). A merge by index attributes one model's window to another;
@@ -1369,19 +1425,38 @@ data: [DONE]
 > neither is a per-request `cost`: the only cost readout stays the
 > account-level `GET /api/usage` meter below. nevermore reads the canonical key
 > wherever it appears; no provider-specific fallback is needed.
+>
+> **Local addendum (v0.40.16, probed 2026-12-05):** the local daemon's
+> `stream_options.include_usage` chunk carries the same usage object plus a
+> non-standard `timings` sibling (`prompt_n`, `prompt_ms`,
+> `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`,
+> `predicted_per_token_ms`, `predicted_per_second`) — ignore what you do not
+> use. The native `/api/chat` final chunk likewise reports
+> `prompt_eval_cached_count` alongside `prompt_eval_count` (34 of 35 prompt
+> tokens on the probe turn: the template prefix is cached on the very first
+> request), and the cloud's native route reports the same field (204 of 205,
+> probed 2026-12-05).
 
 #### Parameter handling (cloud, Sep 2026 live tests)
 
 > **Unknown parameters are silently ignored** (HTTP 200, request succeeds) —
 > e.g. sending a bogus top-level key does not error.
 >
-> **`thinking`/`think` and `reasoning_effort` do not suppress reasoning on the
-> cloud OpenAI-compatible endpoint.** Live tests on `gpt-oss:20b` and
+> **`thinking`/`think` do not suppress reasoning on the
+> cloud OpenAI-compatible endpoint — but `reasoning_effort: "none"` now does,
+> on the models that offer it.** Live tests on `gpt-oss:20b` and
 > `gpt-oss:120b` (Sep 2026, free key) and `deepseek-v4-pro:0813` (Sep 2026, paid
 > Pro key): sending `"thinking": false`, `"reasoning_effort": "low"`, or the
 > native `"think": false` still produced a `reasoning`/`thinking` field in the
-> response. The fields are accepted, not rejected — but treat "disable
-> reasoning" as unverified on cloud. Local-daemon behavior may differ. Some
+> response. Re-probed 2026-12-05 (`minimax-m3.1-flash`, paid Pro key,
+> non-streaming, same trivial prompt three ways): `"reasoning_effort": "none"`
+> answered with NO `reasoning` field, while `"thinking": false` still produced
+> one — so the catalog's `"none"` level (the verbose `/v1/models` shape
+> above) is the one switch that works. A control request with neither field
+> also answered without reasoning, so a single no-reasoning answer is not
+> proof of suppression: always test against the `thinking: false` pair. The
+> gpt-oss rows offer no `"none"` (low/medium/high only), so the Sep 2026
+> finding stands for them. Some
 > models emit `reasoning` by default even unasked (`qwen3.5:397b` returned a
 > `reasoning` delta before any content on the first chunk, Sep 2026).
 
@@ -1423,7 +1498,8 @@ breakdown. The undocumented shape probed in Sep 2026 (`activity` /
 `limits.monthly` / `starting_at`) no longer exists — probed 2026-10-31, neither
 member is returned, and query parameters now select the window. Bearer realm
 only (the session cookie gets `401`, §6.0), and rate limited (see the notes
-below).
+below). Shape re-probed unchanged on 2026-12-05 (same keys, 25 hourly
+buckets).
 
 **Remaining credit is a different endpoint, `GET /api/balance` (§6.20).**
 
@@ -1650,7 +1726,9 @@ replace the included amounts with two percent windows:
 }
 ```
 
-> **Live notes (2026-10-31):**
+> **Live notes (2026-10-31; shape re-probed unchanged 2026-12-05 —
+> balance `8.0293` of the same `$60` Pro allowance, new period from
+> `2026-11-20`):**
 >
 > - **The balance is authoritative and exact — and it reconciles with §6.17.**
 >   Summing `usage_usd` over the 30d buckets from `included.period.from`
