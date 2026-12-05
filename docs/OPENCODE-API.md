@@ -664,19 +664,32 @@ table has never heard of).
   only. It now carries the label, the window, the capability
   claims and the cost first-party (§5), on the same request that
   answers membership — richer than the document's entries, and
-  without the 6.7 MB download. What nevermore reads at runtime is
-  a design decision this file records, not makes; the seam above
-  and the shipped tables are unaffected by the wire's change.
+  without the 6.7 MB download. nevermore's decision, made the same
+  day: the tier's own ENTRY is the first source (the generator
+  resolves the shipped tables from the same catalog, so the
+  snapshot and the live row agree), the shipped table second, the
+  document LAST — fetched only when a live chat entry lacks a
+  window, a degenerate shape the 2026-12-05 wire does not carry,
+  so the fetch is dormant machinery the seam's tests still pin.
+  The join's sibling rule is satisfied better than before: the
+  tier's own window is now first-party on the tier's own entry
+  (minimax-m3: 1M on Go, 512k on Zen, each from its own list). The
+  seam above and the shipped tables are unaffected by the wire's
+  change.
 
 Practical shape for a static fallback: id + label (a title-cased id
-is fine) + vision/context from models.dev, exactly the four `NmModel`
+is fine) + vision/context, exactly the four `NmModel`
 fields. nevermore ships that as a generated table
-(`src/catalog_data.h`, produced by `tools/generate-catalogs.py`), and a
+(`src/catalog_data.h`, produced by `tools/generate-catalogs.py` —
+which resolves the opencode tiers from the tier catalogs themselves
+since the re-probe, no document download), and a
 live fetch does **not** replace it with bare ids: the wire supplies
-**membership** and every id is **enriched by id** — from the
-document first (the live truth), the shipped table second — so the
-context window and vision the picker and the context gauge read
-survive the fetch. An id NO source covers is **not offered** at all
+**membership** and every id is **enriched from the tier's own entry
+first** (the live truth since 2026-12-05), the shipped table second,
+the document last — so the context window and vision the picker and
+the context gauge read survive the fetch, and the list's non-chat
+types (embeddings, decision, image, realtime, video, transcription)
+are not membership. An id NO source covers is **not offered** at all
 (the coverage rule: an id-only row is a half-row). Model
 ids are expected to drift quickly — the live fetch is the source of
 truth for membership; the embedded list is both the metadata source
@@ -717,9 +730,13 @@ For `provider_opencode.c` (Go, provider name `opencode:go`) and the
   been sent;
 - catalog `GET {base}/models`, tokenless — the entries have
   carried full first-party metadata since 2026-12-05 (§5);
-  nevermore still maps the list id-only against the shipped table
-  and the document (§5.1), and a canned-wire test must assert the
-  header set and the mapping, per the project's test conventions;
+  nevermore resolves each row off the tier's own entry (the first
+  source since the re-probe), the shipped table and the document as
+  fallbacks, and filters to `type:"chat"` — the list also carries
+  embeddings, decision, image, realtime, video and transcription ids,
+  and they are not membership for a chat client (§5.1). A
+  canned-wire test must assert the header set, the resolution order
+  and the type filter, per the project's test conventions;
 - **`GET {origin}/zen/go/v1/usage`** with the same bearer key (plus
   `x-opencode-org-id` for a multi-workspace key) is the Go
   allowance: three windows, percent USED, `ok` / `rate-limited`

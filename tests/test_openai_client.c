@@ -1736,14 +1736,17 @@ static void test_chat_truncated_body_reports_byte_counts(void)
     ASSERT_TRUE(strstr(r.message, "of 100 body bytes") != NULL);
 }
 
-/* OpenCode Go's minimax-m3 sends NO `[DONE]`: finish_reason and a
- * usage chunk, then the `{"choices":[],"cost":"0"}` trailer, then
- * the chunked end. A cleanly framed stream that ends after a
- * finish_reason chunk is complete, not truncated (live probe
- * 2026-09-15; docs/OPENCODE-API.md). Without the finished flag this
- * turn delivered its whole answer and *then* reported
- * "stream ended before [DONE]" — chat_app prints turn-end errors
- * below the answer, so the user saw correct output plus a failure. */
+/* OpenCode Go's minimax-m3 sends NO `[DONE]`: the 2026-12-05 shape is
+ * `"usage":null` on every content/reasoning chunk, then the
+ * choices-empty usage chunk that carries the round's cost as a JSON
+ * number inside the object (the September `{"choices":[],"cost":"0"}`
+ * trailer is gone — OPENCODE-API.md §3), then the chunked end. A
+ * cleanly framed stream that ends after a finish_reason chunk is
+ * complete, not truncated (live probe 2026-12-05). Without the
+ * finished flag this turn delivered its whole answer and *then*
+ * reported "stream ended before [DONE]" — chat_app prints turn-end
+ * errors below the answer, so the user saw correct output plus a
+ * failure. */
 static void test_chat_no_done_after_finish_reason_is_complete(void)
 {
     static const char reply[] =
@@ -1751,9 +1754,12 @@ static void test_chat_no_done_after_finish_reason_is_complete(void)
         "Connection: close\r\n"
         "Content-Type: text/event-stream\r\n"
         "Transfer-Encoding: chunked\r\n\r\n"
-        "4a\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},"
-        "\"finish_reason\":\"stop\"}]}\n\n\r\n"
-        "21\r\ndata: {\"choices\":[],\"cost\":\"0\"}\n\n\r\n"
+        "57\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},"
+        "\"finish_reason\":\"stop\"}],\"usage\":null}\n\n\r\n"
+        "b5\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,"
+        "\"completion_tokens\":2,\"total_tokens\":11,\"cost\":0,"
+        "\"opencode\":{\"billing_source\":\"go-plus\","
+        "\"list_cost\":0.000001,\"allowance\":0.000002}}}\n\n\r\n"
         "0\r\n\r\n";
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,

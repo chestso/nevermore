@@ -16,16 +16,21 @@
  * (chat and catalog); the value is a stable per-conversation id, not a
  * secret.
  *
- * Catalog: TWO stages, because the inference API is ids-only. GET
- * {base}/models is tokenless and answers the MEMBERSHIP ({"object":
- * "list"} of ids, nothing else — no label, no window, no modality);
- * the COVERAGE (the label, the context window, the capability claims)
- * comes from the catalog document — the document models.dev serves, on
- * OpenCode's own domain, and the very document the generated table
- * (catalog_data.h) is a snapshot of. So the table is the OFFLINE
- * FALLBACK and the gap-filler, and the document fetch is the live
- * resolution — which happens ONLY when the snapshot cannot cover the
- * live list (the tier serves a model the table has never heard of).
+ * Catalog: the tier's own list is the truth. GET {base}/models is
+ * tokenless and, since the 2026-12-05 re-probe, every entry carries
+ * FULL first-party metadata - the label, the window, the capability
+ * claims, richer than the models.dev document the old design fetched
+ * as a second stage (OPENCODE-API.md §5). The resolution order: the
+ * tier's own entry FIRST (the live truth, on the request that
+ * answers membership), the generated table (catalog_data.h, the same
+ * catalog's snapshot) second, the document LAST - the fallback for a
+ * degenerate entry with no window, the only shape the tier's own
+ * catalog cannot resolve. In practice the document never fires, so
+ * the 6.7 MB unbidden fetch is dormant machinery the seam's tests
+ * still pin. The list also carries NON-chat types since the same
+ * re-probe (embeddings, decision, image, realtime, video,
+ * transcription): nevermore is a chat client, and those ids are not
+ * membership.
  *
  * Identity: one env key (OPENCODE_API_KEY, no alias — nm_provider_api_key
  * supports exactly one), one authinfo machine (opencode.ai for both
@@ -137,30 +142,42 @@ const NmOpenaiCompat nm_opencode_zen_compat = {
 /* The catalog: the tier's live list, then the coverage             */
 /* ---------------------------------------------------------------- */
 
-/* Two stages, and the second one is CONDITIONAL:
+/* Two stages, and the second one is CONDITIONAL - dormant since the
+ * 2026-12-05 re-probe, kept as the fallback:
  *
- *   OC_LIST      GET {base}/models       the MEMBERSHIP — the tier's
- *                                        live list, ids only.
- *   OC_DOCUMENT  GET {the catalog URL}   the COVERAGE — the label, the
- *                                        window and the capability
- *                                        claims, which no OpenCode
- *                                        endpoint carries.
+ *   OC_LIST      GET {base}/models       the MEMBERSHIP and, since
+ *                                        2026-12-05, the COVERAGE too:
+ *                                        every entry carries the label,
+ *                                        the window and the capability
+ *                                        claims first-party (OPENCODE-
+ *                                        API.md §5) - richer than the
+ *                                        document, on the one request.
+ *   OC_DOCUMENT  GET {the catalog URL}   the FALLBACK for a degenerate
+ *                                        entry with no window - the
+ *                                        only shape the tier's own
+ *                                        catalog cannot resolve, and
+ *                                        the sole source before the
+ *                                        re-probe moved the coverage
+ *                                        onto the list.
  *
- * The document is fetched ONLY when the generated table cannot cover
- * the live list — the drift: OpenCode adds models faster than a
- * release regenerates the table, and a served-but-uncovered model is
- * NOT offered (the coverage rule: an id-only row is a half-row, a `-`
- * window, no badges and a silent context gauge). In the steady state
- * the app pays ONE small request (the tier's list, ~3 KB) and the
- * table's coverage stands; when the tier has moved, the document
- * resolves the new id. The document is fetched at most ONCE per
- * process and is shared by the two tiers (it carries both entries).
+ * The rows resolve entry -> table -> document (the first source that
+ * yields a complete row wins): the live entry is the live truth, the
+ * generated table is the snapshot of the same catalog and the offline
+ * fallback, and the document is the last resort for an id neither
+ * covers. A served id no source covers is NOT offered (the coverage
+ * rule: an id-only row is a half-row, a `-` window, no badges and a
+ * silent context gauge). The list is no longer ~3 KB (142,579 B on
+ * Zen at the re-probe) but sits far under the fetch's 4 MiB default
+ * cap, so it still parses whole. The document is fetched at most
+ * ONCE per process and is shared by the two tiers (it carries both
+ * entries).
  *
  * The document's cost is real and measured (2026-10-23): 5.9 MB, 2.6 s,
- * and ~50 MB of tree when the whole thing is parsed. Hence the two
- * rules that keep it affordable: the fetch keeps only the two members
- * we want (~1 MB of tree, the kept parse), and it happens only when
- * the snapshot cannot answer. */
+ * and ~50 MB of tree when the whole thing is parsed - 6,762,311 B at
+ * the 2026-12-05 re-probe. Hence the two rules that keep it
+ * affordable: the fetch keeps only the two members we want (~1 MB of
+ * tree, the kept parse), and it fires only when a live entry lacks
+ * its own coverage. */
 
 /* The catalog document: OpenCode's OWN domain serves the same document
  * models.dev serves (byte-identical, probed 2026-10-23), and it is
@@ -170,7 +187,8 @@ const NmOpenaiCompat nm_opencode_zen_compat = {
  * document comes back). */
 #define OPENCODE_CATALOG_URL "https://models.opencode.ai/api.json"
 
-/* The document's body cap: 5.9 MB today, and it grows with every
+/* The document's body cap: 6.8 MB at the 2026-12-05 re-probe (5.9 MB
+ * when the cap was set), and it grows with every
  * provider it lists — so the cap is a BACKSTOP against a runaway
  * peer, not a budget. */
 #define OC_DOCUMENT_MAX_BODY (16u * 1024u * 1024u)
@@ -277,8 +295,11 @@ typedef struct
 {
     OcStage stage;
     NmFetchStream *f;
-    char **ids; /* the membership: the live ids */
-    size_t n_ids;
+    NmJson *doc;      /* the parsed list: the entries' arena. Kept until the
+                       * rows are built (the rows own their strings), freed
+                       * at fetch clear. */
+    NmJson **entries; /* the live CHAT entries, borrowed from doc */
+    size_t n_entries;
     int failed;
 } OcFetch;
 
@@ -334,15 +355,21 @@ static NmFetchStream *oc_document_begin(void)
                                    OC_DOCUMENT_MAX_BODY);
 }
 
-/* The list -> the membership (the live ids). 1 on success. */
-static int oc_list_parse(OcFetch *o, const NmJson *doc)
+/* The list -> the membership: the live CHAT entries, KEPT whole and
+ * not reduced to ids, because the entry is the row's primary source
+ * since the 2026-12-05 re-probe (the coverage rides the membership's
+ * own request). Non-chat types are not membership: the list carries
+ * embeddings, decision, image, realtime, video and transcription ids
+ * too, and nevermore is a chat client. An entry without a type is the
+ * old ids-only wire, all chat. 1 on success. */
+static int oc_list_parse(OcFetch *o, NmJson *doc)
 {
     NmJson *data = nm_json_get(doc, "data");
     size_t count = nm_json_len(data);
     if (count == 0)
         return 0;
-    char **ids = calloc(count, sizeof(char *));
-    if (!ids)
+    NmJson **entries = calloc(count, sizeof(NmJson *));
+    if (!entries)
         return 0;
     size_t out = 0;
     for (size_t i = 0; i < count; i++) {
@@ -350,17 +377,17 @@ static int oc_list_parse(OcFetch *o, const NmJson *doc)
         const char *id = nm_json_str(nm_json_get(e, "id"));
         if (!id || !*id)
             continue;
-        ids[out] = strdup(id);
-        if (!ids[out])
-            break; /* OOM: the ids we have are the membership */
-        out++;
+        const char *type = nm_json_str(nm_json_get(e, "type"));
+        if (type && strcmp(type, "chat") != 0)
+            continue; /* not a chat model: not offered */
+        entries[out++] = e;
     }
     if (out == 0) {
-        free(ids);
+        free(entries);
         return 0;
     }
-    o->ids = ids;
-    o->n_ids = out;
+    o->entries = entries;
+    o->n_entries = out;
     return 1;
 }
 
@@ -372,6 +399,20 @@ static int oc_mods_has(NmJson *mods, const char *want)
     for (size_t i = 0; i < n; i++) {
         const char *s = nm_json_str(nm_json_at(mods, i));
         if (s && strcmp(s, want) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Does the modality list carry an image MIME? (the tier catalog's
+ * shape: "image/png", "image/jpeg"... and a bare "image" on some rows,
+ * so the PREFIX is the test — unlike the document's exact "image".) */
+static int oc_mods_image(NmJson *mods)
+{
+    size_t n = nm_json_len(mods);
+    for (size_t i = 0; i < n; i++) {
+        const char *s = nm_json_str(nm_json_at(mods, i));
+        if (s && strncmp(s, "image", 5) == 0)
             return 1;
     }
     return 0;
@@ -401,10 +442,13 @@ static NmJson *oc_document_model(const NmProvider *p, const char *id)
  * "modalities.input" / "modalities.output" ("image" in the list),
  * "tool_call", "reasoning_options".
  *
- * The document is the LIVE truth, so its claims win over the table's
- * snapshot — but a row is only COMPLETE when it carries a window, and
- * an incomplete row is not offered (the coverage rule). So the caller
- * takes the first source that yields a complete row. */
+ * The document is the LAST source since the 2026-12-05 re-probe: the
+ * tier's own entries carry richer coverage first-party (§5), so this
+ * mapper answers only for an id neither the entry nor the table
+ * covers — a degenerate entry the tier serves but does not describe.
+ * A row is only COMPLETE when it carries a window, and an incomplete
+ * row is not offered (the coverage rule). So the caller takes the
+ * first source that yields a complete row. */
 static int oc_apply_document(NmJson *m, NmModel *out, const char **label)
 {
     double ctx = nm_json_num(nm_json_get(nm_json_get(m, "limit"), "context"));
@@ -447,33 +491,77 @@ static int oc_apply_document(NmJson *m, NmModel *out, const char **label)
     return 1;
 }
 
-/* Build the rows: the live ids, each with its coverage. The document
- * first (the live truth), the generated table second (the snapshot).
- * A model no source covers is NOT offered — the coverage rule.
+/* The tier's own entry -> the row's claims. The FIRST source since
+ * the 2026-12-05 re-probe: the entry carries the coverage on the
+ * request that answers membership, richer than the document (§5).
+ * The entry's shape: "name", "limit.context", "modalities.input" /
+ * "output" (MIME lists - "image/png" says vision, a bare "image"
+ * does too), "capabilities.tools.supported" and
+ * "capabilities.reasoning.effort" (the ladder, verbatim - Go's 400s
+ * name exactly these, probed 2026-11-07).
  *
- * The rows own their strings (the cache outlives the parsed
+ * The tool claim is tri-state like every explicit one: true is 1,
+ * an explicit false is -1 ("listed WITHOUT tools"), and an absent
+ * field is 0 ("the catalog says nothing"). A row is only COMPLETE
+ * when it carries a window, like the other two sources. */
+static int oc_apply_entry(NmJson *e, NmModel *out, const char **label)
+{
+    double ctx = nm_json_num(nm_json_get(nm_json_get(e, "limit"), "context"));
+    if (ctx <= 0)
+        return 0; /* no window: not a complete row */
+    out->context_length = (long)ctx;
+    out->vision = oc_mods_image(nm_json_get(nm_json_get(e, "modalities"),
+                                            "input"));
+    out->image_gen = oc_mods_image(nm_json_get(nm_json_get(e, "modalities"),
+                                               "output"));
+    NmJson *sup = nm_json_get(
+        nm_json_get(nm_json_get(e, "capabilities"), "tools"), "supported");
+    if (nm_json_type(sup) == NM_JSON_BOOL)
+        out->tools = nm_json_bool(sup) ? 1 : -1;
+    else
+        out->tools = 0; /* the entry says nothing */
+    out->effort_levels =
+        nm_effort_join(nm_json_get(nm_json_get(nm_json_get(e, "capabilities"),
+                                               "reasoning"),
+                                   "effort"),
+                       NULL);
+    const char *name = nm_json_str(nm_json_get(e, "name"));
+    if (name && *name)
+        *label = name;
+    return 1;
+}
+
+/* Build the rows: the live entries, each with its coverage. The
+ * tier's own entry first (the live truth since the 2026-12-05
+ * re-probe), the generated table second (the snapshot), the document
+ * last (the fallback). A model no source covers is NOT offered — the
+ * coverage rule.
+ *
+ * The rows own their strings (the cache outlives the parsed list and
  * document). */
 static NmModel *oc_build_rows(const NmProvider *p, const OcFetch *o,
                               size_t *n_out)
 {
     const NmModel *table = oc_table(p);
-    NmModel *models = calloc(o->n_ids + 1, sizeof(NmModel));
+    NmModel *models = calloc(o->n_entries + 1, sizeof(NmModel));
     if (!models)
         return NULL;
     size_t out = 0;
-    for (size_t i = 0; i < o->n_ids; i++) {
-        const char *id = o->ids[i];
+    for (size_t i = 0; i < o->n_entries; i++) {
+        NmJson *e = o->entries[i];
+        const char *id = nm_json_str(nm_json_get(e, "id"));
         const char *label = NULL;
         NmModel row;
         memset(&row, 0, sizeof(row));
         row.context_length = -1; /* unknown */
-        /* The document first: the live truth, and the only source that
-         * knows a model the table has never heard of. */
-        NmJson *m = g_oc_document ? oc_document_model(p, id) : NULL;
-        int covered = m ? oc_apply_document(m, &row, &label) : 0;
+        /* The entry first: the live truth, richer than the document,
+         * and the tier's OWN window — exactly what the tier's-own-
+         * window rule always wanted (minimax-m3: 1M on Go, 512k on
+         * Zen). */
+        int covered = oc_apply_entry(e, &row, &label);
         if (!covered) {
-            /* The table: the snapshot, and the gap-filler for the ids
-             * the document does not carry. */
+            /* The table: the snapshot, and the gap-filler for an entry
+             * the tier serves but does not describe. */
             const NmModel *t = oc_table_find(table, id);
             if (t && t->context_length > 0) {
                 row.vision = t->vision;
@@ -482,8 +570,8 @@ static NmModel *oc_build_rows(const NmProvider *p, const OcFetch *o,
                 row.tools = t->tools;
                 /* The table's effort strings are literals: copy
                  * them so the row owns its strings like every
-                 * other field (the document path's join result is
-                 * already owned). */
+                 * other field (the entry and document paths' join
+                 * results are already owned). */
                 row.effort_levels =
                     t->effort_levels ? strdup(t->effort_levels) : NULL;
                 row.effort_default =
@@ -491,6 +579,12 @@ static NmModel *oc_build_rows(const NmProvider *p, const OcFetch *o,
                 label = t->label;
                 covered = 1;
             }
+        }
+        if (!covered) {
+            /* The document last: the fallback for an id neither the
+             * entry nor the table covers. */
+            NmJson *m = g_oc_document ? oc_document_model(p, id) : NULL;
+            covered = m ? oc_apply_document(m, &row, &label) : 0;
         }
         if (!covered)
             continue; /* no coverage: not offered */
@@ -517,30 +611,33 @@ static NmModel *oc_build_rows(const NmProvider *p, const OcFetch *o,
     return models;
 }
 
-/* Does the table cover every live id? (the drift check: a served id
- * the snapshot has never heard of is what the document is for.) */
-static int oc_table_covers(const NmProvider *p, const OcFetch *o)
+/* Does every live entry carry its own coverage? (the drift check: an
+ * entry without a window is the one shape the tier's own catalog
+ * cannot resolve — and what the document is still for.) */
+static int oc_entries_cover(const OcFetch *o)
 {
-    const NmModel *table = oc_table(p);
-    for (size_t i = 0; i < o->n_ids; i++) {
-        if (!oc_table_find(table, o->ids[i]))
+    for (size_t i = 0; i < o->n_entries; i++) {
+        double ctx = nm_json_num(
+            nm_json_get(nm_json_get(o->entries[i], "limit"), "context"));
+        if (ctx <= 0)
             return 0;
     }
     return 1;
 }
 
-/* Free the fetch's state (the stream, the ids). */
+/* Free the fetch's state (the stream, the parsed list the entries
+ * borrow from). */
 static void oc_fetch_clear(OcFetch *o)
 {
     if (o->f) {
         nm_fetch_end(o->f);
         o->f = NULL;
     }
-    for (size_t i = 0; i < o->n_ids; i++)
-        free(o->ids[i]);
-    free(o->ids);
-    o->ids = NULL;
-    o->n_ids = 0;
+    nm_json_free(o->doc);
+    o->doc = NULL;
+    free(o->entries);
+    o->entries = NULL;
+    o->n_entries = 0;
     o->stage = OC_IDLE;
 }
 
@@ -594,17 +691,23 @@ NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
         o->f = NULL;
 
         if (o->stage == OC_LIST) {
-            /* The membership landed. */
+            /* The membership landed — and, since the 2026-12-05
+             * re-probe, the coverage with it. The parsed list stays
+             * until the rows are built (the entries borrow from it). */
             int ok = doc ? oc_list_parse(o, doc) : 0;
-            nm_json_free(doc);
             if (!ok) {
+                nm_json_free(doc);
                 oc_fetch_clear(o);
                 o->failed = 1;
                 return NM_CATALOG_ERR;
             }
-            /* The drift check: the document is worth its 5.9 MB only
-             * when the snapshot cannot cover the live list. */
-            if (!oc_table_covers(p, o) && !g_oc_document &&
+            o->doc = doc;
+            /* The drift check: the document is worth its 6.7 MB only
+             * when a live entry lacks its own coverage — the one shape
+             * the tier's catalog cannot resolve. It did not happen on
+             * the 2026-12-05 wire (every chat entry carries the
+             * fields), so the fetch is dormant machinery. */
+            if (!oc_entries_cover(o) && !g_oc_document &&
                 oc_document_allowed()) {
                 o->stage = OC_DOCUMENT;
                 o->f = oc_document_begin();

@@ -528,8 +528,12 @@ struct NmChatStream
     int finished;         /* a non-empty choices[0].finish_reason was
                            * seen: the generation is complete. [DONE]
                            * is not universal — OpenCode Go's
-                           * minimax-m3 ends after the trailing cost
-                           * event with no marker at all — so a clean
+                           * minimax-m3 ends on the choices-empty,
+                           * cost-bearing usage chunk with no marker
+                           * at all (the 2026-12-05 shape; the
+                           * September wire trailed a
+                           * `{"choices":[],"cost":"0"}` event after
+                           * the usage chunk instead) — so a clean
                            * transport end plus this flag is also a
                            * complete stream; see chat_step. */
     /* The reason itself, verbatim (NM_CHAT_FINISH_MAX): the FIRST
@@ -1697,9 +1701,12 @@ static NmChatStatus chat_step_impl(NmChatStream *h, NmChatResult *result)
          *    boundary with a finish_reason chunk already delivered.
          *    `[DONE]` is *not* universal on the OpenAI-compatible
          *    wire: OpenCode Go's minimax-m3 sends finish_reason +
-         *    usage + a `{"choices":[],"cost":…}` trailer and then
-         *    the chunked end — no `[DONE]` ever (live-probed; see
-         *    docs/OPENCODE-API.md). Flagging that as a truncation
+         *    a choices-empty usage chunk — the round's cost rides
+         *    inside it as a JSON number since the 2026-12-05
+         *    re-probe, where a separate `{"choices":[],"cost":…}`
+         *    event trailed it — and then the chunked end, no
+         *    `[DONE]` ever (live-probed; see docs/OPENCODE-API.md).
+         *    Flagging that as a truncation
          *    failed an otherwise perfect turn *after* the answer
          *    had rendered (the chat_app prints the error at
          *    turn end, so the user sees correct output followed by

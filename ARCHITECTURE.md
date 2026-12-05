@@ -249,18 +249,25 @@ Sources:
 - Ollama cloud: `/v1/models?verbose=true` (the whole catalog in one request; the
   native `/api/tags` plus one `/api/show` per model cost 29.9 s for 23 models).
   The native machine is the fallback for a peer that does not speak it.
-- OpenCode tiers: their inference API is ids-only, so rows come from a
-  **two-stage machine** (`provider_opencode.c`). Membership comes from the
-  tier's own tokenless `GET {base}/models`; coverage (label, window, claims)
-  from the catalog document at `models.opencode.ai/api.json` (OpenCode's own
-  domain; models.dev serves the same). Stage two runs only when the shipped
-  table cannot cover the live list. The document is fetched at most once per
-  process and shared by both tiers. The join is: the tier's own entry first,
-  then the sibling tier's entry for ids the tier's lacks (the filing moves),
-  then the shipped table; the tier's own window always wins. The document is 5.9
-  MB, so `nm_json_parse_kept` keeps only the two wanted members instead of
-  building a 50 MB tree. `NEVERMORE_OPENCODE_CATALOG_URL` overrides it
-  explicitly and is never gated; the default URL is unbidden traffic and
+- OpenCode tiers: the tier's own tokenless `GET {base}/models` is the
+  truth — every entry has carried full first-party metadata since the
+  2026-12-05 re-probe (label, window, capabilities, richer than the
+  models.dev document the old design fetched as a second stage). Rows
+  resolve in `provider_opencode.c` as entry → shipped table → document:
+  the live entry first (the tier's OWN window, which is what the
+  tier's-own-window rule always wanted), the generated table second
+  (the same catalog's snapshot and the offline fallback), and the
+  catalog document at `models.opencode.ai/api.json` LAST — fetched
+  only when a live chat entry lacks a window, a degenerate shape the
+  2026-12-05 wire does not carry, so the fetch is dormant machinery
+  the seam's tests still pin. Non-chat types on the list (embeddings,
+  decision, image, realtime, video, transcription) are not membership:
+  nevermore is a chat client. The document, when it does fire, is
+  fetched at most once per process, shared by both tiers, and read
+  with the kept parse (`nm_json_parse_kept` keeps the two wanted
+  members instead of building a 50 MB tree).
+  `NEVERMORE_OPENCODE_CATALOG_URL` overrides it explicitly and is
+  never gated; the default URL is unbidden traffic and
   `NM_NO_UNBIDDEN_FETCH` governs it. See `docs/OPENCODE-API.md` §5.1.
 
 ### Model flags

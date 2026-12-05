@@ -7364,8 +7364,10 @@ static void test_catalog_fetch_deadline_does_not_bound_the_connect(void)
  * silently. The gap here is 3 s of virtual time: over the old total
  * budget, under the idle one. */
 static const char slow_catalog_body[] =
-    "{\"object\":\"list\",\"data\":[{\"id\":\"glm-5.3\","
-    "\"object\":\"model\",\"created\":0,\"owned_by\":\"opencode\"}]}";
+    "{\"object\":\"list\",\"data\":[{\"id\":\"glm-5.3\",\"type\":\"chat\","
+    "\"name\":\"GLM-5.3\",\"limit\":{\"context\":1000000},"
+    "\"modalities\":{\"input\":[\"text\"],\"output\":[\"text\"]},"
+    "\"capabilities\":{\"tools\":{\"supported\":true}}}]}";
 
 static void test_catalog_fetch_budget_is_idle_not_total(void)
 {

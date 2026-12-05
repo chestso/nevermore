@@ -4149,7 +4149,9 @@ static void test_agent_context_usage_accessors(void)
 
 /* The gauge never regresses to "unknown" mid-conversation: a round whose
  * chunks carry the `"usage":null` placeholder (the DeepSeek endpoint
- * behind opencode:go stamps one on every chunk — wire dump 2026-09-22)
+ * behind opencode:go stamps one on every chunk — wire dump 2026-09-22;
+ * minimax-m3's upstream does it too since the 2026-12-05 re-probe, so
+ * the mannerism is upstream-wide — OPENCODE-API.md §3)
  * is not a report and must not wipe the last real one. Turn 1 reports
  * usage; turn 2 is all-null chunks; the accessors still answer turn 1's
  * numbers. */

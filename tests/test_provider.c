@@ -566,6 +566,8 @@ typedef struct
     size_t len;
     char reasoning[256];
     size_t reasoning_len;
+    NmUsage usage;  /* the LAST usage report (capture_usage) */
+    int usage_seen; /* how many usage reports fired */
 } Capture;
 
 static void capture_delta(NmStreamChannel channel, const char *delta_text,
@@ -591,6 +593,15 @@ static void capture_delta(NmStreamChannel channel, const char *delta_text,
         cap->len += n;
         cap->text[cap->len] = '\0';
     }
+}
+
+/* The usage receiver: keeps the LAST report (the wire may carry more
+ * than one — OPENCODE-API.md §3) and counts them. */
+static void capture_usage(const NmUsage *usage, void *userdata)
+{
+    Capture *cap = userdata;
+    cap->usage = *usage;
+    cap->usage_seen++;
 }
 static void test_openrouter_chat_end_to_end(void)
 {
@@ -1194,8 +1205,12 @@ static void test_openrouter_needs_auth(void)
 
 /* The OpenCode chat stream: a reasoning-only delta (content:"",
  * reasoning present) BEFORE any content, so the tolerance assertions
- * ride the same reply. Chunk sizes verified with the printf|wc
- * pattern. */
+ * ride the same reply. The terminal shape is the SEPTEMBER record:
+ * `[DONE]` followed by a trailing `{"choices":[],"cost":"0"}` event —
+ * gone from the live wire since the 2026-12-05 re-probe (§3) but kept
+ * here as the dated tolerance shape: a client that treats any event
+ * after `[DONE]` as malformed breaks on it. Chunk sizes verified with
+ * the printf|wc pattern. */
 static const char OPENCODE_CHAT_SSE[] =
     "HTTP/1.1 200 OK\r\n"
     "Connection: close\r\n"
@@ -1212,19 +1227,57 @@ static const char OPENCODE_CHAT_SSE[] =
     "21\r\ndata: {\"choices\":[],\"cost\":\"0\"}\n\n\r\n"
     "0\r\n\r\n";
 
-/* minimax-m3 on Go sends no `[DONE]` at all: finish_reason chunk ->
- * choices-empty usage chunk -> `{"choices":[],"cost":"0"}` -> chunked
- * end. The turn must report OK (live probe + docs/OPENCODE-API.md
- * §3); the regression this pins is the post-answer "stream ended
- * before [DONE]" failure. */
+/* minimax-m3 on Go sends no `[DONE]` at all — the 2026-12-05 shape:
+ * every content/reasoning chunk carries `"usage":null` (the mannerism
+ * is not DeepSeek-only, OPENCODE-API.md §3), and the stream ENDS on
+ * the choices-empty usage chunk that carries the round's cost as a
+ * JSON NUMBER inside the usage object (the September trailing
+ * `{"choices":[],"cost":"0"}` event is gone). The turn must report OK
+ * (live probe + OPENCODE-API.md §3); the regression this pins is the
+ * post-answer "stream ended before [DONE]" failure. Chunk sizes
+ * verified with the printf|wc pattern. */
 static const char OPENCODE_NO_DONE_SSE[] =
     "HTTP/1.1 200 OK\r\n"
     "Connection: close\r\n"
     "Content-Type: text/event-stream\r\n"
     "Transfer-Encoding: chunked\r\n\r\n"
-    "4a\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},"
-    "\"finish_reason\":\"stop\"}]}\n\n\r\n"
-    "21\r\ndata: {\"choices\":[],\"cost\":\"0\"}\n\n\r\n"
+    "72\r\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"role\":"
+    "\"assistant\",\"content\":\"Hello\"},"
+    "\"finish_reason\":null}],\"usage\":null}\n\n\r\n"
+    "62\r\ndata: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
+    "\"delta\":{\"role\":\"assistant\"}}],\"usage\":null}\n\n\r\n"
+    "14f\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":203,"
+    "\"completion_tokens\":10,\"total_tokens\":213,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":195},"
+    "\"cost\":0,\"opencode\":{\"billing_source\":\"go-plus\","
+    "\"list_cost\":0.0000261,\"allowance\":0.0000348,"
+    "\"tokens\":{\"input\":8,\"output\":10,\"reasoning\":6,"
+    "\"cache_read\":195,\"cache_write_5m\":0,"
+    "\"cache_write_1h\":0}}}}\n\n\r\n"
+    "0\r\n\r\n";
+
+/* glm-5.3-flash on Go, the 2026-12-05 shape: `[DONE]` is the LAST
+ * event (the September `cost` trailer after it is gone), and the
+ * round's cost rides INSIDE the usage object as a JSON number, with
+ * the gateway's own accounting alongside (§3, §7.2). */
+static const char OPENCODE_DONE_LAST_SSE[] =
+    "HTTP/1.1 200 OK\r\n"
+    "Connection: close\r\n"
+    "Content-Type: text/event-stream\r\n"
+    "Transfer-Encoding: chunked\r\n\r\n"
+    "52\r\ndata: {\"choices\":[{\"index\":0,\"finish_reason\":null,"
+    "\"delta\":{\"content\":\"Hello\"}}]}\n\n\r\n"
+    "50\r\ndata: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\","
+    "\"delta\":{\"content\":\"!\"}}]}\n\n\r\n"
+    "149\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,"
+    "\"completion_tokens\":3,\"total_tokens\":20,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":0},"
+    "\"cost\":0,\"opencode\":{\"billing_source\":\"go-plus\","
+    "\"list_cost\":0.00000405,\"allowance\":0.0000054,"
+    "\"tokens\":{\"input\":17,\"output\":3,\"reasoning\":0,"
+    "\"cache_read\":0,\"cache_write_5m\":0,"
+    "\"cache_write_1h\":0}}}}\n\n\r\n"
+    "e\r\ndata: [DONE]\n\n\r\n"
     "0\r\n\r\n";
 
 static void test_opencode_registry_and_identity(void)
@@ -1290,7 +1343,8 @@ static void test_opencode_chat_without_done_is_complete(void)
     Capture cap = { 0 };
     NmChatRequest req = {
         "minimax-m3", &msg, 1, NULL, NULL, -1, -1,
-        "nm-0123456789abcdef0123456789abcdef", capture_delta, NULL, &cap, NULL
+        "nm-0123456789abcdef0123456789abcdef", capture_delta,
+        capture_usage, &cap, NULL
     };
     NmChatResult r = canned_chat_round(
         "opencode:go", OPENCODE_NO_DONE_SSE, &req, "sk-opencode-test",
@@ -1298,6 +1352,131 @@ static void test_opencode_chat_without_done_is_complete(void)
     ASSERT_EQ(r.status, NM_CHAT_OK);
     ASSERT_STR_EQ(r.message, "");
     ASSERT_STR_EQ(cap.text, "Hello");
+    /* The round's accounting comes off the cost-bearing usage chunk
+     * the stream ENDS on (2026-12-05: the trailing cost event is
+     * gone, §3) — and only the OBJECT fires: the `"usage":null`
+     * placeholder on every content chunk must not (§3's mannerism is
+     * upstream-wide, not DeepSeek-only). */
+    ASSERT_EQ(cap.usage_seen, 1);
+    ASSERT_EQ(cap.usage.prompt_tokens, 203);
+    ASSERT_EQ(cap.usage.completion_tokens, 10);
+    ASSERT_EQ(cap.usage.cached_tokens, 195); /* a cache READ */
+    ASSERT_TRUE(cap.usage.cost_usd == 0.0);  /* a JSON number now */
+    ASSERT_TRUE(cap.usage.opencode_list_cost > 0.000026 &&
+                cap.usage.opencode_list_cost < 0.000027);
+    ASSERT_TRUE(cap.usage.opencode_allowance > 0.000034 &&
+                cap.usage.opencode_allowance < 0.000036);
+}
+
+/* The other 2026-12-05 terminal shape: `[DONE]` is the LAST event and
+ * the cost rides inside the usage object (§3). The client must
+ * complete cleanly with the marker last, and the usage receiver must
+ * fold the number-shaped cost and the gateway's own accounting
+ * (§7.2). */
+static void test_opencode_chat_done_last_carries_usage_cost(void)
+{
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    Capture cap = { 0 };
+    NmChatRequest req = {
+        "glm-5.3-flash", &msg, 1, NULL, NULL, -1, -1,
+        "nm-0123456789abcdef0123456789abcdef", capture_delta,
+        capture_usage, &cap, NULL
+    };
+    NmChatResult r = canned_chat_round(
+        "opencode:go", OPENCODE_DONE_LAST_SSE, &req, "sk-opencode-test",
+        NULL, 0);
+    ASSERT_EQ(r.status, NM_CHAT_OK);
+    ASSERT_STR_EQ(cap.text, "Hello!");
+    ASSERT_EQ(cap.usage_seen, 1);
+    ASSERT_EQ(cap.usage.prompt_tokens, 17);
+    ASSERT_EQ(cap.usage.completion_tokens, 3);
+    ASSERT_TRUE(cap.usage.cost_usd == 0.0); /* flat-rate: cost 0 */
+    ASSERT_TRUE(cap.usage.opencode_list_cost > 0.000004 &&
+                cap.usage.opencode_list_cost < 0.000005);
+    ASSERT_TRUE(cap.usage.opencode_allowance > 0.000005 &&
+                cap.usage.opencode_allowance < 0.000006);
+}
+
+/* The 2026-12-05 error taxonomy (§4): the chat surfaces answer
+ * several failures with a BARE `{"error":{...}}` envelope (no outer
+ * `type` member), unknown models answer 400 `server_error` (the
+ * September wire said 401 ModelError — the polarity flipped), the
+ * balance 402 carries the "billed from your balance" wording, and a
+ * workspace model-access policy 403s AHEAD of billing. The client
+ * needs no new parsing for any of them: the status class comes from
+ * the HTTP code (401/403 -> AUTH, else HTTP) and the raw body rides
+ * the banner verbatim. */
+static const char OPENCODE_ERR_UNKNOWN_MODEL[] =
+    "HTTP/1.1 400 Bad Request\r\n"
+    "Content-Type: application/json\r\n"
+    "Connection: close\r\n\r\n"
+    "{\"error\":{\"type\":\"server_error\",\"message\":\"Model "
+    "nope-1 isn't included in OpenCode Go. See the models it "
+    "includes at https://opencode.ai/console/go.\"}}";
+
+static const char OPENCODE_ERR_BALANCE_402[] =
+    "HTTP/1.1 402 Payment Required\r\n"
+    "Content-Type: application/json\r\n"
+    "Connection: close\r\n\r\n"
+    "{\"error\":{\"type\":\"invalid_request_error\",\"message\":"
+    "\"This model is from OpenCode API, which is billed from your "
+    "balance, not your Go subscription. Your balance is empty.\"}}";
+
+static const char OPENCODE_ERR_ACCESS_403[] =
+    "HTTP/1.1 403 Forbidden\r\n"
+    "Content-Type: application/json\r\n"
+    "Connection: close\r\n\r\n"
+    "{\"error\":{\"type\":\"permission_error\",\"message\":"
+    "\"Model access is disabled. Change model access at "
+    "https://opencode.ai/console/models\"}}";
+
+static void test_opencode_error_taxonomy_2026_12_05(void)
+{
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+
+    /* Unknown model: 400 (not the September 401), the bare envelope,
+     * and the banner names the situation — "auth rejected" no longer
+     * means "bad model id". */
+    NmChatRequest req = {
+        "nope-1", &msg, 1, NULL, NULL, -1, -1,
+        "nm-0123456789abcdef0123456789abcdef", capture_delta, NULL,
+        NULL, NULL
+    };
+    NmChatResult r = canned_chat_round(
+        "opencode:go", OPENCODE_ERR_UNKNOWN_MODEL, &req,
+        "sk-opencode-test", NULL, 0);
+    ASSERT_EQ(r.status, NM_CHAT_ERR_HTTP);
+    ASSERT_EQ(r.http_status, 400);
+    ASSERT_TRUE(strstr(r.message, "HTTP 400") != NULL);
+    ASSERT_TRUE(strstr(r.message, "isn't included in OpenCode Go") != NULL);
+
+    /* The empty Zen balance: 402 with the new wording. */
+    NmChatRequest req2 = {
+        "deepseek-v4.1-flash", &msg, 1, NULL, NULL, -1, -1,
+        "nm-0123456789abcdef0123456789abcdef", capture_delta, NULL,
+        NULL, NULL
+    };
+    r = canned_chat_round("opencode:zen", OPENCODE_ERR_BALANCE_402, &req2,
+                          "sk-opencode-test", NULL, 0);
+    ASSERT_EQ(r.status, NM_CHAT_ERR_HTTP);
+    ASSERT_EQ(r.http_status, 402);
+    ASSERT_TRUE(strstr(r.message, "billed from your balance") != NULL);
+
+    /* The workspace model-access policy: 403 ahead of billing, so the
+     * AUTH banner is what it lands in — and the body says which knob
+     * to turn ("this workspace turned the model off", not "bad key",
+     * §4's note). */
+    NmChatRequest req3 = {
+        "gpt-5", &msg, 1, NULL, NULL, -1, -1,
+        "nm-0123456789abcdef0123456789abcdef", capture_delta, NULL,
+        NULL, NULL
+    };
+    r = canned_chat_round("opencode:zen", OPENCODE_ERR_ACCESS_403, &req3,
+                          "sk-opencode-test", NULL, 0);
+    ASSERT_EQ(r.status, NM_CHAT_ERR_AUTH);
+    ASSERT_EQ(r.http_status, 403);
+    ASSERT_TRUE(strstr(r.message, "auth rejected (HTTP 403)") != NULL);
+    ASSERT_TRUE(strstr(r.message, "Model access is disabled") != NULL);
 }
 
 /* conversation_id == NULL must still carry a non-empty header: the
@@ -1325,21 +1504,49 @@ static void test_opencode_chat_null_conversation_id_still_sends_header(void)
     ASSERT_TRUE(h[sizeof("x-opencode-session: ") - 1] != '\0');
 }
 
-/* Catalog: the wire is ids-only ({"object":"list","data":[{"id"}]}),
- * so a live fetch takes membership from the wire and METADATA from the
- * coverage (the catalog document, the shipped table); non-empty
- * session header on the request, tokenless.
+/* Catalog: the wire is the 2026-12-05 shape — every entry carries
+ * FULL first-party metadata (OPENCODE-API.md §5), so a live fetch
+ * takes the membership AND the coverage from the one request;
+ * non-empty session header on the request, tokenless.
  *
- * The list carries three ids on purpose: one the shipped table covers
- * ("glm-5.3"), one only the DOCUMENT covers ("future-model-9" — the
- * drift the runtime resolution exists for), and one NO source covers
- * ("future-model-10" — the coverage rule drops it). */
-/* The tier's ids-only list (the coverage test's first fetch). */
+ * The list carries five entries on purpose: one the ENTRY covers
+ * with values that beat both the shipped table and the document
+ * ("glm-5.3" — the entry is the first source since the re-probe),
+ * one ONLY the entry covers ("future-model-9": not in the table,
+ * not in the document — offered straight from the live entry), one
+ * whose entry is degenerate ("future-model-10": no window, so the
+ * document — the LAST source — resolves it), one NO source covers
+ * ("future-model-11" — the coverage rule drops it), and one
+ * non-chat type ("future-embed-1": an embedding with full metadata —
+ * not membership, nevermore is a chat client). */
 static const char OPENCODE_GO_LIST_BODY[] =
     "{\"object\":\"list\",\"data\":["
-    "{\"id\":\"glm-5.3\",\"object\":\"model\",\"owned_by\":\"opencode\"},"
-    "{\"id\":\"future-model-9\",\"object\":\"model\",\"owned_by\":\"opencode\"},"
-    "{\"id\":\"future-model-10\",\"object\":\"model\",\"owned_by\":\"opencode\"}"
+    /* glm-5.3: the entry wins over the table ("GLM-5.3"/1000000)
+     * and over the document ("GLM 5.3 doc"/888000). */
+    "{\"id\":\"glm-5.3\",\"type\":\"chat\","
+    "\"name\":\"GLM 5.3 live\","
+    "\"limit\":{\"context\":999000},"
+    "\"modalities\":{\"input\":[\"text\"],\"output\":[\"text\"]},"
+    "\"capabilities\":{\"tools\":{\"supported\":true},"
+    "\"reasoning\":{\"effort\":[\"low\",\"high\",\"max\"]}}},"
+    /* future-model-9: the entry alone covers it. "image/png" is the
+     * MIME spelling the vision scanner's prefix test reads. */
+    "{\"id\":\"future-model-9\",\"type\":\"chat\","
+    "\"name\":\"Future Model 9\","
+    "\"limit\":{\"context\":640000},"
+    "\"modalities\":{\"input\":[\"text\",\"image/png\"],"
+    "\"output\":[\"text\"]},"
+    "\"capabilities\":{\"tools\":{\"supported\":true}}},"
+    /* future-model-10: the degenerate entry — no window, so the
+     * document (the last source) is fetched and resolves it. */
+    "{\"id\":\"future-model-10\",\"type\":\"chat\","
+    "\"name\":\"Future Model 10\"},"
+    /* future-model-11: no source covers it — dropped. */
+    "{\"id\":\"future-model-11\",\"type\":\"chat\"},"
+    /* future-embed-1: full metadata, wrong type — not membership. */
+    "{\"id\":\"future-embed-1\",\"type\":\"embedding\","
+    "\"name\":\"Future Embed 1\","
+    "\"limit\":{\"context\":100000}}"
     "]}";
 
 /* The catalog DOCUMENT: the shape models.dev serves (the same document
@@ -1347,8 +1554,11 @@ static const char OPENCODE_GO_LIST_BODY[] =
  * entries the tiers want, so the third provider here is the one that
  * proves the skip: it is never built.
  *
- * "glm-5.3" is in the shipped table AND here, with DIFFERENT values:
- * the document is the live truth and wins over the snapshot. */
+ * "glm-5.3" is in the shipped table, in the document AND in the live
+ * entry, each with DIFFERENT values: the ENTRY is the live truth since
+ * the 2026-12-05 re-probe and wins over both — the document's and the
+ * table's values here exist to lose. "future-model-10" is the
+ * document's to resolve: its live entry carries no window. */
 static const char OPENCODE_DOCUMENT_BODY[] =
     "{"
     "\"opencode\":{\"models\":{"
@@ -1357,12 +1567,16 @@ static const char OPENCODE_DOCUMENT_BODY[] =
     "\"modalities\":{\"input\":[\"text\"],\"output\":[\"text\"]},"
     "\"tool_call\":true}}},"
     "\"opencode-go\":{\"models\":{"
-    "\"glm-5.3\":{\"name\":\"GLM 5.3 live\","
-    "\"limit\":{\"context\":999000},"
+    "\"glm-5.3\":{\"name\":\"GLM 5.3 doc\","
+    "\"limit\":{\"context\":888000},"
     "\"modalities\":{\"input\":[\"text\"],\"output\":[\"text\"]},"
     "\"tool_call\":true},"
-    "\"future-model-9\":{\"name\":\"Future Model 9\","
-    "\"limit\":{\"context\":640000},"
+    "\"future-model-9\":{\"name\":\"Future Model 9 doc\","
+    "\"limit\":{\"context\":555000},"
+    "\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"image\"]},"
+    "\"tool_call\":true},"
+    "\"future-model-10\":{\"name\":\"Future Model 10\","
+    "\"limit\":{\"context\":777000},"
     "\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"image\"]},"
     "\"tool_call\":true}}},"
     "\"other-provider\":{\"models\":{\"never-read\":{\"name\":\"Nope\"}}}"
@@ -1435,30 +1649,48 @@ static void test_opencode_models_fetch_resolves_the_drift(void)
     size_t n = 0;
     const NmModel *models = p->models(p, base, NULL, &n);
     ASSERT_NOT_NULL(models);
-    /* The document resolved the drift: "future-model-9" is a model the
-     * shipped table has never heard of, and it is now OFFERED with its
-     * full coverage (the label, the window, the claims) — the whole
-     * point of the runtime resolution. */
-    ASSERT_EQ(n, 2);
+    /* The entries carry the coverage first-party since the 2026-12-05
+     * re-probe, so the rows come off the LIVE ENTRY — including
+     * "future-model-9", a model the shipped table and the document
+     * have both never heard of. */
+    ASSERT_EQ(n, 3);
     ASSERT_STR_EQ(models[0].id, "glm-5.3");
     ASSERT_STR_EQ(models[1].id, "future-model-9");
-    /* The document is the LIVE truth and wins over the shipped
-     * snapshot: the table says "GLM-5.3" / 1000000, the document says
-     * "GLM 5.3 live" / 999000. */
+    ASSERT_STR_EQ(models[2].id, "future-model-10");
+    /* The tier's own ENTRY is the live truth and wins over both the
+     * shipped snapshot (table: "GLM-5.3" / 1000000) and the document
+     * ("GLM 5.3 doc" / 888000). */
     ASSERT_STR_EQ(models[0].label, "GLM 5.3 live");
     ASSERT_EQ(models[0].context_length, 999000);
     ASSERT_EQ(models[0].vision, 0);
-    ASSERT_EQ(models[0].tools, 1); /* the document's tool_call */
+    ASSERT_EQ(models[0].tools, 1); /* the entry's tools.supported */
     ASSERT_EQ(models[0].image_gen, 0);
-    /* The new model's four facts, from the document. */
+    /* The entry's own effort ladder, verbatim. */
+    ASSERT_STR_EQ(models[0].effort_levels, "low|high|max");
+    /* "future-model-9": the ENTRY alone covers it — the entry's
+     * values, not the document's ("Future Model 9 doc" / 555000). The
+     * MIME spelling "image/png" is what the vision scanner's prefix
+     * test reads. */
     ASSERT_STR_EQ(models[1].label, "Future Model 9");
     ASSERT_EQ(models[1].context_length, 640000);
-    ASSERT_EQ(models[1].vision, 1);    /* "image" in modalities.input */
-    ASSERT_EQ(models[1].image_gen, 1); /* "image" in modalities.output */
+    ASSERT_EQ(models[1].vision, 1);
+    ASSERT_EQ(models[1].image_gen, 0);
     ASSERT_EQ(models[1].tools, 1);
-    /* An id NO source covers is NOT offered: the row would be id-only
-     * with an unknown context and no capability claim - a half-row the
-     * picker cannot say anything about. The coverage rule drops it. */
+    /* "future-model-10": the DEGENERATE entry (no window) is the one
+     * shape the tier's own catalog cannot resolve — the document, the
+     * LAST source, answers it. */
+    ASSERT_STR_EQ(models[2].label, "Future Model 10");
+    ASSERT_EQ(models[2].context_length, 777000);
+    ASSERT_EQ(models[2].vision, 1);    /* the document's "image" */
+    ASSERT_EQ(models[2].image_gen, 1); /* "image" in modalities.output */
+    ASSERT_EQ(models[2].tools, 1);     /* the document's tool_call */
+    /* An id NO source covers ("future-model-11") is NOT offered, and
+     * the non-chat entry ("future-embed-1", an embedding with full
+     * metadata) is not MEMBERSHIP: nevermore is a chat client. */
+    for (size_t i = 0; i < n; i++) {
+        ASSERT_TRUE(strstr(models[i].id, "future-model-11") == NULL);
+        ASSERT_TRUE(strstr(models[i].id, "future-embed-1") == NULL);
+    }
     /* The wire evidence is read BEFORE the stops: the capture store
      * is the server's, and nm_ts_stop frees it. */
     const char *list_wire = nm_ts_request(list, 0);
@@ -1480,18 +1712,26 @@ static void test_opencode_models_fetch_resolves_the_drift(void)
     test_unsetenv("NEVERMORE_OPENCODE_CATALOG_URL");
 }
 
-/* Zen's ids-only list (the per-tier isolation test below): a
- * DIFFERENT id set than Go's, so the two slots cannot be confused.
+/* Zen's list (the per-tier isolation test below): a DIFFERENT id set
+ * than Go's, so the two slots cannot be confused. big-pickle's entry
+ * carries full metadata whose values beat Zen's own shipped table
+ * ("Big Pickle" / 200000) — the entry is the first source since the
+ * 2026-12-05 re-probe.
  *
- * The list carries an id no source covers ("uncovered-zen-id"): the
- * drift that would ask for the catalog document. The unbidden-fetch
+ * The list carries an entry no source covers ("uncovered-zen-id": a
+ * chat entry with no window, absent from the table and the document):
+ * the drift that would ask for the catalog document. The unbidden-fetch
  * knob is pinned in this binary, so the document is NOT fetched — the
  * suite never reaches the network — and the uncovered id is dropped by
  * the coverage rule. */
 static const char OPENCODE_ZEN_LIST_BODY[] =
     "{\"object\":\"list\",\"data\":["
-    "{\"id\":\"big-pickle\",\"object\":\"model\",\"owned_by\":\"opencode\"},"
-    "{\"id\":\"uncovered-zen-id\",\"object\":\"model\",\"owned_by\":\"opencode\"}"
+    "{\"id\":\"big-pickle\",\"type\":\"chat\","
+    "\"name\":\"Big Pickle Live\","
+    "\"limit\":{\"context\":222000},"
+    "\"modalities\":{\"input\":[\"text\"],\"output\":[\"text\"]},"
+    "\"capabilities\":{\"tools\":{\"supported\":true}}},"
+    "{\"id\":\"uncovered-zen-id\",\"type\":\"chat\"}"
     "]}";
 
 /* The live catalogs are PER TIER: each provider keeps its own cache
@@ -1520,26 +1760,32 @@ static void test_opencode_live_catalogs_are_per_tier(void)
     ASSERT_NOT_NULL(z);
     ASSERT_EQ(zn, 1);
     ASSERT_STR_EQ(z[0].id, "big-pickle");
-    ASSERT_STR_EQ(z[0].label, "Big Pickle"); /* from Zen's own table */
-    ASSERT_EQ(z[0].context_length, 200000);
+    /* The ENTRY's values, not the shipped table's ("Big Pickle" /
+     * 200000): the live entry is the first source since the
+     * 2026-12-05 re-probe. */
+    ASSERT_STR_EQ(z[0].label, "Big Pickle Live");
+    ASSERT_EQ(z[0].context_length, 222000);
     ASSERT_EQ(z[0].tools, 1);
     nm_ts_stop(srv);
 
     /* Go's committed slot is still Go's (id set, and the label from
-     * the GO coverage — the fetch test's row, not Zen's). */
+     * the GO fetch — the drift test's rows, not Zen's). */
     size_t gn = 0;
     const NmModel *g = go->models(go, NULL, NULL, &gn);
     ASSERT_NOT_NULL(g);
-    ASSERT_EQ(gn, 2);
+    ASSERT_EQ(gn, 3);
     ASSERT_STR_EQ(g[0].id, "glm-5.3");
-    ASSERT_STR_EQ(g[0].label, "GLM 5.3 live"); /* the document's label */
+    ASSERT_STR_EQ(g[0].label, "GLM 5.3 live"); /* the entry's label */
     ASSERT_EQ(g[0].context_length, 999000);
     ASSERT_STR_EQ(g[1].id, "future-model-9");
+    ASSERT_STR_EQ(g[2].id, "future-model-10");
 }
 
 /* The static fallback is per-tier: Zen's differs from Go's, and both
- * carry the generated models.dev metadata (the offline catalog pin
- * makes default-base calls no-ops, so these are the shipped tables). */
+ * are the generated snapshot of the tier's own catalog (full
+ * first-party metadata since the 2026-12-05 re-probe; the offline
+ * catalog pin makes default-base calls no-ops, so these are the
+ * shipped tables). */
 static long opencode_meta_context(const NmModel *models, size_t n,
                                   const char *id)
 {
@@ -1568,19 +1814,26 @@ static void test_opencode_models_static_fallback_per_tier(void)
     ASSERT_EQ(opencode_meta_context(z, zn, "hy3"), -2);
     ASSERT_EQ(opencode_meta_context(g, gn, "big-pickle"), -2);
     /* Real metadata, not id-only rows: this is what the generated
-     * tables are for (context sizes and vision the wire omits). */
+     * tables are for (the label, the window and the claims the wire
+     * used to omit, now first-party there too). */
     ASSERT_EQ(opencode_meta_context(g, gn, "glm-5.3"), 1000000);
     ASSERT_EQ(opencode_meta_context(g, gn, "grok-4.7"), 500000);
     ASSERT_EQ(opencode_meta_context(z, zn, "big-pickle"), 200000);
     /* A model the live Go catalog serves and the SHIPPED table used to
      * miss (the reported "the picker does not know this model"): the
-     * table is models.dev's snapshot, and the snapshot carries it
-     * now. */
+     * table is the tier catalog's snapshot, and the snapshot carries
+     * it now. */
     ASSERT_EQ(opencode_meta_context(g, gn, "minimax-m3.1-flash"), 1000000);
-    /* Tools: models.dev's tool_call is true for EVERY opencode row
-     * (probed 2026-10-06: 116/116 Zen, 34/34 Go — OpenCode only lists
-     * models it can drive with tools), so the whole tier claims it and
-     * the picker badges every row. */
+    /* The re-probe's new Zen ids: served with full metadata on
+     * 2026-12-05 but missing from the models.dev document — exactly
+     * the drift the tier-first resolution buys, now in the snapshot
+     * too. */
+    ASSERT_EQ(opencode_meta_context(z, zn, "subq-savant-1.4-free"),
+              4194304);
+    ASSERT_EQ(opencode_meta_context(z, zn, "tinsel-alpha-free"), 1048576);
+    /* Tools: the tier catalog's capabilities.tools.supported is true
+     * for EVERY chat row (probed 2026-12-05: 83/83 Zen, 31/31 Go), so
+     * the whole tier claims it and the picker badges every row. */
     for (size_t i = 0; i < gn; i++)
         ASSERT_EQ(g[i].tools, 1);
     for (size_t i = 0; i < zn; i++)
@@ -1884,6 +2137,8 @@ int main(int argc, char *argv[])
     RUN_TEST(test_opencode_registry_and_identity);
     RUN_TEST(test_opencode_chat_carries_session_header);
     RUN_TEST(test_opencode_chat_without_done_is_complete);
+    RUN_TEST(test_opencode_chat_done_last_carries_usage_cost);
+    RUN_TEST(test_opencode_error_taxonomy_2026_12_05);
     RUN_TEST(test_opencode_chat_null_conversation_id_still_sends_header);
     RUN_TEST(test_opencode_models_static_fallback_per_tier);
     RUN_TEST(test_opencode_models_fetch_resolves_the_drift);
