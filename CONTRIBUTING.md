@@ -327,6 +327,23 @@ the ROWS and what stands on them.
 
 - **Never test a removal.** No absent-symbol assertions: a negative test pins a
   deletion the diff already states. Test what the code does.
+- **A test is deleted or merged only on a mutation replay, never on a
+  reading.** Removing a test that "another test already covers" is a claim
+  about kill sets: sweep `src/` (operator flips, string-byte changes), record
+  each test a mutant kills, and replay every mutant the removed test was
+  credited with against the suite left standing — a survivor blocks the
+  change. The same replay proves a family MERGE dropped no pin. Per-test kill
+  sets and the replays are rebuilt in `/tmp`, never preserved (a stale sweep
+  is evidence about old bytes).
+- **A repeated test family is a table, and the table's shape follows what
+  repeats.** One gesture with different data (a command, its expected rows,
+  its expected refusals) is a case table plus a harness-per-row runner. A
+  program over the component (type, accept, dismiss, read the frame) is a
+  step table plus an interpreter, with `%s` for the fixture path. Either way
+  each behavior stays asserted, the shared prologue moves into one helper
+  (`script_init` owns the scripted round's memset and round count), and the
+  not-quite-family cases stay their own tests rather than growing the row
+  grammar.
 - NUL-terminate before `ASSERT_STR_EQ` (Wine's stack garbage differs from
   glibc's).
 - **A bounded fixture table fails silently when full** (a NULL path): size it
