@@ -9425,13 +9425,6 @@ static const char *mfx_build(void)
     return g_mfx;
 }
 
-/* Type a mention prompt and return the frame it produced. */
-static const char *mention_frame(AppHarness *h, const char *text)
-{
-    harness_type(h, text);
-    return tui_runtime_render(h->rt);
-}
-
 /* The bytes the prompt painted with the underline style: the run after
  * the first underline SGR that starts at the '@', up to the next SGR.
  * Returns 0 when no mention is underlined. */
@@ -9452,398 +9445,254 @@ static int mention_underline_run(const char *frame, char *out, size_t cap)
     return 1;
 }
 
-/* Typing `@` at a token boundary opens the picker on the workdir, and
- * every further byte narrows it: this is the whole "browse" mode. */
-static void test_mention_popup_opens_and_filters(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+/* ---------------------------------------------------------------- */
+/* The mention picker's step table                                    */
+/* ---------------------------------------------------------------- */
 
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/al", dir);
-    const char *frame = mention_frame(h, text);
-    ASSERT_TRUE(strstr(frame, "alpha.c") != NULL);
-    ASSERT_TRUE(strstr(frame, "beta.txt") == NULL);
-    /* The popup says how to drive it (the one-line key hint). */
-    ASSERT_TRUE(strstr(frame, "pick") != NULL);
-    ASSERT_TRUE(strstr(frame, "esc keep as typed") != NULL);
-    ASSERT_TRUE(strstr(frame, "no matches") == NULL);
+/* The picker's behavior is a program over the composer: type a token,
+ * accept it, dismiss it, move through it — and read the frame, the
+ * underline and the composer after each move. Each case below is such
+ * a program (`%s` is the fixture directory), and the runner performs it
+ * in a fresh tree and harness. The note a submit sends on the wire is
+ * its own test (it needs a canned round); this table owns the composer
+ * and the picker. */
+typedef enum
+{
+    M_END,    /* the program's terminator */
+    M_TEXT,   /* type the formatted text */
+    M_SUBMIT, /* type the formatted text, then Enter */
+    M_ENTER,
+    M_ESC,
+    M_TAB,
+    M_HOME,
+    M_END_KEY,
+    M_UNDO,         /* Ctrl+_ */
+    M_INT,          /* Ctrl+C: abort the edit */
+    M_FRAME,        /* the frame carries the formatted text */
+    M_NO_FRAME,     /* ... or does not */
+    M_INPUT,        /* the composer is exactly the formatted text */
+    M_UNDERLINE,    /* the underline run is the formatted text */
+    M_NO_UNDERLINE, /* no mention is underlined */
+    M_IDLE          /* the turn is idle */
+} MentionOp;
+
+typedef struct
+{
+    MentionOp op;
+    const char *arg;
+} MentionStep;
+
+typedef struct
+{
+    const MentionStep *steps;
+    int mentions_off; /* pin the feature off before the program */
+} MentionCase;
+
+static const MentionCase mention_cases[] = {
+    /* Typing `@` at a token boundary opens the picker on the workdir,
+     * and every further byte narrows it — the whole browse mode, with
+     * its one-line key hint. */
+    { .steps = (const MentionStep[]){
+          { M_TEXT, "see @%s/al" }, { M_FRAME, "alpha.c" }, { M_NO_FRAME, "beta.txt" }, { M_FRAME, "pick" }, { M_FRAME, "esc keep as typed" }, { M_NO_FRAME, "no matches" }, { M_END, NULL } } },
+
+    /* Enter ACCEPTS a file; it never submits: the token becomes the
+     * path, one space follows, the picker closes, the turn stays IDLE. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" }, { M_FRAME, "alpha.c" }, { M_ENTER, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_IDLE, NULL }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* A directory is a drill-down, not an exit: the token keeps growing
+     * inside the same (quoted) mention, and a pick inside the quote
+     * closes it. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "look @\"%s/my dir" }, { M_FRAME, "my dir/" }, { M_ENTER, NULL }, { M_INPUT, "look @\"%s/my dir/" }, { M_FRAME, "a b.txt" }, { M_FRAME, "pick" }, { M_ENTER, NULL }, { M_INPUT, "look @\"%s/my dir/a b.txt\" " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* Esc means "I will type it myself": the text survives, movement
+     * does not reopen the picker, and Tab is the explicit way back in. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" }, { M_FRAME, "pick" }, { M_ESC, NULL }, { M_NO_FRAME, "pick" }, { M_INPUT, "see @%s/al" }, { M_HOME, NULL }, { M_END_KEY, NULL }, { M_NO_FRAME, "pick" }, { M_TAB, NULL }, { M_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* The picker shares the app's ONE popup with the command list: the
+     * mention footer must not survive into it. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" }, { M_FRAME, "esc keep as typed" }, { M_ESC, NULL }, { M_INT, NULL }, { M_TEXT, "/" }, { M_TAB, NULL }, { M_FRAME, "commands" }, { M_NO_FRAME, "esc keep as typed" }, { M_NO_FRAME, "no matches" }, { M_END, NULL } } },
+
+    /* Tab on a COMPLETE mention re-enters the directory with the file
+     * itself selected; Enter re-confirms it (the same text, one space
+     * added). */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_TAB, NULL }, { M_FRAME, "pick" }, { M_FRAME, "beta.txt" }, { M_ENTER, NULL }, { M_INPUT, "see @%s/alpha.c " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* An EDIT revives a dismissed token; merely looking at it does
+     * not. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/a" }, { M_FRAME, "pick" }, { M_ESC, NULL }, { M_NO_FRAME, "pick" }, { M_TEXT, "l" }, { M_FRAME, "alpha.c" }, { M_END, NULL } } },
+
+    /* A full stop after a path is prose: the underline stops before it,
+     * the exact-file close has already shut the picker, and the tail
+     * offers nothing more — so it closes quietly. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c." }, { M_UNDERLINE, "@%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_NO_FRAME, "no matches" }, { M_INPUT, "see @%s/alpha.c." }, { M_END, NULL } } },
+
+    /* The dot is still a completion byte while the cursor sits in it:
+     * `@.` lists the hidden names, and `.h` completes one. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." }, { M_FRAME, ".hidden" }, { M_UNDERLINE, "@%s/" }, { M_SUBMIT, "h" }, { M_INPUT, "see @%s/.hidden " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* A tail with no candidate is prose, not a failed path: no "no
+     * matches" row, no picker, and the path stays underlined. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/dots/" }, { M_FRAME, "no matches" }, { M_TEXT, "." }, { M_NO_FRAME, "no matches" }, { M_NO_FRAME, "pick" }, { M_UNDERLINE, "@%s/dots/" }, { M_INPUT, "see @%s/dots/." }, { M_END, NULL } } },
+
+    /* Accepting from a tail replaces the path only: the prose
+     * punctuation survives and no space is added before it. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." }, { M_FRAME, ".hidden" }, { M_ENTER, NULL }, { M_INPUT, "see @%s/.hidden." }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+
+    /* The auto space is a removable suffix: punctuation eats it in ONE
+     * edit, so one Undo puts the space back. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" }, { M_FRAME, "alpha.c" }, { M_ENTER, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_TEXT, "," }, { M_INPUT, "read @%s/alpha.c," }, { M_UNDO, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_END, NULL } } },
+
+    /* Any other key, or a cursor move, keeps the space. */
+    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" }, { M_TEXT, "x" }, { M_INPUT, "read @%s/alpha.c x" }, { M_INT, NULL }, { M_SUBMIT, "read @%s/al" }, { M_HOME, NULL }, { M_END_KEY, NULL }, { M_TEXT, "," }, { M_INPUT, "read @%s/alpha.c ," }, { M_END, NULL } } },
+
+    /* Accepting a file is one edit: one Undo takes the label back to
+     * the token the user typed. */
+    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" }, { M_UNDO, NULL }, { M_INPUT, "read @%s/al" }, { M_END, NULL } } },
+
+    /* A resolved mention is underlined; one that does not resolve is
+     * not, and the picker says so instead of vanishing. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_FRAME, "\x1b[4m@" }, { M_NO_FRAME, "pick" }, { M_INPUT, "see @%s/alpha.c" }, { M_INT, NULL }, { M_TEXT, "see @%s/nothing.c" }, { M_NO_UNDERLINE, NULL }, { M_FRAME, "no matches" }, { M_END, NULL } } },
+
+    /* A `/`-line is a command, never a prompt: no mentions on it. */
+    { .steps = (const MentionStep[]){ { M_TEXT, "/model @%s/al" }, { M_NO_FRAME, "pick" }, { M_NO_FRAME, "no matches" }, { M_NO_UNDERLINE, NULL }, { M_INPUT, "/model @%s/al" }, { M_END, NULL } } },
+
+    /* The `mentions` key turns the whole feature off: `@` is text. */
+    { .mentions_off = 1, .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_NO_UNDERLINE, NULL }, { M_INPUT, "see @%s/alpha.c" }, { M_END, NULL } } },
+};
+
+/* Format a step's text with the fixture directory. */
+static const char *mention_text(char *buf, size_t cap, const char *dir,
+                                const char *fmt)
+{
+    snprintf(buf, cap, fmt, dir);
+    return buf;
 }
 
-/* Enter on a file ACCEPTS it — it never submits. The token becomes the
- * path (quoted if it needs to be), one space follows, the picker
- * closes, and the line is still the user's to finish. */
-static void test_mention_enter_accepts_and_does_not_submit(void)
+static void mention_key(AppHarness *h, int key)
 {
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "read @%s/al", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "alpha.c") != NULL);
-
-    harness_enter(h);
-    char want[760];
-    snprintf(want, sizeof(want), "read @%s/alpha.c ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    /* Not submitted: the turn never started and the popup is gone. */
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
+    tui_runtime_send(h->rt, tui_msg_key(key, 0, 0));
+    tui_runtime_flush(h->rt);
 }
 
-/* A directory is a drill-down, not an exit: the token keeps growing
- * inside the same (quoted) mention and the popup stays open on the
- * directory's contents. */
-static void test_mention_directory_drills_down(void)
+static int mention_run(size_t ci, const MentionCase *c)
 {
+#define MENTION_STEP(cond, what)                                             \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "  FAIL: case %zu step %d: %s\n", ci, si, what); \
+            test_fail_count++;                                               \
+            return 1;                                                        \
+        }                                                                    \
+    } while (0)
+
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = NULL;
+    int si = 0;
+    if (c->mentions_off) {
+        cfg = cfg_for(h);
+        MENTION_STEP(nm_config_runtime_set(cfg, NM_CFG_KEY_MENTIONS, "off") == 0,
+                     "the mentions key");
+    }
 
-    char text[700];
-    snprintf(text, sizeof(text), "look @\"%s/my dir", dir);
-    const char *frame = mention_frame(h, text);
-    /* The row carries the shell's directory mark. */
-    ASSERT_TRUE(strstr(frame, "my dir/") != NULL);
-
-    harness_enter(h);
-    char want[760];
-    snprintf(want, sizeof(want), "look @\"%s/my dir/", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "a b.txt") != NULL); /* still open, inside */
-    ASSERT_TRUE(strstr(frame, "pick") != NULL);
-
-    /* And a pick inside the quote closes it. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    tui_runtime_flush(h->rt);
-    snprintf(want, sizeof(want), "look @\"%s/my dir/a b.txt\" ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
+    char fmt[1600];
+    for (si = 0; c->steps[si].op != M_END; si++) {
+        const MentionStep *st = &c->steps[si];
+        switch (st->op) {
+        case M_TEXT:
+            harness_type(h, mention_text(fmt, sizeof(fmt), dir, st->arg));
+            break;
+        case M_SUBMIT:
+            harness_type(h, mention_text(fmt, sizeof(fmt), dir, st->arg));
+            harness_enter(h);
+            break;
+        case M_ENTER:
+            harness_enter(h);
+            break;
+        case M_ESC:
+            mention_key(h, TUI_KEY_ESCAPE);
+            break;
+        case M_TAB:
+            mention_key(h, TUI_KEY_TAB);
+            break;
+        case M_HOME:
+            mention_key(h, TUI_KEY_HOME);
+            break;
+        case M_END_KEY:
+            mention_key(h, TUI_KEY_END);
+            break;
+        case M_UNDO:
+            tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, '_',
+                                                TUI_MOD_CTRL));
+            tui_runtime_flush(h->rt);
+            break;
+        case M_INT:
+            tui_runtime_send(h->rt, tui_msg_interrupt());
+            tui_runtime_flush(h->rt);
+            break;
+        case M_FRAME:
+            MENTION_STEP(strstr(tui_runtime_render(h->rt),
+                                mention_text(fmt, sizeof(fmt), dir, st->arg)) !=
+                             NULL,
+                         "the frame is missing a substring");
+            break;
+        case M_NO_FRAME:
+            MENTION_STEP(strstr(tui_runtime_render(h->rt),
+                                mention_text(fmt, sizeof(fmt), dir, st->arg)) ==
+                             NULL,
+                         "the frame carries a substring it must not");
+            break;
+        case M_INPUT:
+            MENTION_STEP(strcmp(tui_textinput_text(
+                                    nm_chat_app_textinput(h->app)),
+                                mention_text(fmt, sizeof(fmt), dir, st->arg)) ==
+                             0,
+                         "the composer text");
+            break;
+        case M_UNDERLINE:
+        {
+            char run[1600];
+            MENTION_STEP(mention_underline_run(tui_runtime_render(h->rt), run,
+                                               sizeof(run)),
+                         "no mention is underlined");
+            MENTION_STEP(strcmp(run,
+                                mention_text(fmt, sizeof(fmt), dir, st->arg)) ==
+                             0,
+                         "the underline run");
+            break;
+        }
+        case M_NO_UNDERLINE:
+        {
+            char run[1600];
+            MENTION_STEP(!mention_underline_run(tui_runtime_render(h->rt),
+                                                run, sizeof(run)),
+                         "a mention is underlined");
+            break;
+        }
+        case M_IDLE:
+            MENTION_STEP(nm_chat_app_state(h->app) == NM_AGENT_IDLE,
+                         "the turn did not stay idle");
+            break;
+        default:
+            MENTION_STEP(0, "unknown step");
+        }
+    }
+    if (cfg) {
+        MENTION_STEP(nm_config_resolve_bool(cfg, NM_CFG_KEY_MENTIONS, 1) == 0,
+                     "the mentions key did not resolve off");
+        nm_config_free(cfg);
+    }
+    harness_free(h);
+    return 0;
+#undef MENTION_STEP
 }
 
-/* Esc means "I will type it myself": the text is untouched, the popup
- * closes, and MOVEMENT does not reopen it (arrowing through a line must
- * never make popups flash). Tab is the explicit way back in, and it
- * opens on the token's own value — so Enter with no other key changes
- * nothing. */
-static void test_mention_esc_and_reentry(void)
+static void test_mention_table(void)
 {
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/al", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
-
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-    /* The typed text survived the dismissal. */
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-
-    /* Out of the token and back in by MOVEMENT only: still shut. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_HOME, 0, 0));
-    tui_runtime_flush(h->rt);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_END, 0, 0));
-    tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    /* Tab re-enters on demand, on the whole directory. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
-    tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
-}
-
-/* The picker shares the app's ONE popup with the command, model and
- * provider lists, so the mention footer must not survive into them: a
- * hint that names keys another picker does not honour is a lie. */
-static void test_mention_footer_does_not_leak_into_other_popups(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/al", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "esc keep as typed") != NULL);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    tui_runtime_flush(h->rt);
-
-    /* Now the command picker over the same popup object. */
-    tui_runtime_send(h->rt, tui_msg_interrupt()); /* clear the buffer */
-    tui_runtime_flush(h->rt);
-    harness_type(h, "/");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
-    tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "commands") != NULL);
-    ASSERT_TRUE(strstr(frame, "esc keep as typed") == NULL);
-    ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-}
-
-/* Re-entry on a COMPLETE mention (the "swap it for its neighbour"
- * gesture): Tab on `@dir/alpha.c` opens the directory with alpha.c
- * itself selected, so Enter re-confirms it — the same text, one space
- * added — and the popup closes. */
-static void test_mention_reentry_reconfirms_the_token(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
-    harness_type(h, text);
-    /* Nothing left to complete: the picker is already shut. */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
-    tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "pick") != NULL);
-    /* The neighbour is listed too: the listing is the directory. */
-    ASSERT_TRUE(strstr(frame, "beta.txt") != NULL);
-
-    harness_enter(h);
-    char want[760];
-    snprintf(want, sizeof(want), "see @%s/alpha.c ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-}
-
-/* An EDIT revives a dismissed token (typing is the user asking again);
- * merely looking at it does not. */
-static void test_mention_edit_reopens_the_picker(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/a", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_type(h, "l"); /* the token is now ".../al" */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "alpha.c") != NULL);
-}
-
-/* A full stop after a path is prose: the underline stops before it, the
- * exact-file close has already shut the picker, and the tail offers
- * nothing more — so it closes quietly rather than flashing "no
- * matches". */
-static void test_mention_tail_dot_is_prose(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800];
-    snprintf(text, sizeof(text), "see @%s/alpha.c.", dir);
-    const char *frame = mention_frame(h, text);
-    char run[800], want[800];
-    snprintf(want, sizeof(want), "@%s/alpha.c", dir);
-    ASSERT_TRUE(mention_underline_run(frame, run, sizeof(run)));
-    ASSERT_STR_EQ(run, want);
-    ASSERT_TRUE(strstr(frame, "pick") == NULL);
-    ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-}
-
-/* The dot is still a completion byte while the cursor sits in it: `@.`
- * lists the hidden names, and `.h` completes one. */
-static void test_mention_tail_keeps_the_dotfile_listing(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800];
-    snprintf(text, sizeof(text), "see @%s/.", dir);
-    const char *frame = mention_frame(h, text);
-    ASSERT_TRUE(strstr(frame, ".hidden") != NULL);
-    char run[800], want[800];
-    snprintf(want, sizeof(want), "@%s/", dir);
-    ASSERT_TRUE(mention_underline_run(frame, run, sizeof(run)));
-    ASSERT_STR_EQ(run, want);
-
-    harness_submit(h, "h");
-    snprintf(want, sizeof(want), "see @%s/.hidden ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-}
-
-/* A tail with no candidate is prose, not a failed path: no "no matches"
- * row, no picker — Enter submits. An empty tail keeps the row. */
-static void test_mention_tail_with_no_match_closes_quietly(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800];
-    snprintf(text, sizeof(text), "see @%s/dots/", dir);
-    const char *frame = mention_frame(h, text);
-    ASSERT_TRUE(strstr(frame, "no matches") != NULL);
-
-    harness_type(h, ".");
-    frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-    ASSERT_TRUE(strstr(frame, "pick") == NULL);
-    char run[800], want[800];
-    snprintf(want, sizeof(want), "@%s/dots/", dir);
-    ASSERT_TRUE(mention_underline_run(frame, run, sizeof(run)));
-    ASSERT_STR_EQ(run, want);
-    snprintf(want, sizeof(want), "see @%s/dots/.", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-}
-
-/* Accepting from a tail replaces the path only: the prose punctuation
- * the user typed survives, and no space is added before it. */
-static void test_mention_accept_keeps_the_tail(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800], want[800];
-    snprintf(text, sizeof(text), "see @%s/.", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), ".hidden") != NULL);
-    harness_enter(h);
-    snprintf(want, sizeof(want), "see @%s/.hidden.", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-}
-
-/* The space a file pick adds is a removable suffix: punctuation typed
- * right after it eats it, in ONE edit, so one Undo puts the space back. */
-static void test_mention_auto_space_is_eaten(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800], want[800];
-    snprintf(text, sizeof(text), "read @%s/al", dir);
-    harness_type(h, text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "alpha.c") != NULL);
-    harness_enter(h);
-    snprintf(want, sizeof(want), "read @%s/alpha.c ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    harness_type(h, ",");
-    snprintf(want, sizeof(want), "read @%s/alpha.c,", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    /* One undo restores the space (and removes the comma). */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, '_', TUI_MOD_CTRL));
-    tui_runtime_flush(h->rt);
-    snprintf(want, sizeof(want), "read @%s/alpha.c ", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-}
-
-/* Any other key, or a cursor move, keeps the space. */
-static void test_mention_auto_space_survives(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800], want[800];
-    snprintf(text, sizeof(text), "read @%s/al", dir);
-
-    harness_submit(h, text);
-    harness_type(h, "x");
-    snprintf(want, sizeof(want), "read @%s/alpha.c x", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    tui_runtime_send(h->rt, tui_msg_interrupt()); /* clear the buffer */
-    tui_runtime_flush(h->rt);
-    harness_submit(h, text);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_HOME, 0, 0));
-    tui_runtime_flush(h->rt);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_END, 0, 0));
-    tui_runtime_flush(h->rt);
-    harness_type(h, ",");
-    snprintf(want, sizeof(want), "read @%s/alpha.c ,", dir);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-}
-
-/* Accepting a file is one edit: one Undo takes the label back to the
- * token the user typed. */
-static void test_mention_accept_is_one_undo(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[800];
-    snprintf(text, sizeof(text), "read @%s/al", dir);
-    harness_submit(h, text);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, '_', TUI_MOD_CTRL));
-    tui_runtime_flush(h->rt);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-}
-
-/* A resolved mention is underlined in the prompt; one that does not
- * resolve is not, and the picker says so instead of vanishing. */
-static void test_mention_underline_marks_only_resolved_tokens(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
-    const char *frame = mention_frame(h, text);
-    /* \x1b[4m is the underline SGR nacre paints a style span with. */
-    ASSERT_TRUE(strstr(frame, "\x1b[4m@") != NULL);
-    /* The exact, single match leaves nothing to complete: Enter would
-     * submit, so the popup is already shut. */
-    ASSERT_TRUE(strstr(frame, "pick") == NULL);
-    /* The user's line is intact — no space was appended behind their
-     * back. */
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-
-    char miss[700];
-    snprintf(miss, sizeof(miss), "see @%s/nothing.c", dir);
-    /* Clear the buffer the way the user would: an interrupt at the
-     * prompt (idle with text = abort the edit). */
-    tui_runtime_send(h->rt, tui_msg_interrupt());
-    tui_runtime_flush(h->rt);
-    frame = mention_frame(h, miss);
-    ASSERT_TRUE(strstr(frame, "\x1b[4m@") == NULL);
-    ASSERT_TRUE(strstr(frame, "no matches") != NULL);
-}
-
-/* A `/`-line is a command, never a prompt: no mentions on it at all. */
-static void test_mention_slash_line_never_opens(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    char text[700];
-    snprintf(text, sizeof(text), "/model @%s/al", dir);
-    const char *frame = mention_frame(h, text);
-    ASSERT_TRUE(strstr(frame, "pick") == NULL);
-    ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-    ASSERT_TRUE(strstr(frame, "\x1b[4m@") == NULL);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-}
-
-/* The `mentions` key turns the whole feature off: `@` is plain text. */
-static void test_mention_key_disables_the_feature(void)
-{
-    const char *dir = mfx_build();
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    NmConfig *cfg = cfg_for(h);
-    ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_MENTIONS, "off"), 0);
-
-    char text[700];
-    snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
-    const char *frame = mention_frame(h, text);
-    ASSERT_TRUE(strstr(frame, "pick") == NULL);
-    ASSERT_TRUE(strstr(frame, "\x1b[4m@") == NULL);
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-    ASSERT_EQ(nm_config_resolve_bool(cfg, NM_CFG_KEY_MENTIONS, 1), 0);
-
-    nm_config_free(cfg);
+    for (size_t i = 0; i < sizeof(mention_cases) / sizeof(mention_cases[0]);
+         i++) {
+        ASSERT_EQ(mention_run(i, &mention_cases[i]), 0);
+    }
 }
 
 /* Submit: the user's line goes out verbatim and the mentions that
@@ -10341,23 +10190,7 @@ int main(void)
     RUN_TEST(test_skills_reports_none_found);
     RUN_TEST(test_skills_lists_found_skills);
     RUN_TEST(test_load_skill_round_shows_the_body);
-    RUN_TEST(test_mention_popup_opens_and_filters);
-    RUN_TEST(test_mention_enter_accepts_and_does_not_submit);
-    RUN_TEST(test_mention_directory_drills_down);
-    RUN_TEST(test_mention_esc_and_reentry);
-    RUN_TEST(test_mention_footer_does_not_leak_into_other_popups);
-    RUN_TEST(test_mention_reentry_reconfirms_the_token);
-    RUN_TEST(test_mention_edit_reopens_the_picker);
-    RUN_TEST(test_mention_tail_dot_is_prose);
-    RUN_TEST(test_mention_tail_keeps_the_dotfile_listing);
-    RUN_TEST(test_mention_tail_with_no_match_closes_quietly);
-    RUN_TEST(test_mention_accept_keeps_the_tail);
-    RUN_TEST(test_mention_auto_space_is_eaten);
-    RUN_TEST(test_mention_auto_space_survives);
-    RUN_TEST(test_mention_accept_is_one_undo);
-    RUN_TEST(test_mention_underline_marks_only_resolved_tokens);
-    RUN_TEST(test_mention_slash_line_never_opens);
-    RUN_TEST(test_mention_key_disables_the_feature);
+    RUN_TEST(test_mention_table);
     RUN_TEST(test_mention_submit_sends_a_note);
     RUN_TEST(test_shell_line_runs_with_no_model);
     RUN_TEST(test_shell_line_waits_for_a_running_turn);
