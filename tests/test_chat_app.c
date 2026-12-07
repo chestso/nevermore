@@ -1825,42 +1825,378 @@ static void test_output_marker_is_one_cell_under_every_model(void)
     }
 }
 
-/* The idle frame carries the gauge, the rule and the identity (Q4) and it
- * says "unknown" honestly: no usage reported yet, and the catalog carries
- * no window for this model. */
-static void test_context_gauge_unknown_reads_as_dash(void)
+/* The gauge family is ONE program over the component with different
+ * data: an optional canned round, then what the status row's three
+ * fields and `/context` say once it lands. A case is its rounds (raw SSE
+ * scripts) plus its steps (a prompt and the fields the row must then
+ * carry, in order); the runner builds a fresh pump and harness per case,
+ * so a step that reports a rate is not reading a previous case's
+ * accrual.
+ *
+ * The runner also pins what every row shares: the three fields are one
+ * row (the row above the prompt's, so the chrome never wraps into the
+ * input), and the ⚡ cluster measures one cell under the UTS #51 and
+ * kitty rules — the marker is written for the former, and a terminal
+ * drawing with the latter agrees, which is what makes the row's column
+ * math (the rule's fill, the identity's right edge) hold on both. */
+typedef struct
 {
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    const char *prompt;         /* submit this; NULL = no round */
+    const char *counts;         /* `<used>/<limit> ` field (NULL: no read) */
+    const char *out;            /* `↓<out> ` field, NULL when absent */
+    const char *rate;           /* `⚡<pct> ` field, NULL when absent */
+    int tier;                   /* 0 at rest, 1 Orange, 2 Red */
+    const char *absent;         /* bytes the frame must NOT carry */
+    const char *frame_has;      /* bytes the frame MUST carry */
+    const char *const *context; /* `/context` lines, in order */
+    const char *context_absent; /* a line `/context` must NOT carry */
+} GaugeStep;
 
-    const char *frame = render_frame(h);
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *rule = status_row_bytes("-/- \xe2\x9c\xa7- ",
-                                  IDENT("ollama:local", "test-model"));
-    char *effort =
-        span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_NOT_NULL(effort);
-    /* The idle status row is the gauge, the effort, the rule and the
-     * identity, with no slot and no busy chrome (Q4); the prompt opens
-     * the NEXT row, so the gauge's width never moves it. */
-    char joined[768];
-    snprintf(joined, sizeof(joined), "%s%s%s", gauge, effort, rule);
-    ASSERT_TRUE(strstr(frame, joined) != NULL);
-    /* ...and it is one row: the prompt opens the row below it. */
-    ASSERT_TRUE(frame_row_follows(frame, gauge, prompt));
-    free(gauge);
-    free(prompt);
-    free(rule);
-    free(effort);
+typedef struct
+{
+    const char *provider, *model;
+    int n_rounds; /* 0: no canned server (the idle state) */
+    const char *const *sse;
+    int truecolor;          /* the harness's tier (default: 16 colors) */
+    int needs_64bit_long;   /* the row's numbers are past a 32-bit long */
+    const GaugeStep *steps; /* terminated by an all-empty step */
+} GaugeCase;
 
-    /* /context spells the same state out. */
-    harness_submit(h, "/context");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "context: limit unknown") != NULL);
-    ASSERT_TRUE(strstr(out, "context: no usage reported by the provider "
-                            "yet") != NULL);
+/* The tier's color, spelled once: the row's own rule is
+ * nm_agent_context_tier (Comment at rest, Orange past ~85 % of a KNOWN
+ * limit, Red past ~95 %) and it lives in the agent, so this only spells
+ * what a row expects. */
+static TuiColor gauge_tier_color(int tier, NmColorDepth depth)
+{
+    if (tier == 2)
+        return nm_color_gauge_warn_hot(depth);
+    if (tier == 1)
+        return nm_color_gauge_warn(depth);
+    return nm_color_gauge(depth);
 }
 
+static void gauge_run(const GaugeCase *c)
+{
+    /* The rows with wide counts: the row's buffers are sized for the
+     * worst a `long` can print, and `long` is 32-BIT on Windows
+     * (LLP64) — where the values below cannot be held at all (casting
+     * them would be UB, not a smaller number), so the row is vacuous
+     * there. Say so out loud: a vacuous PASS that says nothing is how a
+     * platform difference hides. */
+    if (c->needs_64bit_long && sizeof(long) < 8) {
+        fprintf(stderr, "  (skip: a %zu-byte long cannot reach the "
+                        "buffer's old bound)\n",
+                sizeof(long));
+        return;
+    }
+
+    /* The ⚡ cluster's one-cell measurements, the contrast the sibling
+     * marker test makes from the other side — measured under the NAMED
+     * rules, never the ambient one, or a dev box and a runner would
+     * disagree. */
+    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1\xef\xb8\x8e",
+                                           TUI_WIDTH_MODEL_UTS51),
+              1);
+    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1",
+                                           TUI_WIDTH_MODEL_UTS51),
+              2);
+    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1\xef\xb8\x8e",
+                                           TUI_WIDTH_MODEL_KITTY),
+              1);
+    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1",
+                                           TUI_WIDTH_MODEL_KITTY),
+              2);
+
+    struct ServerScript sc;
+    AppHarness *h;
+    if (c->n_rounds > 0) {
+        script_init(&sc, c->n_rounds);
+        for (int i = 0; i < c->n_rounds; i++)
+            sc.sse[i] = c->sse[i];
+        ASSERT_TRUE(chat_server_start(&sc) != NULL);
+        char base[64];
+        snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
+        h = c->truecolor ? harness_new_rgb(c->provider, c->model, base)
+                         : harness_new(c->provider, c->model, base);
+    } else {
+        h = harness_new(c->provider, c->model, NULL);
+    }
+
+    for (const GaugeStep *s = c->steps; s->prompt || s->counts; s++) {
+        if (s->prompt) {
+            harness_submit(h, s->prompt);
+            ASSERT_EQ(harness_drive(h, 500), 0);
+            ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+            tui_runtime_flush(h->rt);
+        }
+        NmColorDepth depth = c->truecolor ? NM_COLOR_RGB : NM_COLOR_16;
+        if (s->counts) {
+            const char *frame = render_frame(h);
+            char *fields = gauge_bytes(gauge_tier_color(s->tier, depth),
+                                       s->counts, s->out, s->rate, depth);
+            ASSERT_TRUE(strstr(frame, fields) != NULL);
+            /* The three fields are ONE row, and the composer's prompt
+             * opens the row BELOW it — the row after, not "the first row
+             * carrying the glyph": a turn's transcript carries its own
+             * echo of it. */
+            char *prompt = span_bytes(nm_color_prompt(depth), "\xe2\x9d\xaf ");
+            FrameRows rows = frame_rows(frame);
+            int at = frame_row_index(&rows, fields);
+            ASSERT_TRUE(at >= 0 && at + 1 < (int)rows.n);
+            ASSERT_TRUE(strstr(rows.row[at + 1], prompt) != NULL);
+            frame_rows_free(&rows);
+            free(prompt);
+            free(fields);
+            if (s->absent)
+                ASSERT_TRUE(strstr(frame, s->absent) == NULL);
+            if (s->frame_has)
+                ASSERT_TRUE(strstr(frame, s->frame_has) != NULL);
+        }
+        for (const char *const *line = s->context; line && *line; line++) {
+            harness_submit(h, "/context");
+            ASSERT_TRUE(strstr(harness_read(h), *line) != NULL);
+        }
+        if (s->context_absent) {
+            harness_submit(h, "/context");
+            ASSERT_TRUE(strstr(harness_read(h), s->context_absent) == NULL);
+        }
+    }
+}
+
+/* The canned rounds: one array per case, the provider-reported usage
+ * shapes the gauge reads. */
+static const char *const g_sse_usage[] = {
+    /* OpenRouter rides usage on the finish_reason chunk or a standalone
+     * choices:[] chunk; either way the agent keeps the LAST report. */
+    "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12400,"
+    "\"completion_tokens\":5,\"total_tokens\":12405,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":8100}}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+static const char *const g_sse_rate[] = {
+    /* No prompt_tokens_details: no read reported. */
+    "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":8936,"
+    "\"completion_tokens\":153,\"total_tokens\":9089}}\n\n"
+    "data: [DONE]\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11322,"
+    "\"completion_tokens\":164,\"total_tokens\":11486,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":9088,"
+    "\"cache_write_tokens\":2048}}}\n\n"
+    "data: [DONE]\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"c\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10000,"
+    "\"completion_tokens\":100,\"total_tokens\":10100,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+static const char *const g_sse_output[] = {
+    /* A read count, NO completion_tokens. */
+    "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":500}}}\n\n"
+    "data: [DONE]\n\n",
+    /* Output reported, and it is 0. */
+    "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,"
+    "\"completion_tokens\":0,\"total_tokens\":2000}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+/* The worst case's two rounds: a 1-token prompt (the rate's denominator)
+ * with a huge read and half the output, then the huge prompt the used
+ * count shows and the other half of the output — the sum stays inside a
+ * long. Every value is a power of two, which is what makes the JSON
+ * numbers land on the long exactly (a decimal past 2^53 is not
+ * representable as a double, so the parse would round it and the
+ * expected string would be a guess). */
+static const char *const g_sse_worst[] = {
+    "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,"
+    "\"completion_tokens\":2305843009213693952,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":4611686018427387904}"
+    "}}\n\n"
+    "data: [DONE]\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4611686018427387904,"
+    "\"completion_tokens\":2305843009213693952}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+/* The marker's tier round: the same usage on either terminal tier. */
+static const char *const g_sse_tier[] = {
+    "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,"
+    "\"completion_tokens\":5,\"total_tokens\":1005,"
+    "\"prompt_tokens_details\":{\"cached_tokens\":500}}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+static const char *const g_sse_warn[] = {
+    "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":115000,"
+    "\"completion_tokens\":1,\"total_tokens\":115001}}\n\n"
+    "data: [DONE]\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":126000,"
+    "\"completion_tokens\":1,\"total_tokens\":126001}}\n\n"
+    "data: [DONE]\n\n",
+};
+
+/* `/context`'s spelled-out halves, one array per step that reads them. */
+static const char *const g_ctx_unknown[] = {
+    "context: limit unknown",
+    "context: no usage reported by the provider yet",
+    NULL,
+};
+
+static const char *const g_ctx_usage[] = {
+    "context: limit 131,072 tokens (model openai/gpt-oss-120b)",
+    "context: 12,400 / 131,072 tokens used (9.5%)",
+    "context: 8,100 tokens cached (65.3% of the prompt)",
+    "context: session 1 round, 12,400 input / 5 output tokens",
+    "context: session cache read 8,100 tokens (65.3% of the 12,400 input)",
+    NULL,
+};
+
+static const char *const g_ctx_rate_1[] = {
+    "context: session 1 round, 8,936 input / 153 output tokens",
+    "context: session cache: not reported",
+    NULL,
+};
+
+static const char *const g_ctx_rate_3[] = {
+    "context: session 3 rounds, 30,258 input / 417 output tokens",
+    "context: session cache read 9,088 tokens (42.6% of the 21,322 input)",
+    "context: session cache write 2,048 tokens",
+    NULL,
+};
+
+static const char *const g_ctx_output_2[] = {
+    "context: session 2 rounds, 3,000 input / 0 output tokens",
+    NULL,
+};
+
+/* The cases. `openai/gpt-oss-120b` carries a window (131072) in
+ * openrouter's static catalog, so the denominator is real catalog
+ * metadata resolved at the point of use — not an estimate, and no push. */
+static const GaugeCase gauge_cases[] = {
+    /* The idle frame says "unknown" honestly: no usage reported yet, and
+     * the catalog carries no window for this model. (First: a case with
+     * no server must not pick up a previous case's pump.) */
+    { .provider = "ollama:local",
+      .model = "test-model",
+      .steps = (const GaugeStep[]){
+          { .counts = "-/- ", .context = g_ctx_unknown }, { 0 } } },
+
+    /* A usage-carrying round fills the gauge from the provider's numbers
+     * — used from the wire, limit from the catalog, cached from the
+     * prompt_tokens_details breakdown — and the ↓ and ⚡ markers each
+     * carry their own field. No write count on this shape: the line is
+     * absent rather than printed as zero. */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_usage, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "12.4k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                   "5 ",
+                                                                                                                                   .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                           "65.3% ",
+                                                                                                                                   .context = g_ctx_usage,
+                                                                                                                                   .context_absent = "session cache write" },
+                                                                                                                                 { 0 } } },
+
+    /* The ⚡ rate is CUMULATIVE over the session, not a per-round number:
+     * round 1 reports no cache fact at all (the gauge shows the counts
+     * alone, never a fabricated 0 %), then two read-reporting rounds move
+     * the rate to the session's own read/base. A reported 0 counts as a
+     * miss (its input in the base), so round 3's read is 9088 / 21322. */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 3, .sse = g_sse_rate, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "8.9k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                  "153 ",
+                                                                                                                                  .absent = "\xe2\x9a\xa1\xef\xb8\x8e",
+                                                                                                                                  .context = g_ctx_rate_1 },
+                                                                                                                                { .prompt = "two", .counts = "11.3k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                   "317 ",
+                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                          "80.3% " },
+                                                                                                                                { .prompt = "three", .counts = "10k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                   "417 ",
+                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                          "42.6% ",
+                                                                                                                                  .context = g_ctx_rate_3 },
+                                                                                                                                { 0 } } },
+
+    /* The ↓ field appears only once a round has REPORTED output — and a
+     * reported 0 is a report, not an unknown, so it prints "↓0". The
+     * cache rate rides the same rounds and is INDEPENDENT: round 1
+     * reports a read but no output, so the ⚡ is there while the ↓ is
+     * not, which is what makes them a pair of conditions rather than
+     * one. */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_output, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "1k/131k ", .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                                                                   "50.0% ",
+                                                                                                                                    .absent = "\xe2\x86\x93" },
+                                                                                                                                  { .prompt = "two", .counts = "2k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                  "0 ",
+                                                                                                                                    .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                            "50.0% ",
+                                                                                                                                    .context = g_ctx_output_2 },
+                                                                                                                                  { 0 } } },
+
+    /* The gauge's buffers hold the WORST its fields can print, not the
+     * worst seen in practice: a field is written WHOLE or not at all, so
+     * an undersized buffer DROPS the ⚡ cluster (a truncated one would be
+     * worse — cut before the VS15 it is two cells wide). 74 bytes of
+     * row is past the old 64-byte bound, and tier 2 is the colour of a
+     * used count this far over the catalog's window (the tier's
+     * arithmetic is a double, so it does not overflow where a long
+     * multiply would). */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_worst, .needs_64bit_long = 1, .steps = (const GaugeStep[]){ { .prompt = "one" }, { .prompt = "two", .counts = "4611686018427.3M/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                                                                           "4611686018427.3M ",
+                                                                                                                                                                               .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                                                                       "461168601842738790400.0% ",
+                                                                                                                                                                               .tier = 2 },
+                                                                                                                                                        { 0 } } },
+
+    /* The gauge's tier tracks how full the window is: Orange past ~85 %
+     * (115k of 131072) of a KNOWN limit, Red past ~95 % (126k). The
+     * window is the catalog's, so the tiers are exercised through the
+     * real path, not a pushed fixture. */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_warn, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "115k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                  "1 ",
+                                                                                                                                  .tier = 1 },
+                                                                                                                                { .prompt = "two", .counts = "126k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                  "2 ",
+                                                                                                                                  .tier = 2 },
+                                                                                                                                { 0 } } },
+
+    /* The output marker's colour is the TIER's business, and the two
+     * rows below are the same canned round on both: a 16-color terminal
+     * gets the spec's ANSI palette INDEX (a `36` SGR, never a 24-bit
+     * sequence — the whole reason the tier exists) and a truecolor one
+     * the spec's Cyan hex. The two are the same colour under Dracula's
+     * own palette (the spec's AnsiCyan is #8BE9FD, Cyan's own value),
+     * which is what makes the 16-color rendering an EXACT one rather
+     * than a nearest-neighbour guess at a hex. */
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_tier, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "1k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                               "5 ",
+                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                          "50.0% ",
+                                                                                                                                  .frame_has = "\033[36m",
+                                                                                                                                  .absent = "\033[38;2;139;233;253m" },
+                                                                                                                                { 0 } } },
+    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_tier, .truecolor = 1, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "1k/131k ", .out = "\xe2\x86\x93"
+                                                                                                                                                                                               "5 ",
+                                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                                                                                                                                          "50.0% ",
+                                                                                                                                                  .frame_has = "\033[38;2;139;233;253m" },
+                                                                                                                                                { 0 } } },
+};
+
+static void test_context_gauge(void)
+{
+    for (size_t i = 0; i < sizeof(gauge_cases) / sizeof(gauge_cases[0]); i++)
+        gauge_run(&gauge_cases[i]);
+}
 /* A multi-row input keeps the status line on ONE row and aligns
  * continuation rows under the prompt's text column. The status chrome
  * (spinner + gauge + label) is status about the TURN, not per visual
@@ -2308,266 +2644,13 @@ static void test_paste_lands_as_text_with_newlines(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 }
 
-/* A usage-carrying round fills the gauge from the provider's numbers —
- * used from the wire, limit from the catalog, cached from the
- * prompt_tokens_details breakdown — and colors it by how full the
- * window is. */
-static void test_context_gauge_reports_usage_and_limit(void)
+/* The output marker's colour ROLE: one colour, two spellings — the
+ * spec's Cyan hex and, on a 16-color terminal, the palette index whose
+ * rendering is that same colour under Dracula's own palette. Which
+ * spelling a frame carries is the gauge table's business (its two
+ * truecolor rows drive both tiers through the real path). */
+static void test_output_marker_role_spellings(void)
 {
-    struct ServerScript sc;
-    script_init(&sc, 1);
-    /* OpenRouter rides usage on the finish_reason chunk or a standalone
-     * choices:[] chunk; either way the agent keeps the LAST report. */
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12400,"
-        "\"completion_tokens\":5,\"total_tokens\":12405,"
-        "\"prompt_tokens_details\":{\"cached_tokens\":8100}}}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    /* openrouter's static catalog carries openai/gpt-oss-120b's window (131072), so
-     * the denominator is real catalog metadata, not an estimate. */
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-
-    harness_submit(h, "hi");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-
-    /* The idle frame's gauge: 12.4k of 131k, then the SESSION's output
-     * count (the one round's 5 completion tokens — the accumulated
-     * field, read from the same accessor /context spells out), then the
-     * cache-read rate (the one round's 8100 read / 12400 input =
-     * 65.3 %). The rate marker is the small ⚡ — U+26A1 + VS15 (the
-     * text-presentation request), so the assert pins the selector: a
-     * bare ⚡ is a prefix of it and would slip back in unnoticed.
-     *
-     * The cluster measures ONE cell — that is the whole reason for the
-     * selector, and the row's column math (the rule's fill, the
-     * identity's right edge) is built on it. Pin the width here too: a
-     * nacre regression that re-widened the cluster would leave this
-     * frame's bytes unchanged but shift every cell after the gauge.
-     *
-     * The width is measured against the UTS #51 rule EXPLICITLY, not
-     * against the ambient model: the marker is written for the rule
-     * (a VS15 cluster takes one cell where UTS #51 defines a text
-     * glyph), but a terminal's own rule may disagree (xterm and
-     * Windows Terminal keep the base's width, so they draw ⚡︎ two
-     * cells wide). The zero-suffix call answers with whatever model is
-     * in force — the process's, on a dev box, and the runner's, in CI —
-     * so the assert would be a coin flip. The _model form is the same
-     * measurement under a named rule. KITTY is measured beside it: the
-     * rule kitty actually draws with resolves the selector against the
-     * Emoji property, and ⚡ carries it, so the cluster is one cell
-     * there too — the same answer as UTS #51 for this marker, arrived
-     * at by a broader test. */
-    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1\xef\xb8\x8e",
-                                           TUI_WIDTH_MODEL_UTS51),
-              1);
-    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1",
-                                           TUI_WIDTH_MODEL_UTS51),
-              2);
-    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1\xef\xb8\x8e",
-                                           TUI_WIDTH_MODEL_KITTY),
-              1);
-    ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1",
-                                           TUI_WIDTH_MODEL_KITTY),
-              2);
-    const char *frame = render_frame(h);
-    char *gauge = gauge_bytes_rest("12.4k/131k ", "\xe2\x86\x93"
-                                                  "5 ",
-                                   "\xe2\x9a\xa1\xef\xb8\x8e"
-                                   "65.3% ",
-                                   NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-
-    /* /context is the spelled-out breakdown, the per-round lines plus
-     * the session accrual. */
-    harness_submit(h, "/context");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "context: limit 131,072 tokens (model "
-                            "openai/gpt-oss-120b)") != NULL);
-    ASSERT_TRUE(strstr(out, "context: 12,400 / 131,072 tokens used "
-                            "(9.5%)") != NULL);
-    ASSERT_TRUE(strstr(out, "context: 8,100 tokens cached (65.3% of the "
-                            "prompt)") != NULL);
-    ASSERT_TRUE(strstr(out, "context: session 1 round, 12,400 input / 5 "
-                            "output tokens") != NULL);
-    ASSERT_TRUE(strstr(out, "context: session cache read 8,100 tokens "
-                            "(65.3% of the 12,400 input)") != NULL);
-    /* No write count on this shape: the line is absent. */
-    ASSERT_TRUE(strstr(out, "session cache write") == NULL);
-}
-
-/* The ⚡ rate is CUMULATIVE over the session, not a per-round number:
- * round 1 reports no cache fact at all (the gauge shows the counts alone), then
- * two read-reporting rounds move the rate to the session's own
- * read/base. A reported 0 counts as a miss (its input in the base). */
-static void test_context_gauge_cache_rate_is_cumulative(void)
-{
-    struct ServerScript sc;
-    script_init(&sc, 3);
-    /* No prompt_tokens_details: no read reported. */
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":8936,"
-        "\"completion_tokens\":153,\"total_tokens\":9089}}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11322,"
-        "\"completion_tokens\":164,\"total_tokens\":11486,"
-        "\"prompt_tokens_details\":{\"cached_tokens\":9088,"
-        "\"cache_write_tokens\":2048}}}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"c\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10000,"
-        "\"completion_tokens\":100,\"total_tokens\":10100,"
-        "\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    /* openrouter's static catalog carries openai/gpt-oss-120b's window (131072), so
-     * the denominator is real catalog metadata resolved at the point of
-     * use — no push. */
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-
-    /* Round 1: usage, but no cache read ever reported => no ⚡ at all
-     * (never a fabricated 0 %) and the session line says so. The ↓ count
-     * IS there: this round reported output, which is what the marker
-     * needs — the two fields' conditions are independent. */
-    harness_submit(h, "one");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = render_frame(h);
-    char *gauge = gauge_bytes_rest("8.9k/131k ", "\xe2\x86\x93"
-                                                 "153 ",
-                                   NULL,
-                                   NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    ASSERT_TRUE(strstr(frame, "\xe2\x9a\xa1\xef\xb8\x8e") == NULL);
-    harness_submit(h, "/context");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "context: session 1 round, 8,936 input / 153 "
-                            "output tokens") != NULL);
-    ASSERT_TRUE(strstr(out, "context: session cache: not reported") != NULL);
-
-    /* Round 2: 9088 / 11322 = 80.3 %. */
-    harness_submit(h, "two");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = render_frame(h);
-    gauge = gauge_bytes_rest("11.3k/131k ", "\xe2\x86\x93"
-                                            "317 ",
-                             "\xe2\x9a\xa1\xef\xb8\x8e"
-                             "80.3% ",
-                             NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-
-    /* Round 3: a miss (0 read) joins the base => 9088 / 21322 = 42.6 %,
-     * cumulative, and the write count shows as an absolute number. */
-    harness_submit(h, "three");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = render_frame(h);
-    gauge = gauge_bytes_rest("10k/131k ", "\xe2\x86\x93"
-                                          "417 ",
-                             "\xe2\x9a\xa1\xef\xb8\x8e"
-                             "42.6% ",
-                             NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    harness_submit(h, "/context");
-    out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "context: session 3 rounds, 30,258 input / 417 "
-                            "output tokens") != NULL);
-    ASSERT_TRUE(strstr(out, "context: session cache read 9,088 tokens "
-                            "(42.6% of the 21,322 input)") != NULL);
-    ASSERT_TRUE(strstr(out, "context: session cache write 2,048 tokens") != NULL);
-}
-
-/* The ↓ field appears only once a round has REPORTED output — and a
- * reported 0 is a report, not an unknown. The two halves of that rule are
- * one test because they are the same latch: a usage object that omits
- * completion_tokens leaves the ledger's output side unseen (no marker),
- * and one that carries a 0 latches it (marker, reading "0").
- *
- * The cache rate rides the same rounds and is INDEPENDENT: round 1
- * reports a read but no output, so the ⚡ is there while the ↓ is not —
- * which is what makes the pair a pair of conditions rather than one. */
-static void test_context_gauge_output_marker_waits_for_a_report(void)
-{
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    /* Round 1: a read count, NO completion_tokens. */
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,"
-        "\"prompt_tokens_details\":{\"cached_tokens\":500}}}\n\n"
-        "data: [DONE]\n\n";
-    /* Round 2: output reported, and it is 0. */
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,"
-        "\"completion_tokens\":0,\"total_tokens\":2000}}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
-
-    /* Round 1: the counts and the ⚡ rate, and no ↓ anywhere in the paint
-     * — the ledger has no output fact, and the row omits rather than
-     * printing a fabricated "↓0". */
-    harness_submit(h, "one");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = render_frame(h);
-    char *gauge = gauge_bytes_rest("1k/131k ", NULL,
-                                   "\xe2\x9a\xa1\xef\xb8\x8e"
-                                   "50.0% ",
-                                   NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    ASSERT_TRUE(strstr(frame, "\xe2\x86\x93") == NULL);
-
-    /* Round 2: completion_tokens 0 is a REPORT — the marker appears and
-     * reads 0, while the rate is unmoved (round 2 reported no read, so it
-     * joins neither cache operand). /context's exact spelling agrees on
-     * the same accessor. */
-    harness_submit(h, "two");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = render_frame(h);
-    gauge = gauge_bytes_rest("2k/131k ", "\xe2\x86\x93"
-                                         "0 ",
-                             "\xe2\x9a\xa1\xef\xb8\x8e"
-                             "50.0% ",
-                             NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    harness_submit(h, "/context");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "context: session 2 rounds, 3,000 input / 0 "
-                            "output tokens") != NULL);
-}
-
-/* The output marker's color is the TIER's business. A 16-color terminal
- * gets the spec's ANSI palette INDEX — a `36` SGR, never a 24-bit
- * sequence, which is the whole reason the tier exists — and a truecolor
- * one the spec's Cyan hex. The two are the same color under Dracula's
- * own terminal palette (the spec's AnsiCyan is #8BE9FD, Cyan's own
- * value), which is what makes the 16-color rendering an EXACT one rather
- * than a nearest-neighbour guess at a hex.
- *
- * Both tiers are driven through the real path — the same canned round on
- * a 16-color harness and then on a truecolor one — so this pins the
- * app's CHOICE of depth, not just the role's two spellings. */
-static void test_output_marker_color_follows_the_terminal_tier(void)
-{
-    /* The role itself: one color, two spellings. */
     TuiColor rgb = nm_color_gauge_output(NM_COLOR_RGB);
     TuiColor ansi = nm_color_gauge_output(NM_COLOR_16);
     ASSERT_EQ(rgb.type, TUI_COLOR_RGB);
@@ -2577,52 +2660,6 @@ static void test_output_marker_color_follows_the_terminal_tier(void)
     ASSERT_EQ(ansi.type, TUI_COLOR_ANSI16);
     ASSERT_EQ(ansi.v.ansi, NM_DRACULA_ANSI_CYAN);
     ASSERT_EQ(NM_DRACULA_ANSI_CYAN, 6); /* AnsiCyan, the spec's slot */
-
-    struct ServerScript sc;
-    script_init(&sc, 2); /* one turn per tier */
-    for (int i = 0; i < 2; i++)
-        sc.sse[i] =
-            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
-            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,"
-            "\"completion_tokens\":5,\"total_tokens\":1005,"
-            "\"prompt_tokens_details\":{\"cached_tokens\":500}}}\n\n"
-            "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-
-    /* The 16-color tier: the palette index, and the 24-bit sequence
-     * nowhere in the paint. */
-    AppHarness *h16 = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    harness_submit(h16, "hi");
-    ASSERT_EQ(harness_drive(h16, 500), 0);
-    const char *frame = render_frame(h16);
-    char *gauge = gauge_bytes_rest("1k/131k ", "\xe2\x86\x93"
-                                               "5 ",
-                                   "\xe2\x9a\xa1\xef\xb8\x8e"
-                                   "50.0% ",
-                                   NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    ASSERT_TRUE(strstr(frame, "\033[36m") != NULL); /* the index's SGR */
-    ASSERT_TRUE(strstr(frame, "\033[38;2;139;233;253m") == NULL);
-    harness_free(h16);
-
-    /* The truecolor tier: the spec's Cyan hex. */
-    AppHarness *h32 = harness_new_rgb("openrouter", "openai/gpt-oss-120b", base);
-    harness_submit(h32, "hi");
-    ASSERT_EQ(harness_drive(h32, 500), 0);
-    frame = render_frame(h32);
-    gauge = gauge_bytes_rest("1k/131k ", "\xe2\x86\x93"
-                                         "5 ",
-                             "\xe2\x9a\xa1\xef\xb8\x8e"
-                             "50.0% ",
-                             NM_COLOR_RGB);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-    ASSERT_TRUE(strstr(frame, "\033[38;2;139;233;253m") != NULL);
-    harness_free(h32);
 }
 
 /* The app's chrome carries NO background: it paints FOREGROUND roles
@@ -2650,125 +2687,6 @@ static void test_status_row_paints_no_background(void)
     AppHarness *h32 = harness_new_rgb("ollama:local", "test-model", NULL);
     frame = render_frame(h32);
     ASSERT_EQ(has_background_sgr(frame), 0);
-}
-
-/* The gauge's buffer holds the WORST its fields can print, not the worst
- * seen in practice. A long rate needs a SMALL cache base while a long
- * count needs a LARGE prompt, so driving the row past its old 64 bytes
- * takes two rounds — and every value here is a power of two, which is
- * what makes the JSON numbers land on the long exactly (a decimal past
- * 2^53 is not representable as a double, so the parse would round it and
- * the expected string would be a guess).
- *
- * The property is the COMPLETE ⚡ cluster: a field is written whole or
- * not at all, so an undersized buffer DROPS the marker. A truncated one
- * would be worse — cut before the VS15 it is two cells wide, and the
- * row's column math would reserve the wrong columns.
- *
- * The worst case is a `long`'s worst case, and `long` is 32-BIT on
- * Windows (LLP64): there the three fields cannot reach 64 bytes at all,
- * so there is nothing to trap and the test returns early. The values
- * below are 2^61/2^62, which a 32-bit long cannot hold — casting them
- * would be UB, not a smaller number. */
-static void test_context_gauge_survives_the_worst_case_counts(void)
-{
-    if (sizeof(long) < 8) {
-        /* Say so out loud: this sub-test is vacuous here, and a
-         * vacuous PASS that says nothing is how a platform difference
-         * hides. */
-        fprintf(stderr, "  (skip: a %zu-byte long cannot reach the "
-                        "buffer's old bound)\n",
-                sizeof(long));
-        return;
-    }
-
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    /* Round 1: a 1-token prompt (the rate's denominator) with a huge
-     * read, and half the output. */
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,"
-        "\"completion_tokens\":2305843009213693952,"
-        "\"prompt_tokens_details\":{\"cached_tokens\":4611686018427387904}"
-        "}}\n\n"
-        "data: [DONE]\n\n";
-    /* Round 2: the huge prompt the gauge's used count shows (2^62), and
-     * the other half of the output — the sum stays inside a long. */
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4611686018427387904,"
-        "\"completion_tokens\":2305843009213693952}}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
-
-    harness_submit(h, "one");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    harness_submit(h, "two");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-
-    /* 16 + 1 + 4 + (1+3+16) + (1+6+24) + NUL = 74 bytes: the old 64-byte
-     * buffer cannot hold it, and the ⚡ field would be refused. Tier 2
-     * (past 95 % of a known window) is the colour of a used count this
-     * far over the catalog's — and the tier's own arithmetic is a double,
-     * so it does not overflow where a long multiply would. */
-    const char *frame = render_frame(h);
-    char *gauge = gauge_bytes(
-        nm_color_gauge_warn_hot(NM_COLOR_16), "4611686018427.3M/131k ",
-        "\xe2\x86\x93"
-        "4611686018427.3M ",
-        "\xe2\x9a\xa1\xef\xb8\x8e"
-        "461168601842738790400.0% ",
-        NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(gauge);
-}
-
-/* The gauge's tier tracks how full the window is: Orange past ~85 % of a
- * KNOWN limit, Red past ~95 % (Comment at rest). The window is the
- * catalog's (openrouter's openai/gpt-oss-120b, 131072 — the same shipped row the two
- * gauge tests above resolve), so the tiers are exercised through the real
- * path, not a pushed fixture. */
-static void test_context_gauge_warns_near_the_limit(void)
-{
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":115000,"
-        "\"completion_tokens\":1,\"total_tokens\":115001}}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":126000,"
-        "\"completion_tokens\":1,\"total_tokens\":126001}}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
-
-    harness_submit(h, "one");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = render_frame(h);
-    char *warn =
-        gauge_bytes(nm_color_gauge_warn(NM_COLOR_16), "115k/131k ", "\xe2\x86\x93"
-                                                                    "1 ",
-                    NULL, NM_COLOR_16);
-    ASSERT_NOT_NULL(warn);
-    ASSERT_TRUE(strstr(frame, warn) != NULL);
-    free(warn);
-
-    harness_submit(h, "two");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = render_frame(h);
-    char *hot = gauge_bytes(nm_color_gauge_warn_hot(NM_COLOR_16), "126k/131k ",
-                            "\xe2\x86\x93"
-                            "2 ",
-                            NULL, NM_COLOR_16);
-    ASSERT_TRUE(strstr(frame, hot) != NULL);
-    free(hot);
 }
 
 /* ---------------------------------------------------------------- */
@@ -2915,105 +2833,133 @@ static void test_status_row_identity_dropped_when_short(void)
     free(row);
 }
 
-/* Status row credit cluster for all five ladders */
-static void test_status_row_credit_ladders(void)
+/* The credit cluster's per-provider DATA: the same gesture (one provider
+ * whose store carries these brackets, then read the row's right-hand
+ * cells) with the vocabulary each provider reports in. A row states what
+ * the wire filled in and the cells that must follow, in order, each with
+ * the colour it carries. */
+typedef struct
+{
+    const char *provider, *model;
+    NmProviderId id;
+    NmCreditBracket br[2];
+    int n_br;
+    const char *cell[2]; /* the expected cells, in order */
+    int hot[2];          /* 1: that cell carries the hot colour */
+    int n_cells;
+    int gauge; /* the row also carries the at-rest gauge */
+} CreditLadderCase;
+
+static void credit_ladder_run(const CreditLadderCase *c)
 {
     nm_credits_reset();
-    AppHarness *h = harness_new("ollama:cloud", "kimi-k3", NULL);
-    /* 1. Ollama Cloud: $13.23/$60 */
-    NmCredits *cr = nm_credits_get(NM_PROVIDER_OLLAMA);
-    cr->brackets[0].unit = NM_CREDIT_USD;
-    cr->brackets[0].window = NM_CREDIT_PURSE;
-    cr->brackets[0].state = NM_CREDIT_KNOWN;
-    cr->brackets[0].value = 13.23;
-    cr->brackets[0].limit = 60.0;
+    AppHarness *h = harness_new(c->provider, c->model, NULL);
+    NmCredits *cr = nm_credits_get(c->id);
+    for (int i = 0; i < c->n_br; i++)
+        cr->brackets[i] = c->br[i];
     tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
+
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *row = frame_status_row(frame, prompt);
+    ASSERT_NOT_NULL(row);
     TuiColor base = nm_color_credit(NM_COLOR_16);
-    ASSERT_NOT_NULL(row);
-    const char *ollama_texts[1] = { "$13.23/$60 " };
-    ASSERT_TRUE(row_has_cells(row, &base, ollama_texts, 1));
+    TuiColor hot = nm_color_gauge_warn_hot(NM_COLOR_16);
+    const TuiColor colors[2] = { c->hot[0] ? hot : base,
+                                 c->hot[1] ? hot : base };
+    ASSERT_TRUE(row_has_cells(row, colors, c->cell, (size_t)c->n_cells));
+    if (c->gauge) {
+        char *g = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
+        ASSERT_TRUE(strstr(row, g) != NULL);
+        free(g);
+    }
     free(prompt);
     free(row);
-    harness_free(h);
+}
 
-    /* 2. OpenRouter: $7.71 */
-    h = harness_new("openrouter", "qwen3-coder", NULL);
-    cr = nm_credits_get(NM_PROVIDER_OPENROUTER);
-    cr->brackets[0].unit = NM_CREDIT_USD;
-    cr->brackets[0].window = NM_CREDIT_PURSE;
-    cr->brackets[0].state = NM_CREDIT_KNOWN;
-    cr->brackets[0].value = 7.71;
-    cr->brackets[0].limit = -1;
-    tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    const char *or_texts[1] = { "$7.71 " };
-    ASSERT_TRUE(row_has_cells(row, &base, or_texts, 1));
-    free(prompt);
-    free(row);
-    harness_free(h);
+static const CreditLadderCase credit_ladder_cases[] = {
+    /* Ollama Cloud: a purse with a ceiling — dollars in, dollars out. */
+    { .provider = "ollama:cloud",
+      .model = "kimi-k3",
+      .id = NM_PROVIDER_OLLAMA,
+      .br = { { .unit = NM_CREDIT_USD,
+                .window = NM_CREDIT_PURSE,
+                .state = NM_CREDIT_KNOWN,
+                .value = 13.23,
+                .limit = 60.0 } },
+      .n_br = 1,
+      .cell = { "$13.23/$60 " },
+      .n_cells = 1 },
 
-    /* 3. OpenCode Go: 100%·5h 74%·w */
-    h = harness_new("opencode:go", "deepseek", NULL);
-    cr = nm_credits_get(NM_PROVIDER_OPENCODE);
-    cr->brackets[0].unit = NM_CREDIT_PERCENT;
-    cr->brackets[0].window = NM_CREDIT_ROLLING_5H;
-    cr->brackets[0].state = NM_CREDIT_KNOWN;
-    cr->brackets[0].value = 100.0;
-    cr->brackets[0].limit = 100.0;
-    cr->brackets[1].unit = NM_CREDIT_PERCENT;
-    cr->brackets[1].window = NM_CREDIT_WEEK;
-    cr->brackets[1].state = NM_CREDIT_KNOWN;
-    cr->brackets[1].value = 74.0;
-    cr->brackets[1].limit = 100.0;
-    tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    const TuiColor two_base[2] = { base, base };
-    const char *go_texts[2] = { "100%\xc2\xb7"
-                                "5h ",
-                                "74%\xc2\xb7"
-                                "w " };
-    ASSERT_TRUE(row_has_cells(row, two_base, go_texts, 2));
-    free(prompt);
-    free(row);
-    harness_free(h);
+    /* OpenRouter: a purse with no ceiling — the figure alone. */
+    { .provider = "openrouter",
+      .model = "qwen3-coder",
+      .id = NM_PROVIDER_OPENROUTER,
+      .br = { { .unit = NM_CREDIT_USD,
+                .window = NM_CREDIT_PURSE,
+                .state = NM_CREDIT_KNOWN,
+                .value = 7.71,
+                .limit = -1 } },
+      .n_br = 1,
+      .cell = { "$7.71 " },
+      .n_cells = 1 },
 
-    /* 4. OpenCode Zen: cr! in red */
-    h = harness_new("opencode:zen", "deepseek", NULL);
-    cr = nm_credits_get(NM_PROVIDER_OPENCODE_ZEN);
-    cr->brackets[0].state = NM_CREDIT_EXHAUSTED;
-    tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    const TuiColor hot[1] = { nm_color_gauge_warn_hot(NM_COLOR_16) };
-    const char *zen_texts[1] = { "cr! " };
-    ASSERT_TRUE(row_has_cells(row, hot, zen_texts, 1));
-    free(prompt);
-    free(row);
-    harness_free(h);
+    /* OpenCode Go: two PERCENT windows, each tagged with the window it
+     * measures. */
+    { .provider = "opencode:go",
+      .model = "deepseek",
+      .id = NM_PROVIDER_OPENCODE,
+      .br = { { .unit = NM_CREDIT_PERCENT,
+                .window = NM_CREDIT_ROLLING_5H,
+                .state = NM_CREDIT_KNOWN,
+                .value = 100.0,
+                .limit = 100.0 },
+              { .unit = NM_CREDIT_PERCENT,
+                .window = NM_CREDIT_WEEK,
+                .state = NM_CREDIT_KNOWN,
+                .value = 74.0,
+                .limit = 100.0 } },
+      .n_br = 2,
+      .cell = { "100%\xc2\xb7"
+                "5h ",
+                "74%\xc2\xb7"
+                "w " },
+      .n_cells = 2 },
 
-    /* 5. Ollama Local: unmetered, no credit cluster */
-    h = harness_new("ollama:local", "qwen3", NULL);
-    tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(row, gauge) != NULL);
-    free(gauge);
-    free(prompt);
-    free(row);
+    /* OpenCode Zen: an exhausted window is a hot-coloured "cr!" — the
+     * row's one cell that is not a number. The vocabulary is the
+     * provider's own (opencode_zen_init_brackets: a zen purse with no
+     * balance API), and a refusal proves it with no figure at all. */
+    { .provider = "opencode:zen",
+      .model = "deepseek",
+      .id = NM_PROVIDER_OPENCODE_ZEN,
+      .br = { { .unit = NM_CREDIT_ZEN,
+                .window = NM_CREDIT_PURSE,
+                .kind = NM_CREDIT_LEFT,
+                .state = NM_CREDIT_EXHAUSTED,
+                .limit = -1,
+                .percent_used = -1 } },
+      .n_br = 1,
+      .cell = { "cr! " },
+      .hot = { 1 },
+      .n_cells = 1 },
+
+    /* Ollama Local: unmetered, so no credit cluster at all — the row is
+     * its gauge and the rule. */
+    { .provider = "ollama:local",
+      .model = "qwen3",
+      .id = NM_PROVIDER_OLLAMA,
+      .n_br = 0,
+      .n_cells = 0,
+      .gauge = 1 },
+};
+
+static void test_status_row_credit_ladders(void)
+{
+    for (size_t i = 0;
+         i < sizeof(credit_ladder_cases) / sizeof(credit_ladder_cases[0]);
+         i++)
+        credit_ladder_run(&credit_ladder_cases[i]);
 }
 
 /* The row narrows CELL BY CELL, in the rank's order: the middle window
@@ -7871,91 +7817,66 @@ static void test_img_attach_shows_the_image_when_supported(void)
     ASSERT_EQ(count_image_apc(out), 2);
 }
 
-/* read_file on an image: the tool panel names it,
- * and the image renders under that panel through the ONE pipeline —
- * the same markdown block /image posts, the same profile ladder. */
-static void test_tool_read_file_image_renders_under_the_panel(void)
+/* The `read_file` image family: one canned turn whose tool call reads a
+ * PNG, and what the app makes of the result. The differences between the
+ * cases are the terminal's graphics gate and the model's vision — never
+ * the tool — so a case is that state plus what the transcript must then
+ * carry. */
+typedef struct
 {
-    const char *png = chat_png_fixture("nm-chat-tool-img.png");
+    const char *file; /* the PNG fixture's name */
+    const char *lead; /* content the model streams before the call */
+    int resolve;      /* resolve the terminal profile at all */
+    int kitty;        /* ... and say it takes kitty graphics */
+    const char *provider, *model;
+    int apc;                   /* kitty payloads expected (-1: do not count) */
+    int wire_parts;            /* the fan-out put an image part on the wire */
+    const char *answer;        /* the round's closing answer */
+    const char *warn;          /* the note the app adds, if any */
+    const char *const *absent; /* bytes the output must not carry */
+} ToolImageCase;
 
-    char sse0[1200];
-    snprintf(sse0, sizeof(sse0),
-             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"id\":\"call_img\",\"type\":\"function\",\"function\":"
-             "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
-             "\\\"}\"}}]}}]}\n\n"
-             "data: [DONE]\n\n",
-             png);
-
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    sc.sse[0] = sse0;
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
-
-    /* A graphics terminal: the image renders (kitty APC). */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 1;
-
-    harness_submit(h, "look at this");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    /* the panel names the image (alt · format · dims · size) ... */
-    const char *named = strstr(out, "[image] nm-chat-tool-img.png — PNG 64x32");
-    const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
-    ASSERT_NOT_NULL(named);
-    ASSERT_NOT_NULL(apc);
-    ASSERT_TRUE(named < apc); /* the image lands under its own panel */
-    ASSERT_EQ(count_image_apc(out), 1);
-    /* the fan-out rode the wire as a parts array (the synthetic user
-     * message), and the answer follows the block */
-    ASSERT_TRUE(strstr(greq(sc.ts), "\"type\":\"image_url\"") != NULL);
-    ASSERT_TRUE(strstr(out, "i see it") != NULL);
-}
-
-/* The draft §4 repro: the model streams content text, THEN calls
- * read_file on a PNG. The image must reach the terminal as its own
- * explicit unit. Before the image-unit seam the image line was posted
- * as TEXT after a non-blank content line: the classifier saw a
- * paragraph in progress and committed ~the whole base64 payload into
- * the transcript as literal text. */
-static void test_tool_image_after_streamed_text_never_commits_payload(void)
+static void tool_image_run(const ToolImageCase *c)
 {
-    const char *png = chat_png_fixture("nm-chat-tool-img-after-text.png");
+    const char *png = chat_png_fixture(c->file);
 
+    /* The tool call, with the model's own text ahead of it when the case
+     * streams some: a paragraph already in progress is what used to turn
+     * the image into committed TEXT. */
+    char lead[128];
+    lead[0] = '\0';
+    if (c->lead)
+        snprintf(lead, sizeof(lead),
+                 "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n",
+                 c->lead);
     char sse0[1400];
     snprintf(sse0, sizeof(sse0),
-             "data: {\"choices\":[{\"delta\":{\"content\":\"Let me read "
-             "that.\"}}]}\n\n"
+             "%s"
              "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
              "\"id\":\"call_img\",\"type\":\"function\",\"function\":"
              "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
              "\\\"}\"}}]}}]}\n\n"
              "data: [DONE]\n\n",
-             png);
+             lead, png);
+    char sse1[256];
+    snprintf(sse1, sizeof(sse1),
+             "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n"
+             "data: [DONE]\n\n",
+             c->answer);
 
     struct ServerScript sc;
     script_init(&sc, 2);
     sc.sse[0] = sse0;
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
-        "data: [DONE]\n\n";
+    sc.sse[1] = sse1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
-
-    /* A graphics terminal: the image renders (kitty APC). */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 1;
+    AppHarness *h = harness_new_port(c->provider, c->model, sc.port);
+    if (c->resolve) {
+        h->rt->probe_state = 3;
+        h->rt->profile.resolved = 1;
+        h->rt->profile.kitty_graphics = c->kitty;
+        h->rt->profile.iterm2_images = 0;
+    }
 
     harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -7963,112 +7884,103 @@ static void test_tool_image_after_streamed_text_never_commits_payload(void)
     tui_runtime_flush(h->rt);
 
     const char *out = harness_read(h);
-    /* the model's text committed as its own block ... */
-    const char *text = strstr(out, "Let me read that.");
-    ASSERT_NOT_NULL(text);
-    /* ... the image rendered exactly once, BELOW that text ... */
-    const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
-    ASSERT_NOT_NULL(apc);
-    ASSERT_TRUE(text < apc);
-    ASSERT_EQ(count_image_apc(out), 1);
-    /* ... and the payload NEVER reached the transcript as the markdown
-     * data URL (the old failure committed it as paragraph text). The
-     * kitty APC legitimately carries base64, so the check is the
-     * data-URL text form, not a bare base64 substring. */
-    ASSERT_TRUE(strstr(out, "data:image/png;base64,") == NULL);
-    ASSERT_TRUE(strstr(out, "![") == NULL);
-    ASSERT_TRUE(strstr(out, "i see it") != NULL);
+    /* The panel names the image (alt · format · dims · size) whatever the
+     * terminal can do with it: it is the record. */
+    char panel[320];
+    snprintf(panel, sizeof(panel), "[image] %s \xe2\x80\x94 PNG 64x32",
+             c->file);
+    const char *named = strstr(out, panel);
+    ASSERT_NOT_NULL(named);
+    if (c->apc >= 0) {
+        ASSERT_EQ(count_image_apc(out), (size_t)c->apc);
+        if (c->apc > 0) {
+            /* The image lands UNDER its own panel, exactly once. */
+            const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
+            ASSERT_NOT_NULL(apc);
+            ASSERT_TRUE(named < apc);
+            if (c->lead) {
+                const char *text = strstr(out, c->lead);
+                ASSERT_NOT_NULL(text);
+                ASSERT_TRUE(text < apc);
+            }
+        }
+    }
+    if (c->wire_parts)
+        ASSERT_TRUE(strstr(greq(sc.ts), "\"type\":\"image_url\"") != NULL);
+    if (c->warn)
+        ASSERT_TRUE(strstr(out, c->warn) != NULL);
+    for (const char *const *a = c->absent; a && *a; a++)
+        ASSERT_TRUE(strstr(out, *a) == NULL);
+    ASSERT_TRUE(strstr(out, c->answer) != NULL);
 }
 
-/* The same round on a terminal that cannot take the image: nothing is
- * posted, the panel's result line IS the record, and there is no marker
- * duplication (unlike /image, there is no later submit echo to carry
- * one). */
-static void test_tool_read_file_image_degrades_to_the_panel_line(void)
+static const char *const g_no_data_url[] = { "data:image/png;base64,", "![",
+                                             NULL };
+
+static const ToolImageCase tool_image_cases[] = {
+    /* A graphics terminal: the image renders (kitty APC) at the panel,
+     * the fan-out rode the wire as a parts array (the synthetic user
+     * message), and the answer follows the block. */
+    { .file = "nm-chat-tool-img.png",
+      .resolve = 1,
+      .kitty = 1,
+      .provider = "ollama:local",
+      .model = "test-model",
+      .apc = 1,
+      .wire_parts = 1,
+      .answer = "i see it" },
+
+    /* The draft §4 repro: the model streams content text, THEN calls
+     * read_file on a PNG. The image must reach the terminal as its own
+     * explicit unit — before the image-unit seam the image line was
+     * posted as TEXT after a non-blank content line, so the classifier
+     * saw a paragraph in progress and committed ~the whole base64
+     * payload into the transcript as literal text. The kitty APC
+     * legitimately carries base64, so the check is the data-URL text
+     * form, not a bare base64 substring. */
+    { .file = "nm-chat-tool-img-after-text.png",
+      .lead = "Let me read that.",
+      .resolve = 1,
+      .kitty = 1,
+      .provider = "ollama:local",
+      .model = "test-model",
+      .apc = 1,
+      .answer = "i see it",
+      .absent = g_no_data_url },
+
+    /* A resolved profile with NO graphics support: nothing is posted,
+     * the panel's result line IS the record, and there is no marker
+     * duplicated under it (unlike /image, there is no later submit echo
+     * to carry one). */
+    { .file = "nm-chat-tool-img-dumb.png",
+      .resolve = 1,
+      .kitty = 0,
+      .provider = "ollama:local",
+      .model = "test-model",
+      .apc = 0,
+      .answer = "i see it",
+      .absent = (const char *const[]){ "no graphics support", NULL } },
+
+    /* A text-only model: the image is still attached and fanned out (the
+     * wire takes it; the provider strips it), and the app says so.
+     * deepseek-v4-pro is text-only in the offline catalog (the shipped
+     * table is models.dev's snapshot — the model is picked from the ones
+     * it carries today). */
+    { .file = "nm-chat-tool-img-warn.png",
+      .provider = "opencode:go",
+      .model = "deepseek-v4-pro",
+      .apc = -1,
+      .answer = "blind answer",
+      .warn = "note: deepseek-v4-pro is text-only \xe2\x80\x94 the provider "
+              "strips the image read_file attached" },
+};
+
+static void test_tool_read_file_image(void)
 {
-    const char *png = chat_png_fixture("nm-chat-tool-img-dumb.png");
-
-    char sse0[1200];
-    snprintf(sse0, sizeof(sse0),
-             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"id\":\"call_img\",\"type\":\"function\",\"function\":"
-             "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
-             "\\\"}\"}}]}}]}\n\n"
-             "data: [DONE]\n\n",
-             png);
-
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    sc.sse[0] = sse0;
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
-
-    /* A resolved profile with NO graphics support: the gate says no. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 0;
-    h->rt->profile.iterm2_images = 0;
-
-    harness_submit(h, "look at this");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    /* the panel line is the record ... */
-    ASSERT_TRUE(strstr(out, "[image] nm-chat-tool-img-dumb.png — PNG 64x32") !=
-                NULL);
-    /* ... nothing rendered, and no marker duplicated under it */
-    ASSERT_EQ(count_image_apc(out), 0);
-    ASSERT_TRUE(strstr(out, "no graphics support") == NULL);
-    ASSERT_TRUE(strstr(out, "i see it") != NULL);
+    for (size_t i = 0;
+         i < sizeof(tool_image_cases) / sizeof(tool_image_cases[0]); i++)
+        tool_image_run(&tool_image_cases[i]);
 }
-
-/* A text-only model: the image is still attached and fanned out (the
- * wire takes it; the provider strips it), and the app says so. */
-static void test_tool_read_file_image_text_only_model_warns(void)
-{
-    const char *png = chat_png_fixture("nm-chat-tool-img-warn.png");
-
-    char sse0[1200];
-    snprintf(sse0, sizeof(sse0),
-             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"id\":\"call_img\",\"type\":\"function\",\"function\":"
-             "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
-             "\\\"}\"}}]}}]}\n\n"
-             "data: [DONE]\n\n",
-             png);
-
-    struct ServerScript sc;
-    script_init(&sc, 2);
-    sc.sse[0] = sse0;
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"blind answer\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    /* deepseek-v4-pro: the offline catalog says text-only (the
-     * shipped table is models.dev's snapshot — the model is picked
-     * from the ones it carries today). */
-    AppHarness *h = harness_new("opencode:go", "deepseek-v4-pro", base);
-
-    harness_submit(h, "look at this");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "note: deepseek-v4-pro is text-only — the "
-                            "provider strips the image read_file attached") !=
-                NULL);
-}
-
 /* ---------------------------------------------------------------- */
 /* Imagegen: a model-generated image renders                           */
 /* through the one IMAGE-block pipeline                                */
@@ -10064,7 +9976,7 @@ int main(void)
     RUN_TEST(test_spinner_glyphs_are_one_cell);
     RUN_TEST(test_streaming_frame_shows_tail_and_spinner);
     RUN_TEST(test_output_marker_is_one_cell_under_every_model);
-    RUN_TEST(test_context_gauge_unknown_reads_as_dash);
+    RUN_TEST(test_context_gauge);
     RUN_TEST(test_multiline_input_continuation_aligns_under_prompt);
     RUN_TEST(test_long_prompt_soft_wraps_at_the_terminal_width);
     RUN_TEST(test_tall_paste_is_capped_to_the_screen);
@@ -10079,13 +9991,8 @@ int main(void)
     RUN_TEST(test_effort_command_refused_without_levels);
     RUN_TEST(test_config_shows_and_sets_the_effort);
     RUN_TEST(test_paste_lands_as_text_with_newlines);
-    RUN_TEST(test_context_gauge_reports_usage_and_limit);
-    RUN_TEST(test_context_gauge_cache_rate_is_cumulative);
-    RUN_TEST(test_context_gauge_output_marker_waits_for_a_report);
-    RUN_TEST(test_output_marker_color_follows_the_terminal_tier);
+    RUN_TEST(test_output_marker_role_spellings);
     RUN_TEST(test_status_row_paints_no_background);
-    RUN_TEST(test_context_gauge_survives_the_worst_case_counts);
-    RUN_TEST(test_context_gauge_warns_near_the_limit);
     RUN_TEST(test_status_row_identity_follows_model);
     RUN_TEST(test_status_row_identity_follows_provider);
     RUN_TEST(test_status_row_identity_no_model);
@@ -10180,10 +10087,7 @@ int main(void)
     RUN_TEST(test_model_picker_table);
     RUN_TEST(test_model_picker_sees_past_the_old_row_cap);
     RUN_TEST(test_recv_image_after_text_opens_its_own_block);
-    RUN_TEST(test_tool_read_file_image_renders_under_the_panel);
-    RUN_TEST(test_tool_image_after_streamed_text_never_commits_payload);
-    RUN_TEST(test_tool_read_file_image_degrades_to_the_panel_line);
-    RUN_TEST(test_tool_read_file_image_text_only_model_warns);
+    RUN_TEST(test_tool_read_file_image);
     RUN_TEST(test_img_text_only_model_warns);
     RUN_TEST(test_img_pending_dropped_on_provider_switch);
     RUN_TEST(test_job_cap_fits_the_fd_budget);
