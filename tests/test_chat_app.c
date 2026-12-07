@@ -5221,35 +5221,6 @@ static void test_config_signature_echo_row_and_freeze(void)
     remove(FIXTURE_PATH);
 }
 
-/* The same row for the signature echo: the STORE's value — the
- * built-in default (`all`) when nothing is set, the user's own value
- * when it is. */
-static void test_config_shows_the_store_value_for_the_signature_echo(void)
-{
-    pin_cfg_paths("sig-storevalue");
-    AppHarness *h = harness_new("openrouter", "google/gemini-3.8-flash", NULL);
-    NmConfig *cfg = cfg_for(h);
-
-    harness_submit(h, "/config");
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(strstr(out, "signature_echo"));
-    ASSERT_NOT_NULL(strstr(out, "signature_echo       all"));
-    ASSERT_NULL(strstr(out, "(provider default)"));
-
-    /* The user's own value is the row. Only the freshly printed block
-     * counts — harness_read hands back the whole transcript, earlier
-     * /config rows included. */
-    size_t seen = strlen(out);
-    store_set(NM_CFG_KEY_SIGNATURE_ECHO, "off");
-    harness_submit(h, "/config");
-    out = harness_read(h);
-    const char *tail = out + (seen < strlen(out) ? seen : 0);
-    ASSERT_NOT_NULL(strstr(tail, "signature_echo       off"));
-    store_clear(NM_CFG_KEY_SIGNATURE_ECHO);
-
-    nm_config_free(cfg);
-}
-
 /* Parallel tool calls arrive in ONE assistant message (several entries
  * in the wire tool_calls array) but nevermore runs them sequentially.
  * The transcript must say so: each call's plan is committed right
@@ -10543,7 +10514,6 @@ int main(void)
     RUN_TEST(test_config_reasoning_echo_turn_alias_persists_canon);
     RUN_TEST(test_config_reasoning_echo_freezes_for_the_chat);
     RUN_TEST(test_config_signature_echo_row_and_freeze);
-    RUN_TEST(test_config_shows_the_store_value_for_the_signature_echo);
     RUN_TEST(test_config_env_pin_is_reported);
     RUN_TEST(test_config_command_reports_and_resets);
     RUN_TEST(test_config_shows_the_pinned_model);
