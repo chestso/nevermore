@@ -240,6 +240,14 @@ static NmTsServer *chat_server_start(struct ServerScript *sc)
     return sc->ts;
 }
 
+/* The scripted round's initializer: zeroed, with its round count. A
+ * test sets delay_us / paced / stall_at_end after it. */
+static void script_init(struct ServerScript *sc, int n_rounds)
+{
+    memset(sc, 0, sizeof(*sc));
+    sc->n_rounds = n_rounds;
+}
+
 /* Free the pump and the built replies. Wire evidence dies here: every
  * nm_ts_request read must happen BEFORE the stop. */
 static void chat_server_stop(struct ServerScript *sc)
@@ -1340,8 +1348,7 @@ static int has_background_sgr(const char *s)
 static void test_submit_echoes_and_prints_answer(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"Hello world\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -1385,7 +1392,7 @@ static void test_delta_line_continuation_is_preserved(void)
      * server's rendezvous lets the app see exactly one delta per step
      * (a handshake, not a guessed delay). */
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
+    script_init(&sc, 0);
     sc.paced = 1;
     sc.n_rounds = 1;
     sc.sse[0] =
@@ -1417,8 +1424,7 @@ static void test_delta_line_continuation_is_preserved(void)
 static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     /* Stalling round: no SSE payload at all — the app sits in
      * STREAMING state with an empty tail ("thinking"). */
     sc.sse[0] = "";
@@ -1507,8 +1513,7 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
 static void test_dot_pulses_on_a_truecolor_terminal(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalling round: the app sits in STREAMING */
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
@@ -1566,8 +1571,7 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
 static void test_submit_paints_the_handoff_frame(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalling: the turn sits in the thinking phase */
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
@@ -1609,8 +1613,7 @@ static void test_submit_paints_the_handoff_frame(void)
 static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = "";
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
@@ -1665,8 +1668,7 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
 static void test_spinner_clears_when_round_completes(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -1728,8 +1730,7 @@ static void test_spinner_glyphs_are_one_cell(void)
 static void test_streaming_frame_shows_tail_and_spinner(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     /* No [DONE] and a held connection: the stream stays open mid-turn,
      * so the app has live tail content on the frame. */
     sc.sse[0] =
@@ -2314,8 +2315,7 @@ static void test_paste_lands_as_text_with_newlines(void)
 static void test_context_gauge_reports_usage_and_limit(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     /* OpenRouter rides usage on the finish_reason chunk or a standalone
      * choices:[] chunk; either way the agent keeps the LAST report. */
     sc.sse[0] =
@@ -2409,8 +2409,7 @@ static void test_context_gauge_reports_usage_and_limit(void)
 static void test_context_gauge_cache_rate_is_cumulative(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
+    script_init(&sc, 3);
     /* No prompt_tokens_details: no read reported. */
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
@@ -2504,8 +2503,7 @@ static void test_context_gauge_cache_rate_is_cumulative(void)
 static void test_context_gauge_output_marker_waits_for_a_report(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     /* Round 1: a read count, NO completion_tokens. */
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
@@ -2581,8 +2579,7 @@ static void test_output_marker_color_follows_the_terminal_tier(void)
     ASSERT_EQ(NM_DRACULA_ANSI_CYAN, 6); /* AnsiCyan, the spec's slot */
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2; /* one turn per tier */
+    script_init(&sc, 2); /* one turn per tier */
     for (int i = 0; i < 2; i++)
         sc.sse[i] =
             "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
@@ -2686,8 +2683,7 @@ static void test_context_gauge_survives_the_worst_case_counts(void)
     }
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     /* Round 1: a 1-token prompt (the rate's denominator) with a huge
      * read, and half the output. */
     sc.sse[0] =
@@ -2738,8 +2734,7 @@ static void test_context_gauge_survives_the_worst_case_counts(void)
 static void test_context_gauge_warns_near_the_limit(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":115000,"
@@ -3582,8 +3577,7 @@ static void test_status_row_cursor_lands_on_the_input_row(void)
 static void test_busy_input_gathers_type_ahead(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalling round: STREAMING with no payload */
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
@@ -3875,8 +3869,7 @@ static void test_help_command_lists_commands(void)
 static void test_cancel_midstream_returns_to_idle(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -3908,8 +3901,7 @@ static void test_cancel_midstream_returns_to_idle(void)
 static void test_escape_cancels_the_streaming_turn(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -4032,8 +4024,7 @@ static void test_ctrl_d_deletes_at_a_nonempty_prompt_after_a_turn(void)
 static void test_tick_fires_stream_inactivity_timeout(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes at all */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -4648,8 +4639,7 @@ static void test_blank_line_inside_a_run_renders(void)
 static void test_tool_runs_async_and_spinner_ticks(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
@@ -4723,8 +4713,7 @@ static void test_tool_runs_async_and_spinner_ticks(void)
 static void test_cancel_during_tool_closes_the_block(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
@@ -4776,8 +4765,7 @@ static void test_cancel_during_tool_closes_the_block(void)
 static void test_escape_cancels_the_running_tool(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
@@ -4860,8 +4848,7 @@ static void test_search_tool_yields_to_the_loop(void)
     script_search_round(sse, sizeof(sse));
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
@@ -4917,8 +4904,7 @@ static void test_search_tool_cancels_in_flight(void)
     script_search_round(sse, sizeof(sse));
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = sse;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -4958,8 +4944,7 @@ static void test_tool_round_prints_panels(void)
     fclose(f);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_1\",\"type\":\"function\",\"function\":"
@@ -5239,8 +5224,7 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
     fclose(f);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_a\",\"type\":\"function\",\"function\":"
@@ -5324,8 +5308,7 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
 static void test_open_json_fence_before_tool_call_commits(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"Let me check.\\n\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"```json\\n\"}}]}\n\n"
@@ -5513,8 +5496,7 @@ static size_t count_transcript_line(const char *hay, const char *line)
 static void test_streaming_multiline_no_duplicate_transcript(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     /* Long completed line (committed as one run), then a
      * newline-bearing delta whose REMAINDER must stay in the live
      * tail, then more partial growth on the same line. */
@@ -5704,8 +5686,7 @@ static void test_fence_line_not_split_by_reasoning_stream_end(void)
 static void test_submit_echoes_once(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -5735,8 +5716,7 @@ static void test_submit_echoes_once(void)
 static void test_submit_does_not_finalize_status_line(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -5784,8 +5764,7 @@ static void test_submit_does_not_finalize_status_line(void)
 static void test_provider_switch_resolves_new_provider_key(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -7446,8 +7425,7 @@ static void test_external_ready_drains_background_job(void)
 static void test_interest_dedupes_active_exec_job(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_x\",\"type\":\"function\",\"function\":"
@@ -7801,8 +7779,7 @@ static void test_ps_command_column_elides_safely(void)
 static void test_exec_command_spinner_tier(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_s\",\"type\":\"function\",\"function\":"
@@ -7988,8 +7965,7 @@ static void test_image_subcommands_are_whole_words(void)
 static void test_img_submit_sends_parts_and_echoes(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"a test "
                 "image\"}}]}\n\n"
                 "data: [DONE]\n\n";
@@ -8096,8 +8072,7 @@ static size_t count_image_apc(const char *out)
 static void test_img_attach_shows_the_image_when_supported(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"a test "
                 "image\"}}]}\n\n"
                 "data: [DONE]\n\n";
@@ -8162,8 +8137,7 @@ static void test_tool_read_file_image_renders_under_the_panel(void)
              png);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
@@ -8218,8 +8192,7 @@ static void test_tool_image_after_streamed_text_never_commits_payload(void)
              png);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
@@ -8274,8 +8247,7 @@ static void test_tool_read_file_image_degrades_to_the_panel_line(void)
              png);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
@@ -8321,8 +8293,7 @@ static void test_tool_read_file_image_text_only_model_warns(void)
              png);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"blind answer\"}}]}\n\n"
@@ -8379,8 +8350,7 @@ static void test_recv_image_renders_through_image_block(void)
              url);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"now blue\"}}]}\n\n"
@@ -8441,8 +8411,7 @@ static void test_recv_image_marker_on_dumb_terminal(void)
              url);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -8505,8 +8474,7 @@ static void test_image_save_writes_the_received_image(void)
              url);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -8576,8 +8544,7 @@ static void test_image_save_without_images(void)
 static void test_session_inspects_and_saves(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     /* The round streams a reasoning trace before its answer, so the
      * save's trace passage is pinned through the WHOLE path: the canned
      * wire -> the agent -> the session -> session.c's writer. */
@@ -8950,8 +8917,7 @@ static void test_recv_image_after_text_opens_its_own_block(void)
              url);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
@@ -9258,8 +9224,7 @@ static void test_load_skill_round_shows_the_body(void)
     nm_skills_set_global_dir(fixture);
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_s\",\"type\":\"function\",\"function\":"
@@ -9467,8 +9432,7 @@ static void test_served_notice_prints_and_the_key_gates_it(void)
     pin_cfg_paths("served-notice");
 
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],"
         "\"provider\":\"Azure\",\"service_tier\":\"flex\"}\n\n"
@@ -10014,8 +9978,7 @@ static void test_mention_submit_sends_a_note(void)
 {
     const char *dir = mfx_build();
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -10149,8 +10112,7 @@ static void test_shell_line_runs_with_no_model(void)
 static void test_shell_line_waits_for_a_running_turn(void)
 {
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
+    script_init(&sc, 1);
     sc.delay_us = 1000;
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
@@ -10230,8 +10192,7 @@ static void test_shell_exchange_never_reaches_the_wire(void)
 {
     /* The control: two ordinary turns, no shell line. */
     struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    script_init(&sc, 2);
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\"}}]}\n\n"
         "data: [DONE]\n\n";
@@ -10252,8 +10213,7 @@ static void test_shell_exchange_never_reaches_the_wire(void)
 
     /* The same two turns with a shell run in between. */
     struct ServerScript sc2;
-    memset(&sc2, 0, sizeof(sc2));
-    sc2.n_rounds = 2;
+    script_init(&sc2, 2);
     sc2.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\"}}]}\n\n"
         "data: [DONE]\n\n";
