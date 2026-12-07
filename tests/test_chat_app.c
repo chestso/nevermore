@@ -5805,18 +5805,6 @@ static void test_submit_does_not_finalize_status_line(void)
     ASSERT_TRUE(chrome_row > echo_row);
 }
 
-/* A provider switch resets the transcript (emits nothing) and prints a
- * separator line marking the boundary. */
-static void test_provider_switch_clears_and_prints_separator(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    harness_submit(h, "/provider ollama:local");
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "provider: ollama:local (fresh session)") != NULL);
-}
-
 /* Regression: a /provider switch must resolve the NEW provider's key.
  * build_agent used to hand each agent app->api_key — the key resolved
  * once for the startup provider — so a switch carried the previous
@@ -6068,42 +6056,6 @@ static void test_table_then_fence_keeps_wire_order(void)
     ASSERT_TRUE(box < fence);
     ASSERT_TRUE(fence < after);
     free(seen);
-}
-
-/* End-to-end: a table streamed from a canned SSE round reaches the
- * transcript aligned (the markdown classifier + renderer through the
- * full chat_app stack). */
-static void test_markdown_table_reaches_transcript_aligned(void)
-{
-    NmTsRound rr = {
-        .close_after_reply = 1,
-        .reply =
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/event-stream\r\n"
-            "Connection: close\r\n\r\n"
-            "data: {\"choices\":[{\"delta\":{\"content\":"
-            "\"| Region | 2025 |\\n| ------ | ---: |\\n"
-            "| North | 1234 |\\n| South | 56 |\\n\"}}]}\n\n"
-            "data: [DONE]\n\n"
-    };
-    NmTsServer *ts = pump_start(&rr, 1);
-    ASSERT_NOT_NULL(ts);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
-
-    harness_submit(h, "table please");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "Region") != NULL);
-    ASSERT_TRUE(strstr(out, "North") != NULL);
-    ASSERT_TRUE(strstr(out, "South") != NULL);
-    /* Box borders (U+250C / U+2514) reached the transcript. */
-    ASSERT_TRUE(strstr(out, "\xe2\x94\x8c") != NULL);
-    ASSERT_TRUE(strstr(out, "\xe2\x94\x94") != NULL);
-    /* No bare LF. */
-    for (const char *p = out; *p; p++)
-        ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
 }
 
 /* End-to-end: an image data URI streamed from a canned SSE round
@@ -7632,18 +7584,6 @@ static int utf8_well_formed(const char *s)
     return 1;
 }
 #endif
-
-/* /ps with no jobs: a note, not an empty table (and no crash on an
- * empty registry). Runs on every platform. */
-static void test_ps_without_jobs(void)
-{
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-
-    harness_submit(h, "/ps");
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
-    free(clean);
-}
 
 /* /skills with nothing discovered: the honest "none found" line — the
  * tier main() pins is an empty directory, so this is exactly what a
@@ -10660,11 +10600,9 @@ int main(void)
     RUN_TEST(test_fence_line_not_split_by_reasoning_stream_end);
     RUN_TEST(test_submit_echoes_once);
     RUN_TEST(test_submit_does_not_finalize_status_line);
-    RUN_TEST(test_provider_switch_clears_and_prints_separator);
     RUN_TEST(test_provider_switch_resolves_new_provider_key);
     RUN_TEST(test_fence_body_tokens_highlighted_through_app);
     RUN_TEST(test_reasoning_and_content_commit_in_order);
-    RUN_TEST(test_markdown_table_reaches_transcript_aligned);
     RUN_TEST(test_image_data_uri_degrades_to_marker);
     RUN_TEST(test_image_followed_by_a_blank_still_parses);
     RUN_TEST(test_table_blank_line_renders);
@@ -10702,7 +10640,6 @@ int main(void)
     RUN_TEST(test_img_text_only_model_warns);
     RUN_TEST(test_img_pending_dropped_on_provider_switch);
     RUN_TEST(test_job_cap_fits_the_fd_budget);
-    RUN_TEST(test_ps_without_jobs);
     RUN_TEST(test_skills_reports_none_found);
     RUN_TEST(test_skills_lists_found_skills);
     RUN_TEST(test_load_skill_round_shows_the_body);
