@@ -3617,255 +3617,6 @@ static void test_quit_command_quits(void)
     ASSERT_TRUE(strstr(harness_read(h), "/quit") != NULL);
 }
 
-static void test_model_command_sets_model(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-
-    /* Arg form sets an exact catalog id. */
-    harness_submit(h, "/model gemma4:31b");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-    ASSERT_TRUE(strstr(harness_read(h), "gemma4:31b") != NULL);
-
-    /* A second identical submit does not wedge. */
-    harness_submit(h, "/model kimi-k3");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k3");
-}
-
-/* Bare /model opens the picker; the ACTIVE model is the first entry
- * and is pre-selected, so Enter-then-submit leaves it unchanged. */
-static void test_model_picker_active_first(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-
-    harness_submit(h, "/model");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "gemma4:31b") != NULL);
-    ASSERT_TRUE(strstr(frame, "beam") != NULL);
-
-    /* Enter COMPOSES the command, never applies it. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    const char *text = tui_textinput_text(nm_chat_app_textinput(h->app));
-    ASSERT_NOT_NULL(text);
-    ASSERT_STR_EQ(text, "/model gemma4:31b");
-    /* The picker composes; the agent keeps the model until submit. */
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-
-    /* Submit re-applies the same model. */
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-
-    /* Escape during a later /model leaves the model alone. */
-    harness_submit(h, "/model");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-}
-
-static void test_model_picker_selects_and_commits(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-
-    /* Bare /model: active model first, catalog after. Down to the
-     * next entry (the generated catalog's first row), Enter composes,
-     * submit commits. */
-    harness_submit(h, "/model");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model beam");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b"); /* not yet */
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "beam");
-    ASSERT_TRUE(strstr(harness_read(h), "beam") != NULL);
-}
-
-static void test_model_picker_pre_filters_by_query(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    /* /model with a query that is not an exact id: the popup opens
-     * pre-filtered (nacre's filter-as-view; the query is the stable
-     * interface). "gpt" filters out gemma4:31b; the active model is
-     * prepended and matches, so it stays first. */
-    harness_submit(h, "/model gpt-oss:120");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "gpt-oss:120b") != NULL);
-    ASSERT_TRUE(strstr(frame, "gemma4:31b") == NULL);      /* filtered out */
-    ASSERT_TRUE(strstr(frame, "\"gpt-oss:120\"") != NULL); /* query in title */
-
-    /* Escape dismisses; model untouched. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-}
-
-static void test_model_picker_enter_composes_first_match(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    harness_submit(h, "/model kimi");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model kimi-k2.6");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k2.6");
-    ASSERT_TRUE(strstr(harness_read(h), "kimi-k2.6") != NULL);
-}
-
-static void test_model_picker_no_match_prints_nothing(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    /* No match: no popup; a note prints instead; model unchanged. The
-     * status row's identity block carries the active model id, so the
-     * absence is asserted on the frame's POPUP region. */
-    harness_submit(h, "/model zzz-no-such-model");
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_TRUE(strstr(frame_popup(frame, prompt), "gpt-oss") == NULL);
-    free(prompt);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-    ASSERT_TRUE(strstr(harness_read(h), "no models") != NULL);
-}
-
-static void test_provider_popup_composes_into_input(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    /* /provider with no arg opens the registry popup; Enter
-     * COMPOSES "/provider <name>" into the input (selection =
-     * composition, submit = commit: switching rebuilds the agent
-     * and wipes the session, so a modal apply is a fat-finger
-     * session killer). The ACTIVE provider is the first entry. */
-    harness_submit(h, "/provider");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "ollama:cloud") != NULL);
-    ASSERT_TRUE(strstr(frame, "ollama:local") != NULL);
-    ASSERT_TRUE(strstr(frame, "openrouter") != NULL);
-    ASSERT_TRUE(strstr(frame, "opencode:zen") != NULL);
-
-    /* Enter on the pre-selected active entry composes it. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    const char *text = tui_textinput_text(nm_chat_app_textinput(h->app));
-    ASSERT_NOT_NULL(text);
-    ASSERT_STR_EQ(text, "/provider ollama:cloud");
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:cloud");
-
-    /* Down to the second entry, Enter composes; submit commits the
-     * switch to exactly the composed name. Clear the input first —
-     * the previous compose left its text there. */
-    tui_textinput_clear(nm_chat_app_textinput(h->app));
-    harness_submit(h, "/provider");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    text = tui_textinput_text(nm_chat_app_textinput(h->app));
-    ASSERT_NOT_NULL(text);
-    ASSERT_TRUE(strncmp(text, "/provider ", 10) == 0);
-    char name[32] = { 0 };
-    snprintf(name, sizeof(name), "%s", text + 10);
-    /* Provider NOT switched yet (selection = composition). */
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:cloud");
-
-    /* Submit commits the switch to exactly the composed name. */
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), name);
-    ASSERT_NOT_NULL(nm_provider_by_name(name));
-}
-
-static void test_provider_popup_query_pre_filters(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    harness_type(h, "/provider openr");
-    /* openr is an unknown provider NAME but a valid query: the popup
-     * pre-filters the registry; Enter composes openrouter. */
-    harness_enter(h);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "openrouter") != NULL);
-    ASSERT_TRUE(strstr(frame, "\"openr\"") != NULL);
-
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "openrouter");
-}
-
-static void test_model_validation_refuses_unknown_id(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    /* Not in the catalog: it is a QUERY, so the picker opens with no
-     * match and prints a note; the model is untouched. */
-    harness_submit(h, "/model zzz-no-such");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-    ASSERT_TRUE(strstr(harness_read(h), "no models match 'zzz-no-such'") != NULL);
-
-    /* In the catalog: set. */
-    harness_submit(h, "/model kimi-k3");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k3");
-}
-
-static void test_model_exact_escape_hatch(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    /* Exact-set escape hatch: "! " prefix sets any id without
-     * catalog validation (a local daemon may run private models
-     * the static catalog doesn't know — offline homebrew rigs). */
-    harness_submit(h, "/model ! my-private-finetune");
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "my-private-finetune");
-    ASSERT_TRUE(strstr(harness_read(h), "my-private-finetune") != NULL);
-}
-
-static void test_provider_command_switches_provider(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:cloud");
-
-    harness_submit(h, "/provider ollama:local");
-
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-    ASSERT_TRUE(strstr(harness_read(h), "ollama:local") != NULL);
-
-    /* Bare /provider opens the registry picker popup (the same
-     * truth the router reads). */
-    harness_submit(h, "/provider");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "ollama:cloud") != NULL);
-    ASSERT_TRUE(strstr(frame, "openrouter") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-
-    /* A query that matches nothing: no popup, a printed note, and
-     * the provider stays (typo can't silently switch anything). */
-    harness_submit(h, "/provider nope");
-    ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "no providers match 'nope'") != NULL);
-}
-
-static void test_help_command_lists_commands(void)
-{
-    AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-
-    harness_submit(h, "/help");
-
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "/model") != NULL);
-    ASSERT_TRUE(strstr(out, "/provider") != NULL);
-    ASSERT_TRUE(strstr(out, "/config") != NULL);
-    ASSERT_TRUE(strstr(out, "/context") != NULL);
-    ASSERT_TRUE(strstr(out, "/credits") != NULL);
-    ASSERT_TRUE(strstr(out, "/image") != NULL);
-    ASSERT_TRUE(strstr(out, "/session") != NULL);
-    ASSERT_TRUE(strstr(out, "/ps") != NULL);
-    ASSERT_TRUE(strstr(out, "/kill") != NULL);
-    ASSERT_TRUE(strstr(out, "/quit") != NULL);
-}
-
 static void test_cancel_midstream_returns_to_idle(void)
 {
     struct ServerScript sc;
@@ -8661,33 +8412,102 @@ static void test_session_commands_without_a_turn(void)
 }
 
 /* The picker's static-catalog record: the capability column, the query
- * grammar and the two refusals are ONE table here — each row is the
- * same gesture (/model <query>) whose behavior is a declaration, so
- * the rows are the test cases. A row names what the frame must show,
- * what the LIST must not show (the identity block still names the
- * active model, so an absence is asserted on the popup region), the
- * transcript's refusal note, or the compose/submit pair; the runner
- * below performs each row in a fresh harness. */
+ * grammar, the registry popup and the command outcomes are ONE table
+ * here — each row is the same gesture (`/model <query>` or `/provider
+ * <name>`) whose behavior is a declaration, so the rows are the test
+ * cases. A row names what the frame must show, what the POPUP list must
+ * not show (the identity block still names the active model, so an
+ * absence is asserted on the popup region), the transcript's note or
+ * text, or the compose/submit pair; the runner performs each row in a
+ * fresh harness. */
 #define PICKER_ACTIVE "~openai/gpt-astra-latest"
 
 typedef struct
 {
-    const char *provider;        /* harness provider (NULL = openrouter) */
-    const char *model;           /* harness model (NULL = PICKER_ACTIVE) */
-    const char *query;           /* the /model argument ("" = bare) */
-    const char *present[4];      /* whole-frame substrings */
-    const char *absent[4];       /* whole-frame substrings */
-    const char *popup_absent[2]; /* absent from the popup LIST only */
-    const char *note;            /* the transcript note (a refusal) */
-    const char *compose;         /* Enter composes this input */
-    const char *applied;         /* submit applies this model */
-    int compose_down;            /* Down before Enter (the second row) */
+    const char *provider;         /* harness provider (NULL = openrouter) */
+    const char *model;            /* harness model (NULL = PICKER_ACTIVE) */
+    const char *cmd;              /* NULL = /model, else e.g. /provider */
+    const char *query;            /* the argument (NULL = bare) */
+    const char *present[10];      /* whole-frame substrings */
+    const char *absent[6];        /* whole-frame substrings */
+    const char *popup_absent[2];  /* absent from the popup LIST only */
+    const char *note;             /* the transcript note (a refusal) */
+    const char *compose;          /* Enter composes this input */
+    const char *compose_prefix;   /* ... or an input starting with this */
+    const char *applied;          /* submit applies this model */
+    const char *applied_provider; /* submit switches to this provider */
+    const char *model_after;      /* the query sets the model directly */
+    const char *provider_after;   /* the query switches directly */
+    const char *transcript[10];   /* substrings the transcript carries */
+    int compose_down;             /* Down before Enter */
+    int escape;                   /* Escape after the frame checks */
+    int apply_compose_provider;   /* submit the composed provider name */
 } PickerCase;
 
 static const PickerCase picker_cases[] = {
+    /* The arg form sets an exact catalog id; a second submit does not
+     * wedge. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "gemma4:31b", .model_after = "gemma4:31b", .transcript = { "gemma4:31b" } },
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi-k3", .model_after = "kimi-k3" },
+
+    /* Bare /model opens the picker with the ACTIVE model first and
+     * pre-selected: Enter composes it (never applies it) and submit
+     * re-applies it; Escape on a later /model leaves the model alone. */
+    { .provider = "ollama:cloud", .model = "gemma4:31b", .present = { "gemma4:31b", "beam" }, .compose = "/model gemma4:31b", .applied = "gemma4:31b" },
+    { .provider = "ollama:cloud", .model = "gemma4:31b", .present = { "gemma4:31b", "beam" }, .escape = 1 },
+
+    /* Down to the next entry (the generated catalog's first row),
+     * Enter composes and submit commits. */
+    { .provider = "ollama:cloud", .model = "gemma4:31b", .compose_down = 1, .compose = "/model beam", .applied = "beam", .transcript = { "beam" } },
+
+    /* /model with a query that is not an exact id opens the popup
+     * PRE-FILTERED; Escape dismisses it and the model is untouched. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "gpt-oss:120", .present = { "gpt-oss:120b", "\"gpt-oss:120\"" }, .absent = { "gemma4:31b" }, .escape = 1 },
+
+    /* The first match composes, then submit commits it. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi", .compose = "/model kimi-k2.6", .applied = "kimi-k2.6", .transcript = { "kimi-k2.6" } },
+
+    /* No match: no popup, a note instead, and the model is untouched.
+     * The status row's identity block carries the active id, so the
+     * absence is asserted on the POPUP region. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "zzz-no-such-model", .popup_absent = { "gpt-oss" }, .note = "no models" },
+
+    /* /provider with no arg opens the registry popup; Enter COMPOSES
+     * "/provider <name>" and only submit commits (switching rebuilds
+     * the agent and wipes the session, so a modal apply is a
+     * fat-finger session killer). The ACTIVE provider is first. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .present = { "ollama:cloud", "ollama:local", "openrouter", "opencode:zen" }, .compose = "/provider ollama:cloud", .applied_provider = "ollama:cloud" },
+
+    /* Down to the second entry: the composed name is whatever the
+     * registry listed, and submit commits exactly that name. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .compose_down = 1, .compose_prefix = "/provider ", .apply_compose_provider = 1 },
+
+    /* openr is an unknown provider NAME but a valid query: the popup
+     * pre-filters the registry, and Enter composes openrouter. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "openr", .present = { "openrouter", "\"openr\"" }, .compose = "/provider openrouter", .applied_provider = "openrouter" },
+
+    /* Not in the catalog: it is a QUERY, so the picker opens with no
+     * match and prints a note; in the catalog, it sets. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "zzz-no-such", .note = "no models match 'zzz-no-such'" },
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi-k3", .model_after = "kimi-k3" },
+
+    /* The exact-set escape hatch: "! " sets any id without catalog
+     * validation (a local daemon may run private models). */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "! my-private-finetune", .model_after = "my-private-finetune", .transcript = { "my-private-finetune" } },
+
+    /* The arg form switches the provider; a bare /provider opens the
+     * same picker, and a query that matches nothing prints a note
+     * without switching anything. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "ollama:local", .provider_after = "ollama:local", .transcript = { "ollama:local" } },
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .present = { "ollama:cloud", "openrouter" }, .escape = 1 },
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "nope", .note = "no providers match 'nope'" },
+
+    /* /help lists every command by name. */
+    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/help", .transcript = { "/model", "/provider", "/config", "/context", "/credits", "/image", "/session", "/ps", "/kill", "/quit" } },
+
     /* The metadata column: the active image generator claims all three
-     * badges; Down+Enter composes the next row's BARE id (the meta is a
-     * separate column, never the value). */
+     * badges; Down+Enter composes the next row's BARE id (the meta is
+     * a separate column, never the value). */
     { .model = "google/gemini-3-pro-image", .query = "", .present = { "👀", "🖼️", "🔧️", "131k" }, .compose = "/model aion-labs/aion-2.0", .applied = "aion-labs/aion-2.0", .compose_down = 1 },
 
     /* cap:image lists the image generators; the active vision model is
@@ -8758,67 +8578,123 @@ static const PickerCase picker_cases[] = {
     { .query = "tag:", .note = "tag: needs a name" },
 };
 
-static void test_model_picker_capability_and_grammar(void)
+static void test_model_picker_table(void)
 {
-    for (size_t i = 0; i < sizeof(picker_cases) / sizeof(picker_cases[0]); i++) {
+    for (size_t i = 0; i < sizeof(picker_cases) / sizeof(picker_cases[0]);
+         i++) {
         const PickerCase *c = &picker_cases[i];
         const char *model = c->model ? c->model : PICKER_ACTIVE;
+        const char *provider = c->provider ? c->provider : "openrouter";
+        const char *cmd = c->cmd ? c->cmd : "/model";
         const char *q = c->query ? c->query : "";
-        AppHarness *h = harness_new(
-            c->provider ? c->provider : "openrouter", model, NULL);
+        AppHarness *h = harness_new(provider, model, NULL);
 
-#define PICKER_CASE(cond, what)                                    \
-    do {                                                           \
-        if (!(cond)) {                                             \
-            fprintf(stderr, "  FAIL: case %zu \"%s\": %s\n", i, q, \
-                    what);                                         \
-            test_fail_count++;                                     \
-            return;                                                \
-        }                                                          \
+#define PICKER_CASE(cond, what)                                            \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "  FAIL: case %zu \"%s %s\": %s\n", i, cmd, q, \
+                    what);                                                 \
+            test_fail_count++;                                             \
+            return;                                                        \
+        }                                                                  \
     } while (0)
 
-        char query[128];
-        snprintf(query, sizeof(query), "/model%s%s", q[0] ? " " : "", q);
-        harness_submit(h, query);
+        PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
+                    "the harness model");
+        PICKER_CASE(strcmp(nm_chat_app_provider(h->app), provider) == 0,
+                    "the harness provider");
 
+        char line[256];
+        snprintf(line, sizeof(line), "%s%s%s", cmd, q[0] ? " " : "", q);
+        harness_submit(h, line);
+
+        const char *frame = render_frame(h);
+        for (int j = 0; j < 10 && c->present[j]; j++)
+            PICKER_CASE(strstr(frame, c->present[j]) != NULL,
+                        "present substring missing");
+        for (int j = 0; j < 6 && c->absent[j]; j++)
+            PICKER_CASE(strstr(frame, c->absent[j]) == NULL,
+                        "absent substring present");
+        if (c->popup_absent[0]) {
+            char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16),
+                                      "\xe2\x9d\xaf ");
+            const char *popup = frame_popup(frame, prompt);
+            for (int j = 0; j < 2 && c->popup_absent[j]; j++)
+                PICKER_CASE(strstr(popup, c->popup_absent[j]) == NULL,
+                            "active row leaked into the list");
+            free(prompt);
+        }
         if (c->note) {
             PICKER_CASE(strstr(harness_read(h), c->note) != NULL,
                         "refusal note missing");
             PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
                         "refusal moved the model");
-        } else {
-            const char *frame = render_frame(h);
-            for (int j = 0; j < 4 && c->present[j]; j++)
-                PICKER_CASE(strstr(frame, c->present[j]) != NULL,
-                            "present substring missing");
-            for (int j = 0; j < 4 && c->absent[j]; j++)
-                PICKER_CASE(strstr(frame, c->absent[j]) == NULL,
-                            "absent substring present");
-            if (c->popup_absent[0]) {
-                char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16),
-                                          "\xe2\x9d\xaf ");
-                const char *popup = frame_popup(frame, prompt);
-                for (int j = 0; j < 2 && c->popup_absent[j]; j++)
-                    PICKER_CASE(strstr(popup, c->popup_absent[j]) == NULL,
-                                "active row leaked into the list");
-                free(prompt);
-            }
-            if (c->compose) {
-                if (c->compose_down)
-                    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
-                tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-                PICKER_CASE(strcmp(tui_textinput_text(
-                                       nm_chat_app_textinput(h->app)),
-                                   c->compose) == 0,
+            PICKER_CASE(strcmp(nm_chat_app_provider(h->app), provider) == 0,
+                        "refusal moved the provider");
+        }
+        if (c->escape) {
+            tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+            PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
+                        "escape moved the model");
+            PICKER_CASE(strcmp(nm_chat_app_provider(h->app), provider) == 0,
+                        "escape moved the provider");
+        }
+        if (c->compose || c->compose_prefix) {
+            if (c->compose_down)
+                tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
+            tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
+            const char *input =
+                tui_textinput_text(nm_chat_app_textinput(h->app));
+            PICKER_CASE(input != NULL, "the composed input");
+            if (c->compose)
+                PICKER_CASE(strcmp(input, c->compose) == 0,
                             "compose mismatch");
-                if (c->applied) {
-                    harness_enter(h);
-                    PICKER_CASE(strcmp(nm_chat_app_model(h->app),
-                                       c->applied) == 0,
-                                "apply mismatch");
-                }
+            if (c->compose_prefix)
+                PICKER_CASE(strncmp(input, c->compose_prefix,
+                                    strlen(c->compose_prefix)) == 0,
+                            "compose prefix mismatch");
+            /* Selection = composition: nothing is applied before
+             * submit. */
+            if (c->applied || c->apply_compose_provider)
+                PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
+                            "compose applied the model");
+            if (c->applied_provider || c->apply_compose_provider)
+                PICKER_CASE(strcmp(nm_chat_app_provider(h->app), provider) ==
+                                0,
+                            "compose applied the provider");
+            if (c->applied) {
+                harness_enter(h);
+                PICKER_CASE(strcmp(nm_chat_app_model(h->app), c->applied) ==
+                                0,
+                            "apply mismatch");
+            } else if (c->applied_provider) {
+                harness_enter(h);
+                PICKER_CASE(strcmp(nm_chat_app_provider(h->app),
+                                   c->applied_provider) == 0,
+                            "provider apply mismatch");
+            } else if (c->apply_compose_provider) {
+                const char *name = strchr(input, ' ');
+                harness_enter(h);
+                PICKER_CASE(name != NULL &&
+                                strcmp(nm_chat_app_provider(h->app), name + 1) ==
+                                    0,
+                            "the composed provider was not applied");
+                PICKER_CASE(nm_provider_by_name(name + 1) != NULL,
+                            "the composed provider is not in the registry");
             }
         }
+        if (c->model_after)
+            PICKER_CASE(strcmp(nm_chat_app_model(h->app), c->model_after) == 0,
+                        "the model was not set");
+        if (c->provider_after)
+            PICKER_CASE(strcmp(nm_chat_app_provider(h->app),
+                               c->provider_after) == 0,
+                        "the provider was not switched");
+        for (int j = 0; j < 10 && c->transcript[j]; j++)
+            PICKER_CASE(strstr(harness_read(h), c->transcript[j]) != NULL,
+                        "transcript substring missing");
+        PICKER_CASE(nm_chat_app_state(h->app) == NM_AGENT_IDLE,
+                    "the command left the turn running");
         harness_free(h);
     }
 #undef PICKER_CASE
@@ -10374,18 +10250,6 @@ int main(void)
     RUN_TEST(test_status_row_cursor_lands_on_the_input_row);
     RUN_TEST(test_busy_input_gathers_type_ahead);
     RUN_TEST(test_quit_command_quits);
-    RUN_TEST(test_model_command_sets_model);
-    RUN_TEST(test_model_picker_active_first);
-    RUN_TEST(test_model_picker_selects_and_commits);
-    RUN_TEST(test_model_picker_pre_filters_by_query);
-    RUN_TEST(test_model_picker_enter_composes_first_match);
-    RUN_TEST(test_model_picker_no_match_prints_nothing);
-    RUN_TEST(test_provider_command_switches_provider);
-    RUN_TEST(test_provider_popup_composes_into_input);
-    RUN_TEST(test_provider_popup_query_pre_filters);
-    RUN_TEST(test_model_validation_refuses_unknown_id);
-    RUN_TEST(test_model_exact_escape_hatch);
-    RUN_TEST(test_help_command_lists_commands);
     RUN_TEST(test_config_runtime_change_writes_shadow);
     RUN_TEST(test_config_reasoning_echo_turn_alias_persists_canon);
     RUN_TEST(test_config_reasoning_echo_freezes_for_the_chat);
@@ -10464,7 +10328,7 @@ int main(void)
     RUN_TEST(test_image_save_without_images);
     RUN_TEST(test_session_inspects_and_saves);
     RUN_TEST(test_session_commands_without_a_turn);
-    RUN_TEST(test_model_picker_capability_and_grammar);
+    RUN_TEST(test_model_picker_table);
     RUN_TEST(test_model_picker_sees_past_the_old_row_cap);
     RUN_TEST(test_recv_image_after_text_opens_its_own_block);
     RUN_TEST(test_tool_read_file_image_renders_under_the_panel);
