@@ -192,7 +192,11 @@ the ROWS and what stands on them.
   budgets (`run_command_timeout`), so a worker timeout test pays that slice on
   the real clock; the PARENT's deadlines (`tool_timeout`, `searxng_timeout`,
   job windows) stay on the fake clock. `test_tool_worker` also runs a protocol
-  round-trip when invoked bare, so `make check` covers the wire.
+  round-trip when invoked bare, so `make check` covers the wire. **Building one
+  test binary does not build the worker** (`make -C build/tests
+  test_chat_app` leaves it stale or absent, and every worker-backed case then
+  fails on a turn that never leaves RUNNING_TOOL); build `test_tool_worker`
+  too, or run `make check`.
 - **The capture store dies with the server.** `nm_ts_request()` returns a
   pointer into the server's own store, which `nm_ts_stop` frees: read or copy
   the evidence BEFORE every stop, never after. The wire recorder's path read
