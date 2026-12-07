@@ -190,7 +190,23 @@ jobs:
           # nothing else), so the status row's columns there are measured
           # with kitty's own rule; test_chat_app pins the identity and
           # effort markers under it beside grid, wcwidth and uts51.
-          ref: v0.12.0
+          # v0.11.5's marker pin grows into the reconcile: v0.13.0 moves
+          # the minus key's undo onto its ctrl+shift chord and makes M-w
+          # save the region to the kill ring (a yank after it used to
+          # bring back whatever was there before), and v0.14.0 rebuilds
+          # the paint as begin → reconcile → plan → execute: the tracked
+          # terminal state is one struct, the frame's transitions are a
+          # pure function of it, and render_mode alone decides the screen
+          # buffer (`alt_screen` is DELETED — an inline frame exits the
+          # alternate buffer, and a frame that declares nothing gets it).
+          # v0.14.1 is the pin's reason: the inline plan owns the frame's
+          # row-0 carriage return, so textinput and statusline open their
+          # rows with EL alone — and the composer stopped writing that
+          # carriage return itself. Emitted bytes are unchanged (the CR
+          # changed owner, not value), so an older nacre is a frame with
+          # no column-0 anchor rather than a crash; configure's floor
+          # names it.
+          ref: v0.14.1
           path: nacre
           fetch-depth: 0
 

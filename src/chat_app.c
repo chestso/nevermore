@@ -6130,22 +6130,23 @@ static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
 
     /* The transcript is always drawn (live blocks can outlive a busy
      * state), then the input area (status row + prompt) and the popup.
-     * On an empty live region rows == 0 and this reduces to the old
-     * behavior (a bare \r + EL, no phantom row). */
+     * A live region ENDS at its last row, so this layer has to break the
+     * row; an empty one breaks nothing and the EL lands on the frame's
+     * first row, which is what keeps a phantom row out of the paint. No
+     * layer opens with a carriage return: the frame's row-0 column
+     * return is the runtime plan's (nacre 0.14.1 moved it there). */
     int rows = tui_transcript_live_rows(app->transcript, width, budget);
     tui_transcript_view(app->transcript, out, width, budget);
     if (rows > 0)
         dynamic_buffer_append_str(out, "\r\n");
-    else
-        dynamic_buffer_append_str(out, "\r");
     dynamic_buffer_append_str(out, EL_TO_END);
 
     /* The status row: DECLARED here (nacre lays it out) and painted where
      * the cursor is — the transcript's rows, then the chrome row, then
-     * the input (the input's own leading \r + EL clears its first row,
-     * exactly as the separator the input used to emit did). The composer
-     * owns the separator and the cursor offset: the component is
-     * placement-agnostic and knows no frame row of its own. */
+     * the input, which opens its first row with its own EL. The composer
+     * owns the separator between those rows and the cursor offset: the
+     * component is placement-agnostic and knows no frame row of its
+     * own. */
     compose_status(app);
     int chrome = tui_statusline_get_height(app->status);
     if (chrome > 0) {

@@ -130,6 +130,29 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
 - **Catalog caches are process-global** and a failed fetch poisons them, so
   fetch tests run before fallback tests.
 
+### Whose fact is it? nevermore's, or the dependency's
+
+A dependency's bytes are not this repo's contract, and a suite that pins them
+goes red on the dependency's schedule with no clue in the failure. The frame a
+chat_app test reads is a good example: nacre owns its framing (row separators,
+the erase that opens a row, the frame's row-0 carriage return — which changed
+owner in nacre 0.14.1 and took eleven green tests with it), while nevermore owns
+the ROWS and what stands on them.
+
+- **One block spells the framing.** `test_chat_app.c` reads every frame through
+  `frame_rows()` and the two grammar macros beside it; a component-level change
+  in nacre is one edit there, not a sweep. Transcript framing (the commit seam)
+  keeps its own tokens for the same reason. `test_proc.c`'s PTY case is the
+  other deliberate reader of nacre's bytes.
+- **Assert the declaration, not the arithmetic.** Where the row's columns land,
+  how far an elided identity is cut, when a segment is dropped: nacre's suite.
+  What nevermore declares — segment order, roles, priorities, pads, "the
+  identity yields before the chrome", "the submit frame carries no chrome" —
+  is ours, and it is asserted on rows.
+- **Read the pin as part of the test.** `configure.ac` carries nacre's floor
+  for exactly this reason, so a stale install fails at configure with the fix
+  named instead of at check with eleven mysteries.
+
 ### Servers, sockets and timing
 
 - **Never hit real APIs.** Canned servers on loopback, one scripted round per
@@ -352,6 +375,16 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
   Both symptoms mean "check the pin". The ref is a literal `ref:` at each
   checkout (linux.yml's two jobs repeat it; the wine script parses
   windows.yml's), so bump every occurrence together.
+- **nacre, the floor is in configure AND the pin.** `configure.ac` requires
+  `nacre >= 0.14.1`: the first nacre whose inline frame is planned rather than
+  assembled in place, so textinput and statusline open a row with EL alone and
+  the runtime writes the frame's row-0 carriage return. An older install
+  paints the same BYTES — the CR changed owner, not value — so nothing in the
+  app misbehaves; what breaks is any test that pins a row's frame, which is a
+  red suite with no clue in it. Hence the pkg-config floor (a version gate, one
+  line, names the fix at configure time) beside the API probe (a NEWER install
+  that dropped something this tree calls). Bump the two together: the floor
+  only means something if the pinned ref satisfies it.
 - **nacre, the version is in the compile, not the pin.** nacre bakes its version
   at its own configure time from `git describe`, so a pin names a tree and
   nothing else; a pair of freshly built trees reports old versions until both

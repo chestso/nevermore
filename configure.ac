@@ -122,13 +122,25 @@ fi
 PKG_PROG_PKG_CONFIG
 
 # nacre is required (TUI: textinput, viewport, runtime event loop)
-PKG_CHECK_MODULES([NACRE], [nacre],
+#
+# The FLOOR is a release, not a date: 0.14.1 is the first nacre whose
+# inline frame is planned rather than assembled in place — the runtime
+# owns the frame's row-0 carriage return, so textinput and statusline
+# open their rows with EL alone. An older one paints the same bytes, so
+# the mismatch is invisible in the app and visible only in the tests
+# that pin a row's frame; a version gate names it where it is cheap. The
+# API probe below keeps its job: it catches an install NEWER than the
+# floor that dropped something this tree calls.
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.14.1],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required: pkg-config found no nacre.pc.
-  nacre is a separate project — a sibling checkout built and installed on
-  its own (see README.md's Dependencies), then found through pkg-config
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.14.1): pkg-config found no
+  nacre.pc that satisfies it. nacre is a separate project — a sibling
+  checkout built and installed on its own (see README.md's Dependencies),
+  then found through pkg-config
   (PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig").
-  A distro package providing nacre.pc works the same way.])])
+  A distro package providing nacre.pc works the same way. 0.14.1 is the
+  floor because it moved the inline frame's row-0 carriage return into
+  the runtime plan.])])
 AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
 NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
 AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])
