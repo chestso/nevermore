@@ -84,10 +84,17 @@ static TEST_HELPERS_UNUSED int test_fail_count = 0;
         }                                                                   \
     } while (0)
 
+/* A suite may define TEST_AFTER_EACH() to release what a test left
+ * behind, pass or fail (an ASSERT returns early). */
+#ifndef TEST_AFTER_EACH
+#define TEST_AFTER_EACH() ((void)0)
+#endif
+
 #define RUN_TEST(fn)                      \
     do {                                  \
         int _before = test_fail_count;    \
         fn();                             \
+        TEST_AFTER_EACH();                \
         if (test_fail_count == _before) { \
             printf("  PASS: %s\n", #fn);  \
             test_pass_count++;            \

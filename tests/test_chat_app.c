@@ -57,7 +57,9 @@
 #include "colors.h"
 #include "image_bytes.h"
 #include "proc.h"
-#include "fake_clock.h" /* nm_test_clock_advance_ms (virtual deadlines) */
+#include "fake_clock.h"     /* nm_test_clock_advance_ms (virtual deadlines) */
+static void reap_all(void); /* RUN_TEST releases what a test left behind */
+#define TEST_AFTER_EACH() reap_all()
 #include "test_helpers.h"
 #include "test_net_helpers.h"
 #include "net_server.h"
@@ -129,6 +131,44 @@ static int interest_has(NmChatApp *app, intptr_t handle)
     return 0;
 }
 
+/* Whatever a test builds (harnesses, pumps, their built replies) is
+ * registered here and released after the test, pass or fail: a test
+ * frees early only when it needs the resource gone mid-way. LIFO, so a
+ * harness goes before the pump it talked to. */
+static struct
+{
+    void *p;
+    void (*fn)(void *);
+} g_reap[256];
+static int g_reap_n;
+
+static void reap_add(void *p, void (*fn)(void *))
+{
+    if (p && g_reap_n < 256) {
+        g_reap[g_reap_n].p = p;
+        g_reap[g_reap_n++].fn = fn;
+    }
+}
+
+static void reap_del(void *p)
+{
+    for (int i = 0; i < g_reap_n; i++)
+        if (g_reap[i].p == p) {
+            memmove(&g_reap[i], &g_reap[i + 1],
+                    (size_t)(g_reap_n - i - 1) * sizeof(g_reap[0]));
+            g_reap_n--;
+            return;
+        }
+}
+
+static void reap_all(void)
+{
+    while (g_reap_n > 0) {
+        g_reap_n--;
+        g_reap[g_reap_n].fn(g_reap[g_reap_n].p);
+    }
+}
+
 /* The test-side script: what the worker thread this file used to spawn
  * served, as shapes a test can read at a glance — chat_server_start
  * translates each round into a pump round (tests/net_server.[ch]).
@@ -163,6 +203,13 @@ struct ServerScript
  * serverless harness built after a stopped one never pumps a corpse. */
 static NmTsServer *g_ts;
 
+static void reap_pump(void *s)
+{
+    if (s == g_ts)
+        g_ts = NULL;
+    nm_ts_stop(s);
+}
+
 /* Translate the script and bind the pump. sc->port is filled for the
  * caller's base URL; the caller reads wire evidence through
  * nm_ts_request(sc->ts, ...) and tears down with chat_server_stop. */
@@ -179,6 +226,7 @@ static NmTsServer *chat_server_start(struct ServerScript *sc)
         sc->built[i] = nm_ts_sse_chunked(sc->sse[i], hold);
         if (!sc->built[i])
             return NULL;
+        reap_add(sc->built[i], free);
         sc->rounds[i].reply = sc->built[i];
         sc->rounds[i].chunk_events = (sc->paced || sc->delay_us) ? 1 : 0;
         sc->rounds[i].close_after_reply = !hold;
@@ -188,6 +236,7 @@ static NmTsServer *chat_server_start(struct ServerScript *sc)
         return NULL;
     sc->port = nm_ts_port(sc->ts);
     g_ts = sc->ts;
+    reap_add(sc->ts, reap_pump);
     return sc->ts;
 }
 
@@ -197,9 +246,11 @@ static void chat_server_stop(struct ServerScript *sc)
 {
     if (sc->ts == g_ts)
         g_ts = NULL;
+    reap_del(sc->ts);
     nm_ts_stop(sc->ts);
     sc->ts = NULL;
     for (int i = 0; i < 4; i++) {
+        reap_del(sc->built[i]);
         free(sc->built[i]);
         sc->built[i] = NULL;
     }
@@ -223,8 +274,10 @@ static const char *greq(NmTsServer *s)
 static NmTsServer *pump_start(const NmTsRound *rounds, int n_rounds)
 {
     NmTsServer *s = nm_ts_start(rounds, n_rounds);
-    if (s)
+    if (s) {
         g_ts = s;
+        reap_add(s, reap_pump);
+    }
     return s;
 }
 
@@ -234,6 +287,7 @@ static void pump_stop(NmTsServer *s)
 {
     if (s == g_ts)
         g_ts = NULL;
+    reap_del(s);
     nm_ts_stop(s);
 }
 
@@ -279,8 +333,11 @@ static const char *harness_read(AppHarness *h)
     return h->text;
 }
 
+static void reap_harness(void *h);
+
 static void harness_free(AppHarness *h)
 {
+    reap_del(h);
     /* The runtime owns the app (component->free). */
     if (h->rt)
         tui_runtime_free(h->rt);
@@ -288,6 +345,11 @@ static void harness_free(AppHarness *h)
         fclose(h->out);
     free(h->text);
     free(h);
+}
+
+static void reap_harness(void *h)
+{
+    harness_free(h);
 }
 
 /* The spinner's color tier comes from the terminal profile's
@@ -335,6 +397,7 @@ static AppHarness *harness_new_full(const char *provider, const char *model,
         return NULL;
     }
 
+    reap_add(h, reap_harness);
     TuiRuntimeConfig cfg = {
         .raw_mode = 0,
         .output = h->out,
@@ -377,18 +440,38 @@ static AppHarness *harness_new_full(const char *provider, const char *model,
     return h;
 }
 
+/* A harness that cannot be built is not a test failure to report per
+ * call site: nothing after it can run, so it ends the process. */
+static AppHarness *harness_must(AppHarness *h)
+{
+    if (!h) {
+        fprintf(stderr, "  FATAL: harness_new failed\n");
+        exit(1);
+    }
+    return h;
+}
+
 /* The default harness: the 16-color tier (the dot blinks). */
 static AppHarness *harness_new(const char *provider, const char *model,
                                const char *base_url)
 {
-    return harness_new_full(provider, model, base_url, 0);
+    return harness_must(harness_new_full(provider, model, base_url, 0));
+}
+
+/* A harness whose provider talks to the loopback pump on `port`. */
+static AppHarness *harness_new_port(const char *provider, const char *model,
+                                    int port)
+{
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", port);
+    return harness_new(provider, model, base);
 }
 
 /* The same harness on a truecolor terminal (the dot pulses). */
 static AppHarness *harness_new_rgb(const char *provider, const char *model,
                                    const char *base_url)
 {
-    return harness_new_full(provider, model, base_url, 1);
+    return harness_must(harness_new_full(provider, model, base_url, 1));
 }
 
 /* Type a string into the textinput (plain chars); each key is sent
@@ -576,6 +659,14 @@ static void harness_enter(AppHarness *h)
 {
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     tui_runtime_flush(h->rt);
+}
+
+/* Type a line and press Enter: the submit every command and prompt
+ * test begins with. */
+static void harness_submit(AppHarness *h, const char *s)
+{
+    harness_type(h, s);
+    harness_enter(h);
 }
 
 #ifndef _WIN32
@@ -948,11 +1039,28 @@ static const char *sgr16(NmSgrRole role, const char *text)
     return b;
 }
 
+/* Allocation failure in a test helper ends the run: nothing after it
+ * means anything, and no call site has a use for the NULL. */
+static void *must(void *p)
+{
+    if (!p) {
+        fprintf(stderr, "  FATAL: out of memory\n");
+        exit(1);
+    }
+    return p;
+}
+
+/* The frame the runtime would paint now. */
+static const char *render_frame(AppHarness *h)
+{
+    return must((void *)tui_runtime_render(h->rt));
+}
+
 static char *span_bytes(TuiColor color, const char *text)
 {
     TuiStyle s = tui_style_foreground(tui_style_new(), color);
     s.inline_ = 1;
-    return tui_style_render(&s, text);
+    return must(tui_style_render(&s, text));
 }
 
 /* The credit cluster is one span PER CELL now (each cell owns its colour
@@ -1003,15 +1111,9 @@ static char *status_row_bytes(const char *left, const char *identity)
 
     char *rule_span = span_bytes(nm_color_status_rule(NM_COLOR_16), rule_text);
     char *ident_span = span_bytes(nm_color_status_identity(NM_COLOR_16), ident_text);
-    if (!rule_span || !ident_span) {
-        free(rule_span);
-        free(ident_span);
-        return NULL;
-    }
     size_t n = strlen(rule_span) + strlen(ident_span) + 1;
-    char *row = (char *)malloc(n);
-    if (row)
-        snprintf(row, n, "%s%s", rule_span, ident_span);
+    char *row = (char *)must(malloc(n));
+    snprintf(row, n, "%s%s", rule_span, ident_span);
     free(rule_span);
     free(ident_span);
     return row;
@@ -1035,16 +1137,9 @@ static char *gauge_bytes(TuiColor tier, const char *counts, const char *out,
     char *a = span_bytes(tier, counts);
     char *b = has_out ? span_bytes(nm_color_gauge_output(depth), out) : NULL;
     char *c = has_rate ? span_bytes(tier, rate) : NULL;
-    if (!a || (has_out && !b) || (has_rate && !c)) {
-        free(a);
-        free(b);
-        free(c);
-        return NULL;
-    }
     size_t n = strlen(a) + (b ? strlen(b) : 0) + (c ? strlen(c) : 0) + 1;
-    char *row = (char *)malloc(n);
-    if (row)
-        snprintf(row, n, "%s%s%s", a, b ? b : "", c ? c : "");
+    char *row = (char *)must(malloc(n));
+    snprintf(row, n, "%s%s%s", a, b ? b : "", c ? c : "");
     free(a);
     free(b);
     free(c);
@@ -1062,6 +1157,101 @@ static char *gauge_bytes_rest(const char *counts, const char *out,
  * status row's right block and the startup banner share. */
 #define IDENT(p, m) p " \xc2\xb7 " m
 
+/* ---------------------------------------------------------------- */
+/* The frame's grammar (nacre's bytes, spelled once)                */
+/* ---------------------------------------------------------------- */
+
+/* A frame's payload is nacre's: rows separated by "\r\n", each opened by
+ * EL (ESC[K, erase to end of line). No row carries a carriage return of
+ * its own — the runtime's inline plan owns the frame's row-0 column
+ * return (nacre 0.14.1 moved it there) and both components paint at
+ * column 0. Every test below reads a frame through this block, so a
+ * nacre that reframes its payload touches these two macros and nothing
+ * else: what is asserted is the ROWS — what the app declared — not the
+ * way nacre landed them. (Transcript framing is the other seam, and it
+ * is NOT the same one: a committed row is "\r\n"-framed by the commit
+ * pass, see count_transcript_line.) */
+#define FRAME_ROW_SEP "\r\n"
+#define FRAME_ERASE   "\x1b[K"
+
+/* A frame split into its rows, in paint order, each row's framing KEPT so
+ * a row can still be matched against a styled span. */
+typedef struct FrameRows
+{
+    char *buf;  /* the frame, NULs where the separators were */
+    char **row; /* row[i] points into buf */
+    size_t n;
+} FrameRows;
+
+static FrameRows frame_rows(const char *frame)
+{
+    FrameRows f = { 0 };
+    if (!frame)
+        return f;
+    f.buf = (char *)must(strdup(frame));
+    size_t cap = 8;
+    f.row = (char **)must(malloc(cap * sizeof(*f.row)));
+    char *p = f.buf;
+    for (;;) {
+        if (f.n == cap) {
+            cap *= 2;
+            f.row = (char **)must(realloc(f.row, cap * sizeof(*f.row)));
+        }
+        f.row[f.n++] = p;
+        char *sep = strstr(p, FRAME_ROW_SEP);
+        if (!sep)
+            break;
+        *sep = '\0';
+        p = sep + sizeof(FRAME_ROW_SEP) - 1;
+    }
+    return f;
+}
+
+static void frame_rows_free(FrameRows *f)
+{
+    free(f->row);
+    free(f->buf);
+    f->row = NULL;
+    f->buf = NULL;
+    f->n = 0;
+}
+
+/* Index of the first row carrying `needle`, or -1. */
+static int frame_row_index(const FrameRows *f, const char *needle)
+{
+    for (size_t i = 0; i < f->n; i++)
+        if (strstr(f->row[i], needle))
+            return (int)i;
+    return -1;
+}
+
+/* Does the row paint any TEXT once its framing — erases and any other
+ * CSI — is stripped? An empty row is a frame that landed on the terminal
+ * and painted nothing. */
+static int frame_row_empty(const char *row)
+{
+    for (const char *p = row; *p;) {
+        if (strncmp(p, FRAME_ERASE, strlen(FRAME_ERASE)) == 0) {
+            p += strlen(FRAME_ERASE);
+            continue;
+        }
+        if (p[0] == '\033' && p[1] == '[') { /* another CSI: no text */
+            p += 2;
+            while (*p >= '0' && *p <= '9')
+                p++;
+            if (*p)
+                p++;
+            continue;
+        }
+        if (*p == '\r') {
+            p++;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 /* The frame's POPUP region: everything painted after the input's prompt
  * (the popup is the last thing the composer paints). The status row's
  * identity block carries the active model id too, so "the picker does
@@ -1075,38 +1265,39 @@ static const char *frame_popup(const char *frame, const char *prompt_span)
     return last ? last + strlen(prompt_span) : frame;
 }
 
-/* The status row as the frame paints it: the bytes between the
- * statusline's own lead and the "\r\n" the composer puts after it (the
- * input's own lead follows). NULL when the frame carries no chrome row
- * (the submit frame). Caller frees.
- *
- * The prompt span anchors it: the input's lead is the "\r\x1b[K" right
- * before the prompt, and the row's own lead is the nearest "\r" before
- * that (the row itself carries no carriage return). */
+/* The status row as the frame paints it: the row above the one the
+ * prompt opens (the composer separates them), with the row's own opening
+ * erase stripped. NULL when the frame carries no chrome row (the submit
+ * frame) — nothing above the input, or a row of framing with no text.
+ * Caller frees. */
 static char *frame_status_row(const char *frame, const char *prompt_span)
 {
-    const char *p = strstr(frame, prompt_span);
-    if (!p || p - frame < 6)
-        return NULL;
-    if (memcmp(p - 4, "\r\x1b[K", 4) != 0)
-        return NULL;
-    const char *end = p - 4;
-    if (memcmp(end - 2, "\r\n", 2) != 0)
-        return NULL; /* no chrome row: the input opens the frame's row */
-    end -= 2;
-    const char *start = end;
-    while (start > frame && start[-1] != '\r')
-        start--;
-    if (start == frame || end - start < 3)
-        return NULL;
-    start += 3; /* past the row's own "\x1b[K" (the "\r" is behind us) */
-    size_t n = (size_t)(end - start);
-    char *row = (char *)malloc(n + 1);
-    if (!row)
-        return NULL;
-    memcpy(row, start, n);
-    row[n] = '\0';
+    FrameRows f = frame_rows(frame);
+    char *row = NULL;
+    int i = frame_row_index(&f, prompt_span);
+    if (i > 0 && !frame_row_empty(f.row[i - 1])) {
+        const char *start = f.row[i - 1];
+        while (strncmp(start, FRAME_ERASE, strlen(FRAME_ERASE)) == 0)
+            start += strlen(FRAME_ERASE);
+        row = (char *)must(strdup(start));
+    }
+    frame_rows_free(&f);
     return row;
+}
+
+/* Does `span` sit on the row directly below the row that opens with
+ * `above` — the composer's own separator between the chrome and the
+ * input? Both must be findable, and the successor is what a frame
+ * asserts when it says "these are two rows, in this order". */
+static int frame_row_follows(const char *frame, const char *above,
+                             const char *span)
+{
+    FrameRows f = frame_rows(frame);
+    int a = frame_row_index(&f, above);
+    int b = frame_row_index(&f, span);
+    int ok = a >= 0 && b == a + 1;
+    frame_rows_free(&f);
+    return ok;
 }
 
 /* Does any SGR sequence in `s` set a BACKGROUND? The background spellings
@@ -1156,13 +1347,9 @@ static void test_submit_echoes_and_prints_answer(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hi there");
-    harness_enter(h);
+    harness_submit(h, "hi there");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
@@ -1176,9 +1363,6 @@ static void test_submit_echoes_and_prints_answer(void)
     ASSERT_TRUE(strstr(out, "Hello world\r\n") != NULL);
     /* The request rode the configured model. */
     ASSERT_TRUE(strstr(greq(sc.ts), "\"model\":\"test-model\"") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The "remove if too many" half: a body that ends in blank lines — here
@@ -1210,13 +1394,9 @@ static void test_delta_line_continuation_is_preserved(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "continue");
-    harness_enter(h);
+    harness_submit(h, "continue");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
@@ -1226,9 +1406,6 @@ static void test_delta_line_continuation_is_preserved(void)
      * tail-row separator — the regression is the *transcript* split,
      * which would print "world" as the start of the next line). */
     ASSERT_TRUE(strstr(out, "Hello \r\nworld") == NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Regression (bugs/streaming-dupes-and-cursor-move-to-top-of-terminal.md):
@@ -1248,13 +1425,9 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
     /* One step: this round never sends a payload, so the payload-wait
      * pump would just spin out its budget. */
     harness_single_step(h);
@@ -1263,11 +1436,11 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
 
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_EQ(nm_chat_app_tail_len(h->app), 0u);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
-    /* The frame's first row is the spinner itself: no leading
-     * line separator (the phantom row). */
-    ASSERT_TRUE(strncmp(frame, "\r\n", 2) != 0);
+    const char *frame = render_frame(h);
+    /* The frame's first row is the spinner itself: the app paints no
+     * leading empty row (the phantom row). */
+    FrameRows rows = frame_rows(frame);
+    ASSERT_TRUE(rows.n > 0 && !frame_row_empty(rows.row[0]));
     /* The busy frame carries the INPUT AREA: its status row (the
      * spinner's glyph in its own color, the context gauge with no usage
      * and no known limit yet, the separator rule filling the row, and
@@ -1280,13 +1453,12 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *rule = status_row_bytes("\xc2\xb7 -/- \xe2\x9c\xa7- ",
                                   IDENT("ollama:local", "test-model"));
-    ASSERT_NOT_NULL(glyph);
-    ASSERT_NOT_NULL(gauge);
-    ASSERT_NOT_NULL(prompt);
-    ASSERT_NOT_NULL(rule);
     ASSERT_TRUE(strstr(frame, glyph) != NULL);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     ASSERT_TRUE(strstr(frame, prompt) != NULL);
+    /* The spinner's row IS frame row 0 — the busy frame's first paint,
+     * with no separator ahead of it. */
+    ASSERT_EQ(frame_row_index(&rows, glyph), 0);
     /* No busy label anywhere in the paint: the glyph is the whole
      * activity readout. */
     ASSERT_TRUE(strstr(frame, "thinking") == NULL);
@@ -1304,16 +1476,12 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
     snprintf(ident_text, sizeof(ident_text), " %s",
              IDENT("ollama:local", "test-model"));
     char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16), ident_text);
-    ASSERT_NOT_NULL(identity);
     ASSERT_TRUE(strstr(frame, identity) != NULL);
     free(identity);
     /* The prompt opens the NEXT row — the status row is a separator, so
-     * the prompt never shares it. The composer emits the row, then its
-     * own "\r\n"; the input's leading "\r" + EL clears the row it lands
-     * on (the separator the input used to emit itself). */
-    char next_row[512];
-    snprintf(next_row, sizeof(next_row), "\r\n\r\033[K%s", prompt);
-    ASSERT_TRUE(strstr(frame, next_row) != NULL);
+     * the prompt never shares it. */
+    ASSERT_TRUE(frame_row_follows(frame, glyph, prompt));
+    frame_rows_free(&rows);
     free(glyph);
     free(gauge);
     free(prompt);
@@ -1328,7 +1496,6 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
     /* Teardown cancels the agent; the runtime free closes the socket
      * and releases the server's stall loop (its `sc` is on this
      * frame). Join so the thread never outlives it. */
-    chat_server_stop(&sc);
 }
 
 /* The dot on a TRUECOLOR terminal: the glyph's color is the pulse's,
@@ -1349,10 +1516,8 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
     AppHarness *h = harness_new_rgb("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
     harness_single_step(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
@@ -1361,10 +1526,8 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
      * from it). */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *low = span_bytes(tui_color_rgb(40, 42, 54), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(low);
     ASSERT_TRUE(strstr(frame, low) != NULL);
     free(low);
 
@@ -1377,19 +1540,14 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
         nm_chat_app_tick(h->app);
     }
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     char *peak = span_bytes(tui_color_rgb(80, 250, 123), "\xe2\x97\x8f ");
-    ASSERT_NOT_NULL(peak);
     ASSERT_TRUE(strstr(frame, peak) != NULL);
     free(peak);
 
     /* The cadence is the style's, and the agent's own deadline is the
      * only thing that may shorten it. */
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), 100);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The handoff (the Enter -> repaint lag): the beat that submits paints
@@ -1417,7 +1575,6 @@ static void test_submit_paints_the_handoff_frame(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
     AppHarness *h = harness_new_rgb("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "hello");
     harness_enter(h); /* no step, no tick: the submit's own beat only */
@@ -1425,15 +1582,13 @@ static void test_submit_paints_the_handoff_frame(void)
     /* The send did start the turn (this is the beat that does it). */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     /* The composer is empty: the sent line left the live region — it is
      * in the transcript, echoed once by finish_inline. */
     ASSERT_TRUE(strstr(frame, "hello") == NULL);
     /* The status row already says thinking, in the pulse's own first
      * frame: the trough the dot fades in from. */
     char *trough = span_bytes(tui_color_rgb(40, 42, 54), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(trough);
     ASSERT_TRUE(strstr(frame, trough) != NULL);
 
     /* And the animation is where a turn's animation starts: the tick
@@ -1441,13 +1596,9 @@ static void test_submit_paints_the_handoff_frame(void)
      * rather than ticking it. */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     ASSERT_TRUE(strstr(frame, trough) != NULL);
     free(trough);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The dot on a 16-COLOR terminal: no pulse — the bright ANSI16 green
@@ -1464,23 +1615,17 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
     harness_single_step(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* The lit phase (tick 0): the dot, in the bright green. */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *lit = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(lit);
     ASSERT_TRUE(strstr(frame, lit) != NULL);
     free(lit);
 
@@ -1493,15 +1638,12 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
         nm_chat_app_tick(h->app);
     }
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     char *dark = span_bytes(tui_color_ansi(10), "  ");
     char *dark_row =
         status_row_bytes("  -/- \xe2\x9c\xa7- ", IDENT("ollama:local", "test-model"));
     char *lit_glyph = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(dark);
     ASSERT_NOT_NULL(dark_row);
-    ASSERT_NOT_NULL(lit_glyph);
     ASSERT_TRUE(strstr(frame, dark) != NULL);
     ASSERT_TRUE(strstr(frame, dark_row) != NULL);
     ASSERT_TRUE(strstr(frame, lit_glyph) == NULL); /* the dot is dark */
@@ -1512,9 +1654,6 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     /* The 16-color tier still ticks at the dot's cadence (the pulse and
      * the blink share the style's clock). */
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), 100);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The spinner stops the moment the round completes (DONE), and the
@@ -1533,23 +1672,17 @@ static void test_spinner_clears_when_round_completes(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* Tick the spinner once mid-stream: an animated glyph is now cached
      * in the frame (the very condition the bug leaves lingering). */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *glyph = span_bytes(tui_color_ansi(10), "\xc2\xb7 "); /* · */
-    ASSERT_NOT_NULL(glyph);
     ASSERT_TRUE(strstr(frame, glyph) != NULL);
     free(glyph);
 
@@ -1559,8 +1692,7 @@ static void test_spinner_clears_when_round_completes(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
 
     /* The status row is glyphless now: the gauge, the rule and the
      * identity stand without a spinner (the idle-row layout), and the
@@ -1571,9 +1703,6 @@ static void test_spinner_clears_when_round_completes(void)
     char *dead = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
     char *effort =
         span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_NOT_NULL(gauge);
-    ASSERT_NOT_NULL(rule);
-    ASSERT_NOT_NULL(dead);
     ASSERT_NOT_NULL(effort);
     char joined[768];
     snprintf(joined, sizeof(joined), "%s%s%s", gauge, effort, rule);
@@ -1583,9 +1712,6 @@ static void test_spinner_clears_when_round_completes(void)
     free(rule);
     free(dead);
     free(effort);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The ramp glyphs are one display cell each in nacre's width table — the
@@ -1612,17 +1738,13 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
     /* The startup preflight note (a keyed provider with no key) is a
      * committed unit from BEFORE the stream: baseline it. */
     unsigned committed0 =
         tui_transcript_commit_count(nm_chat_app_transcript(h->app));
 
-    harness_type(h, "go");
-    harness_enter(h);
+    harness_submit(h, "go");
     harness_step_once(h);
     nm_chat_app_tick(h->app); /* advance the spinner (the run loop's tick) */
     tui_runtime_flush(h->rt);
@@ -1631,14 +1753,11 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
      * (frame) and the INPUT ROW is rendered too — the submitted text is
      * cleared, but the status line + prompt are always there (R1). */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     ASSERT_TRUE(strstr(frame, "streaming tail") != NULL);
     ASSERT_TRUE(strstr(frame, "go") == NULL); /* submitted text cleared */
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(prompt);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, prompt) != NULL); /* the input row is here */
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(prompt);
@@ -1646,7 +1765,6 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
     /* A spinner glyph is on the frame, painted in its own color: the
      * 16-color tier's bright green (this harness pins the tier). */
     char *dot = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(dot);
     ASSERT_TRUE(strstr(frame, dot) != NULL);
     free(dot);
 
@@ -1662,7 +1780,6 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
     /* The app was cancelled by teardown: the runtime free tears the
      * socket down, which releases the server's stall loop. Join so
      * the thread never outlives this frame (its `sc` is on it). */
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -1713,19 +1830,14 @@ static void test_output_marker_is_one_cell_under_every_model(void)
 static void test_context_gauge_unknown_reads_as_dash(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *rule = status_row_bytes("-/- \xe2\x9c\xa7- ",
                                   IDENT("ollama:local", "test-model"));
     char *effort =
         span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_NOT_NULL(gauge);
-    ASSERT_NOT_NULL(prompt);
-    ASSERT_NOT_NULL(rule);
     ASSERT_NOT_NULL(effort);
     /* The idle status row is the gauge, the effort, the rule and the
      * identity, with no slot and no busy chrome (Q4); the prompt opens
@@ -1733,23 +1845,19 @@ static void test_context_gauge_unknown_reads_as_dash(void)
     char joined[768];
     snprintf(joined, sizeof(joined), "%s%s%s", gauge, effort, rule);
     ASSERT_TRUE(strstr(frame, joined) != NULL);
-    char next_row[512];
-    snprintf(next_row, sizeof(next_row), "\r\n\r\033[K%s", prompt);
-    ASSERT_TRUE(strstr(frame, next_row) != NULL);
+    /* ...and it is one row: the prompt opens the row below it. */
+    ASSERT_TRUE(frame_row_follows(frame, gauge, prompt));
     free(gauge);
     free(prompt);
     free(rule);
     free(effort);
 
     /* /context spells the same state out. */
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: limit unknown") != NULL);
     ASSERT_TRUE(strstr(out, "context: no usage reported by the provider "
                             "yet") != NULL);
-
-    harness_free(h);
 }
 
 /* A multi-row input keeps the status line on ONE row and aligns
@@ -1760,19 +1868,16 @@ static void test_context_gauge_unknown_reads_as_dash(void)
 static void test_multiline_input_continuation_aligns_under_prompt(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "hello");
     /* Shift+Enter inserts a newline (multiline input). */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, TUI_MOD_SHIFT));
     harness_type(h, "world");
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
 
     /* The status row (gauge + rule) appears exactly once. */
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(gauge);
     const char *seed = strstr(frame, gauge);
     ASSERT_NOT_NULL(seed);
     ASSERT_TRUE(strstr(seed + 1, gauge) == NULL);
@@ -1782,8 +1887,6 @@ static void test_multiline_input_continuation_aligns_under_prompt(void)
      * row's text. */
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *cont = span_bytes(nm_color_prompt(NM_COLOR_16), "  ");
-    ASSERT_NOT_NULL(prompt);
-    ASSERT_NOT_NULL(cont);
     char row1[512], row2[512];
     snprintf(row1, sizeof(row1), "%shello", prompt);
     snprintf(row2, sizeof(row2), "%sworld", cont);
@@ -1793,7 +1896,6 @@ static void test_multiline_input_continuation_aligns_under_prompt(void)
     free(gauge);
     free(prompt);
     free(cont);
-    harness_free(h);
 }
 
 /* One long prompt row soft-wraps at the terminal width instead of being
@@ -1803,7 +1905,6 @@ static void test_multiline_input_continuation_aligns_under_prompt(void)
 static void test_long_prompt_soft_wraps_at_the_terminal_width(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* 80 columns, prompt 2 columns: 78 bytes fill the first row. */
     char line[128];
@@ -1814,12 +1915,9 @@ static void test_long_prompt_soft_wraps_at_the_terminal_width(void)
 
     ASSERT_EQ(tui_textinput_visible_rows(nm_chat_app_textinput(h->app)), 2);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *cont = span_bytes(nm_color_prompt(NM_COLOR_16), "  ");
-    ASSERT_NOT_NULL(prompt);
-    ASSERT_NOT_NULL(cont);
 
     /* The head of the line is on the prompt's own row ... */
     char row1[256];
@@ -1833,7 +1931,6 @@ static void test_long_prompt_soft_wraps_at_the_terminal_width(void)
 
     free(prompt);
     free(cont);
-    harness_free(h);
 }
 
 /* A paste taller than the terminal is capped to the rows an inline frame
@@ -1844,7 +1941,6 @@ static void test_long_prompt_soft_wraps_at_the_terminal_width(void)
 static void test_tall_paste_is_capped_to_the_screen(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     tui_runtime_send(h->rt, tui_msg_window_size(40, 10));
     tui_runtime_drain(h->rt);
@@ -1863,27 +1959,22 @@ static void test_tall_paste_is_capped_to_the_screen(void)
     int rows = tui_textinput_visible_rows(nm_chat_app_textinput(h->app));
     ASSERT_EQ(rows, 8);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
-    /* The frame itself fits the screen: one row per row separator, and
-     * the app paints no more than term_h of them. */
-    int painted = 1;
-    for (const char *p = frame; (p = strstr(p, "\r\n")) != NULL; p += 2)
-        painted++;
-    ASSERT_TRUE(painted <= 10);
+    const char *frame = render_frame(h);
+    /* The frame itself fits the screen: it paints no more rows than the
+     * terminal has. */
+    FrameRows painted_rows = frame_rows(frame);
+    ASSERT_TRUE(painted_rows.n <= 10);
+    frame_rows_free(&painted_rows);
 
     /* Scrolled to the cursor: the newest lines are painted, the first is
      * not. */
     ASSERT_TRUE(strstr(frame, "line 19") != NULL);
     ASSERT_TRUE(strstr(frame, "line 00") == NULL);
-
-    harness_free(h);
 }
 
 static void test_kbd_tier_follows_the_terminal(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     /* Started like the real loop (tui_runtime_run), so the stop path
      * that pops the flags is live. */
     tui_runtime_start(h->rt);
@@ -1909,8 +2000,6 @@ static void test_kbd_tier_follows_the_terminal(void)
     tui_runtime_stop(h->rt);
     frame = harness_read(h);
     ASSERT_TRUE(strstr(frame, "\033[<u") != NULL);
-
-    harness_free(h);
 }
 
 /* `kbd = off` is the escape hatch and it wins over the terminal's
@@ -1921,7 +2010,6 @@ static void test_kbd_tier_follows_the_terminal(void)
 static void test_kbd_mode_overrides_the_probe(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
     ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_KBD, "off"), 0);
@@ -1937,7 +2025,6 @@ static void test_kbd_mode_overrides_the_probe(void)
     ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* Shift+Enter is the newline key once the full tier is declared — the
@@ -1947,7 +2034,6 @@ static void test_kbd_mode_overrides_the_probe(void)
 static void test_kbd_full_tier_gives_shift_enter(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kbd_protocol = 1;
@@ -1972,8 +2058,6 @@ static void test_kbd_full_tier_gives_shift_enter(void)
     tui_runtime_send(h->rt, cap);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "one\ntwoA");
-
-    harness_free(h);
 }
 
 /* A lock modifier is not a modifier — it is keyboard STATE, and the
@@ -1986,7 +2070,6 @@ static void test_kbd_full_tier_gives_shift_enter(void)
 static void test_kbd_wire_lock_modifiers_keep_the_modifiers(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kbd_protocol = 1;
@@ -2008,8 +2091,6 @@ static void test_kbd_wire_lock_modifiers_keep_the_modifiers(void)
     harness_type(h, "z");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "xy\nzab");
-
-    harness_free(h);
 }
 
 /* The declared tier's own traffic, fed as the WIRE BYTES the terminal
@@ -2022,7 +2103,6 @@ static void test_kbd_wire_lock_modifiers_keep_the_modifiers(void)
 static void test_kbd_wire_shift_press_types_nothing(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kbd_protocol = 1;
@@ -2040,8 +2120,6 @@ static void test_kbd_wire_shift_press_types_nothing(void)
     harness_wire(h, "\033[101;1;101:769u");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "Hie\xcc\x81");
-
-    harness_free(h);
 }
 
 /* /config reports the terminal's ANSWER for `auto`: the store value
@@ -2050,12 +2128,10 @@ static void test_kbd_wire_shift_press_types_nothing(void)
 static void test_config_reports_the_kbd_tier(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "kbd") != NULL);
     ASSERT_TRUE(strstr(out, "terminal: legacy encodings") != NULL);
@@ -2065,13 +2141,11 @@ static void test_config_reports_the_kbd_tier(void)
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kbd_protocol = 1;
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "terminal: kitty protocol") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The status row always carries the reasoning effort, and its
@@ -2084,25 +2158,20 @@ static void test_config_reports_the_kbd_tier(void)
 static void test_status_row_carries_the_effort(void)
 {
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    ASSERT_NOT_NULL(h);
     NmAgent *agent = nm_chat_app_agent(h->app);
     ASSERT_NOT_NULL(agent);
 
     /* Unset: the segment is present, carrying the default, hollow
      * and muted — not the filled Foreground span a set level gets. */
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7med ");
-    ASSERT_NOT_NULL(span);
     ASSERT_TRUE(strstr(frame, span) != NULL);
     free(span);
 
     ASSERT_EQ(nm_agent_set_effort(agent, "high"), 1);
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     span = span_bytes(nm_color_status_identity(NM_COLOR_16), "\xe2\x9c\xa6hi ");
-    ASSERT_NOT_NULL(span);
     ASSERT_TRUE(strstr(frame, span) != NULL);
     free(span);
 
@@ -2113,10 +2182,8 @@ static void test_status_row_carries_the_effort(void)
     /* Clearing restores the default on the next frame. */
     ASSERT_EQ(nm_agent_set_effort(agent, NULL), 1);
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7med ");
-    ASSERT_NOT_NULL(span);
     ASSERT_TRUE(strstr(frame, span) != NULL);
     free(span);
 
@@ -2125,14 +2192,10 @@ static void test_status_row_carries_the_effort(void)
     /* A model with no levels and no default still carries the
      * segment, as `✧-`, hollow and muted like any unset effort. */
     h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_NOT_NULL(span);
     ASSERT_TRUE(strstr(frame, span) != NULL);
     free(span);
-    harness_free(h);
 }
 
 /* /effort sets through the agent (validated against the current
@@ -2141,19 +2204,16 @@ static void test_status_row_carries_the_effort(void)
 static void test_effort_command_sets_and_lists(void)
 {
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    ASSERT_NOT_NULL(h);
     NmAgent *agent = nm_chat_app_agent(h->app);
     ASSERT_NOT_NULL(agent);
 
-    harness_type(h, "/effort high");
-    harness_enter(h);
+    harness_submit(h, "/effort high");
     ASSERT_STR_EQ(nm_agent_effort(agent), "high");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "reasoning_effort = high") != NULL);
     size_t seen = strlen(out);
 
-    harness_type(h, "/effort");
-    harness_enter(h);
+    harness_submit(h, "/effort");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "accepted: none|minimal|low|medium|high|xhigh|max") != NULL);
     /* The set level's row spelling, marked set. */
@@ -2165,16 +2225,14 @@ static void test_effort_command_sets_and_lists(void)
     seen = strlen(out);
 
     /* An unlisted level is refused with the accepted list. */
-    harness_type(h, "/effort ultra");
-    harness_enter(h);
+    harness_submit(h, "/effort ultra");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "invalid value") != NULL);
     ASSERT_STR_EQ(nm_agent_effort(agent), "high");
     seen = strlen(out);
 
     /* `off` clears. */
-    harness_type(h, "/effort off");
-    harness_enter(h);
+    harness_submit(h, "/effort off");
     ASSERT_TRUE(nm_agent_effort(agent) == NULL);
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "reasoning_effort = -") != NULL);
@@ -2182,12 +2240,9 @@ static void test_effort_command_sets_and_lists(void)
 
     /* Bare after clearing: the same default, hollow and marked
      * default — visibly not the set spelling above. */
-    harness_type(h, "/effort");
-    harness_enter(h);
+    harness_submit(h, "/effort");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "row: \xe2\x9c\xa7med (default)") != NULL);
-
-    harness_free(h);
 }
 
 /* A provider/model with no effort vocab refuses the knob with the
@@ -2195,17 +2250,13 @@ static void test_effort_command_sets_and_lists(void)
 static void test_effort_command_refused_without_levels(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmAgent *agent = nm_chat_app_agent(h->app);
     ASSERT_NOT_NULL(agent);
 
-    harness_type(h, "/effort low");
-    harness_enter(h);
+    harness_submit(h, "/effort low");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "has no selectable") != NULL);
     ASSERT_TRUE(nm_agent_effort(agent) == NULL);
-
-    harness_free(h);
 }
 
 /* /config shows the effort row (this chat when set, unset when not)
@@ -2213,32 +2264,27 @@ static void test_effort_command_refused_without_levels(void)
 static void test_config_shows_and_sets_the_effort(void)
 {
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
     NmAgent *agent = nm_chat_app_agent(h->app);
     ASSERT_NOT_NULL(agent);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "reasoning_effort") != NULL);
     size_t seen = strlen(out);
 
-    harness_type(h, "/config set reasoning_effort high");
-    harness_enter(h);
+    harness_submit(h, "/config set reasoning_effort high");
     ASSERT_STR_EQ(nm_agent_effort(agent), "high");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "config: reasoning_effort = high") != NULL);
     seen = strlen(out);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "this chat") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* A bracketed paste lands in the input as TEXT: every line ending a * terminal sends for the same copied text (CR, CRLF, LF) is one
@@ -2248,7 +2294,6 @@ static void test_config_shows_and_sets_the_effort(void)
 static void test_paste_lands_as_text_with_newlines(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "before ");
     const char *payload = "one\rtwo\r\nthree\nfour";
@@ -2260,8 +2305,6 @@ static void test_paste_lands_as_text_with_newlines(void)
                   "before one\ntwo\nthree\nfour");
     /* Nothing submitted: the whole block is still the prompt. */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-
-    harness_free(h);
 }
 
 /* A usage-carrying round fills the gauge from the provider's numbers —
@@ -2288,10 +2331,8 @@ static void test_context_gauge_reports_usage_and_limit(void)
     /* openrouter's static catalog carries openai/gpt-oss-120b's window (131072), so
      * the denominator is real catalog metadata, not an estimate. */
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -2334,21 +2375,18 @@ static void test_context_gauge_reports_usage_and_limit(void)
     ASSERT_EQ(tui_utf8_display_width_model("\xe2\x9a\xa1",
                                            TUI_WIDTH_MODEL_KITTY),
               2);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *gauge = gauge_bytes_rest("12.4k/131k ", "\xe2\x86\x93"
                                                   "5 ",
                                    "\xe2\x9a\xa1\xef\xb8\x8e"
                                    "65.3% ",
                                    NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
 
     /* /context is the spelled-out breakdown, the per-round lines plus
      * the session accrual. */
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: limit 131,072 tokens (model "
                             "openai/gpt-oss-120b)") != NULL);
@@ -2362,9 +2400,6 @@ static void test_context_gauge_reports_usage_and_limit(void)
                             "(65.3% of the 12,400 input)") != NULL);
     /* No write count on this shape: the line is absent. */
     ASSERT_TRUE(strstr(out, "session cache write") == NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The ⚡ rate is CUMULATIVE over the session, not a per-round number:
@@ -2403,73 +2438,58 @@ static void test_context_gauge_cache_rate_is_cumulative(void)
      * the denominator is real catalog metadata resolved at the point of
      * use — no push. */
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h);
 
     /* Round 1: usage, but no cache read ever reported => no ⚡ at all
      * (never a fabricated 0 %) and the session line says so. The ↓ count
      * IS there: this round reported output, which is what the marker
      * needs — the two fields' conditions are independent. */
-    harness_type(h, "one");
-    harness_enter(h);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *gauge = gauge_bytes_rest("8.9k/131k ", "\xe2\x86\x93"
                                                  "153 ",
                                    NULL,
                                    NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
     ASSERT_TRUE(strstr(frame, "\xe2\x9a\xa1\xef\xb8\x8e") == NULL);
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: session 1 round, 8,936 input / 153 "
                             "output tokens") != NULL);
     ASSERT_TRUE(strstr(out, "context: session cache: not reported") != NULL);
 
     /* Round 2: 9088 / 11322 = 80.3 %. */
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     gauge = gauge_bytes_rest("11.3k/131k ", "\xe2\x86\x93"
                                             "317 ",
                              "\xe2\x9a\xa1\xef\xb8\x8e"
                              "80.3% ",
                              NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
 
     /* Round 3: a miss (0 read) joins the base => 9088 / 21322 = 42.6 %,
      * cumulative, and the write count shows as an absolute number. */
-    harness_type(h, "three");
-    harness_enter(h);
+    harness_submit(h, "three");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     gauge = gauge_bytes_rest("10k/131k ", "\xe2\x86\x93"
                                           "417 ",
                              "\xe2\x9a\xa1\xef\xb8\x8e"
                              "42.6% ",
                              NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: session 3 rounds, 30,258 input / 417 "
                             "output tokens") != NULL);
     ASSERT_TRUE(strstr(out, "context: session cache read 9,088 tokens "
                             "(42.6% of the 21,322 input)") != NULL);
     ASSERT_TRUE(strstr(out, "context: session cache write 2,048 tokens") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The ↓ field appears only once a round has REPORTED output — and a
@@ -2500,24 +2520,18 @@ static void test_context_gauge_output_marker_waits_for_a_report(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
 
     /* Round 1: the counts and the ⚡ rate, and no ↓ anywhere in the paint
      * — the ledger has no output fact, and the row omits rather than
      * printing a fabricated "↓0". */
-    harness_type(h, "one");
-    harness_enter(h);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *gauge = gauge_bytes_rest("1k/131k ", NULL,
                                    "\xe2\x9a\xa1\xef\xb8\x8e"
                                    "50.0% ",
                                    NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
     ASSERT_TRUE(strstr(frame, "\xe2\x86\x93") == NULL);
@@ -2526,27 +2540,20 @@ static void test_context_gauge_output_marker_waits_for_a_report(void)
      * reads 0, while the rate is unmoved (round 2 reported no read, so it
      * joins neither cache operand). /context's exact spelling agrees on
      * the same accessor. */
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     gauge = gauge_bytes_rest("2k/131k ", "\xe2\x86\x93"
                                          "0 ",
                              "\xe2\x9a\xa1\xef\xb8\x8e"
                              "50.0% ",
                              NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: session 2 rounds, 3,000 input / 0 "
                             "output tokens") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The output marker's color is the TIER's business. A 16-color terminal
@@ -2591,18 +2598,14 @@ static void test_output_marker_color_follows_the_terminal_tier(void)
     /* The 16-color tier: the palette index, and the 24-bit sequence
      * nowhere in the paint. */
     AppHarness *h16 = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h16);
-    harness_type(h16, "hi");
-    harness_enter(h16);
+    harness_submit(h16, "hi");
     ASSERT_EQ(harness_drive(h16, 500), 0);
-    const char *frame = tui_runtime_render(h16->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h16);
     char *gauge = gauge_bytes_rest("1k/131k ", "\xe2\x86\x93"
                                                "5 ",
                                    "\xe2\x9a\xa1\xef\xb8\x8e"
                                    "50.0% ",
                                    NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
     ASSERT_TRUE(strstr(frame, "\033[36m") != NULL); /* the index's SGR */
@@ -2611,68 +2614,45 @@ static void test_output_marker_color_follows_the_terminal_tier(void)
 
     /* The truecolor tier: the spec's Cyan hex. */
     AppHarness *h32 = harness_new_rgb("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h32);
-    harness_type(h32, "hi");
-    harness_enter(h32);
+    harness_submit(h32, "hi");
     ASSERT_EQ(harness_drive(h32, 500), 0);
-    frame = tui_runtime_render(h32->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h32);
     gauge = gauge_bytes_rest("1k/131k ", "\xe2\x86\x93"
                                          "5 ",
                              "\xe2\x9a\xa1\xef\xb8\x8e"
                              "50.0% ",
                              NM_COLOR_RGB);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
     ASSERT_TRUE(strstr(frame, "\033[38;2;139;233;253m") != NULL);
     harness_free(h32);
-
-    chat_server_stop(&sc);
 }
 
-/* The status row carries NO background: the app paints chrome in
- * FOREGROUND roles only, so the row sits on the terminal's own canvas.
- * That is deliberate and is the one departure from the spec's UI Color
- * Palette — this project's terminals run pitch-black/transparent, and a
- * painted surface would put a visible rectangle under the chrome.
- * Asserted on the row's actual bytes, in both tiers, because "no
- * background" is exactly the kind of thing a future role added with a
- * style helper can quietly undo. */
+/* The app's chrome carries NO background: it paints FOREGROUND roles
+ * only, so the status row sits on the terminal's own canvas. That is
+ * deliberate and is the one departure from the spec's UI Color Palette —
+ * this project's terminals run pitch-black/transparent, and a painted
+ * surface would put a visible rectangle under the chrome. Asserted on
+ * the frame's actual bytes — the whole frame, not the row alone: a
+ * background anywhere in the paint is the bug, and locating a row to
+ * check would be reading nacre's framing for no gain — in both tiers,
+ * because "no background" is exactly the kind of thing a future role
+ * added with a style helper can quietly undo. */
 static void test_status_row_paints_no_background(void)
 {
     AppHarness *h16 = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h16);
-    const char *frame = tui_runtime_render(h16->rt);
-    ASSERT_NOT_NULL(frame);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_EQ(has_background_sgr(row), 0);
+    const char *frame = render_frame(h16);
+    ASSERT_EQ(has_background_sgr(frame), 0);
     /* And the row is still PAINTED: the chrome, the rule and the
      * identity are each foreground spans over the canvas. */
     char *expected = status_row_bytes("-/- \xe2\x9c\xa7- ",
                                       IDENT("ollama:local", "test-model"));
-    ASSERT_NOT_NULL(expected);
-    ASSERT_TRUE(strstr(row, expected) != NULL);
+    ASSERT_TRUE(strstr(frame, expected) != NULL);
     free(expected);
-    free(row);
-    free(prompt);
-    harness_free(h16);
 
     AppHarness *h32 = harness_new_rgb("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h32);
-    frame = tui_runtime_render(h32->rt);
-    ASSERT_NOT_NULL(frame);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_RGB), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_EQ(has_background_sgr(row), 0);
-    free(row);
-    free(prompt);
-    harness_free(h32);
+    frame = render_frame(h32);
+    ASSERT_EQ(has_background_sgr(frame), 0);
 }
 
 /* The gauge's buffer holds the WORST its fields can print, not the worst
@@ -2726,16 +2706,11 @@ static void test_context_gauge_survives_the_worst_case_counts(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
 
-    harness_type(h, "one");
-    harness_enter(h);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     /* 16 + 1 + 4 + (1+3+16) + (1+6+24) + NUL = 74 bytes: the old 64-byte
@@ -2743,8 +2718,7 @@ static void test_context_gauge_survives_the_worst_case_counts(void)
      * (past 95 % of a known window) is the colour of a used count this
      * far over the catalog's — and the tier's own arithmetic is a double,
      * so it does not overflow where a long multiply would. */
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *gauge = gauge_bytes(
         nm_color_gauge_warn_hot(NM_COLOR_16), "4611686018427.3M/131k ",
         "\xe2\x86\x93"
@@ -2752,12 +2726,8 @@ static void test_context_gauge_survives_the_worst_case_counts(void)
         "\xe2\x9a\xa1\xef\xb8\x8e"
         "461168601842738790400.0% ",
         NM_COLOR_16);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(gauge);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The gauge's tier tracks how full the window is: Orange past ~85 % of a
@@ -2782,16 +2752,11 @@ static void test_context_gauge_warns_near_the_limit(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "openai/gpt-oss-120b", sc.port);
 
-    harness_type(h, "one");
-    harness_enter(h);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *warn =
         gauge_bytes(nm_color_gauge_warn(NM_COLOR_16), "115k/131k ", "\xe2\x86\x93"
                                                                     "1 ",
@@ -2800,21 +2765,15 @@ static void test_context_gauge_warns_near_the_limit(void)
     ASSERT_TRUE(strstr(frame, warn) != NULL);
     free(warn);
 
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     char *hot = gauge_bytes(nm_color_gauge_warn_hot(NM_COLOR_16), "126k/131k ",
                             "\xe2\x86\x93"
                             "2 ",
                             NULL, NM_COLOR_16);
-    ASSERT_NOT_NULL(hot);
     ASSERT_TRUE(strstr(frame, hot) != NULL);
     free(hot);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -2827,35 +2786,27 @@ static void test_context_gauge_warns_near_the_limit(void)
 static void test_status_row_identity_follows_model(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *before = span_bytes(nm_color_status_identity(NM_COLOR_16),
                               " " IDENT("ollama:local", "test-model"));
-    ASSERT_NOT_NULL(before);
     ASSERT_TRUE(strstr(frame, before) != NULL);
     free(before);
 
     /* The exact-set form: this test is about the IDENTITY ROW changing,
      * not about catalog membership. (And not a prefix of the old id,
      * which would make the "old identity is gone" check below vacuous.) */
-    harness_type(h, "/model ! other-model");
-    harness_enter(h);
+    harness_submit(h, "/model ! other-model");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "other-model");
 
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     char *after = span_bytes(nm_color_status_identity(NM_COLOR_16),
                              " " IDENT("ollama:local", "other-model"));
-    ASSERT_NOT_NULL(after);
     ASSERT_TRUE(strstr(frame, after) != NULL);
     /* The old identity is gone (the declarations changed, not just the
      * text inside one of them). */
     ASSERT_TRUE(strstr(frame, IDENT("ollama:local", "test-model")) == NULL);
     free(after);
-
-    harness_free(h);
 }
 
 /* A /provider switch re-resolves the model for the NEW provider: the
@@ -2866,25 +2817,20 @@ static void test_status_row_identity_follows_provider(void)
 {
     pin_cfg_paths("statusrow-provider");
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h); /* an empty store: no model memory */
 
-    harness_type(h, "/provider ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/provider ollama:local");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16),
                                 " " IDENT("ollama:local", "(no model)"));
-    ASSERT_NOT_NULL(identity);
     ASSERT_TRUE(strstr(frame, identity) != NULL);
     /* The previous provider's id is nowhere on the row. */
     ASSERT_TRUE(strstr(frame, IDENT("openrouter", "openai/gpt-oss-120b")) == NULL);
     free(identity);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* A model that was never set reads as the ONE "(no model)" spelling —
@@ -2892,70 +2838,63 @@ static void test_status_row_identity_follows_provider(void)
 static void test_status_row_identity_no_model(void)
 {
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
-    ASSERT_NOT_NULL(h);
     ASSERT_NULL(nm_chat_app_model(h->app));
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16),
                                 " " IDENT("ollama:local", "(no model)"));
-    ASSERT_NOT_NULL(identity);
     ASSERT_TRUE(strstr(frame, identity) != NULL);
     free(identity);
 
     /* The label seam is the same spelling the notices use. */
     ASSERT_STR_EQ(nm_chat_app_model_label(h->app), "(no model)");
-
-    harness_free(h);
 }
 
-/* A narrow terminal: nacre elides the identity (head kept, `…`-marked)
- * before it touches the rule, and the chrome (the gauge) is never cut.
- * The row is still exactly the terminal width. */
+/* A narrow terminal: the row's chrome is never cut — the identity is
+ * what gives, and it gives by being ELIDED (head kept, the cut marked)
+ * rather than vanishing. WHERE nacre cuts and how many columns it keeps
+ * are nacre's arithmetic (tests/test_statusline.c owns elision); what
+ * this pins is compose_status's declaration order — the gauge is FIXED,
+ * the identity is the row's only shrinkable segment. */
 static void test_status_row_identity_elides_on_narrow_terminal(void)
 {
     /* A long, catalog-unknown id: the identity is 57 columns and the left
      * chrome 4 (the gauge reads "-/- ", no known window). */
     AppHarness *h = harness_new(
         "openrouter", "vendor/very-long-model-identifier-abcdefghij", NULL);
-    ASSERT_NOT_NULL(h);
     tui_runtime_send(h->rt, tui_msg_window_size(46, 24));
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     char *row = frame_status_row(frame, prompt);
     ASSERT_NOT_NULL(row);
-    ASSERT_EQ(tui_utf8_display_width_ansi(row, strlen(row)), 46u);
 
     /* The gauge is untouched (its own span, at full text). */
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(row, gauge) != NULL);
     free(gauge);
     /* The rule survives (at least one column) ... */
     ASSERT_TRUE(strstr(row, "\xe2\x94\x80") != NULL);
-    /* ... and the identity is elided, head kept and marked. */
-    ASSERT_TRUE(strstr(row, "openrouter \xc2\xb7 vendor/very-long-") != NULL);
+    /* ... and the identity is merely shortened: its head is still
+     * painted and the cut is marked, so the row still says whose budget
+     * this is. */
+    ASSERT_TRUE(strstr(row, "openrouter") != NULL);
     ASSERT_TRUE(strstr(row, "\xe2\x80\xa6") != NULL);
-    ASSERT_TRUE(strstr(row, "abcdefghij") == NULL);
     free(prompt);
     free(row);
-
-    harness_free(h);
 }
 
-/* Narrower still: the identity gives everything, is dropped whole, and
- * the row falls back to [chrome][rule] — the separator contract is the
- * last thing standing. */
+/* Narrower still: the identity gives everything and is dropped whole,
+ * leaving [chrome][rule] — compose_status declares the gauge, the effort
+ * and the (at least one column) rule FIXED, so the identity is the only
+ * segment left to go. Dropping a segment whole, pad included, is nacre's
+ * (test_drop_takes_its_pad); that it IS the identity is ours. */
 static void test_status_row_identity_dropped_when_short(void)
 {
     AppHarness *h = harness_new(
         "openrouter", "vendor/very-long-model-identifier-abcdefghij", NULL);
-    ASSERT_NOT_NULL(h);
     /* 7 columns: the 4-column gauge and the 3-column effort, with no
      * room left for a rule or the identity's own one-column floor
      * plus its pad. */
@@ -2963,25 +2902,22 @@ static void test_status_row_identity_dropped_when_short(void)
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     char *row = frame_status_row(frame, prompt);
     ASSERT_NOT_NULL(row);
-    ASSERT_EQ(tui_utf8_display_width_ansi(row, strlen(row)), 7u);
     ASSERT_TRUE(strstr(row, "openrouter") == NULL);
     ASSERT_TRUE(strstr(row, "vendor/") == NULL);
     /* No identity text at all — not even the elided head or the pad. */
     /* The chrome is whole: the gauge and the effort. */
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(row, gauge) != NULL);
     free(gauge);
+    char *effort = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
+    ASSERT_TRUE(strstr(row, effort) != NULL);
+    free(effort);
     free(prompt);
     free(row);
-
-    harness_free(h);
 }
 
 /* Status row credit cluster for all five ladders */
@@ -2989,7 +2925,6 @@ static void test_status_row_credit_ladders(void)
 {
     nm_credits_reset();
     AppHarness *h = harness_new("ollama:cloud", "kimi-k3", NULL);
-    ASSERT_NOT_NULL(h);
     /* 1. Ollama Cloud: $13.23/$60 */
     NmCredits *cr = nm_credits_get(NM_PROVIDER_OLLAMA);
     cr->brackets[0].unit = NM_CREDIT_USD;
@@ -3084,7 +3019,6 @@ static void test_status_row_credit_ladders(void)
     free(gauge);
     free(prompt);
     free(row);
-    harness_free(h);
 }
 
 /* The row narrows CELL BY CELL, in the rank's order: the middle window
@@ -3096,7 +3030,6 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
     nm_credits_reset();
     AppHarness *h = harness_new("opencode:go", "vendor/some-model-identifier",
                                 NULL);
-    ASSERT_NOT_NULL(h);
 
     NmCredits *cr = nm_credits_get(NM_PROVIDER_OPENCODE);
     const NmCreditWindow win[3] = { NM_CREDIT_ROLLING_5H, NM_CREDIT_WEEK,
@@ -3150,8 +3083,6 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
         free(row);
         free(prompt);
     }
-
-    harness_free(h);
 }
 
 /* Sizing and Nacre shrink order: credit cluster is priority 1, min_cols 0
@@ -3160,7 +3091,6 @@ static void test_status_row_credit_nacre_shrink_order(void)
 {
     nm_credits_reset();
     AppHarness *h = harness_new("openrouter", "vendor/some-model-identifier", NULL);
-    ASSERT_NOT_NULL(h);
 
     NmCredits *cr = nm_credits_get(NM_PROVIDER_OPENROUTER);
     cr->brackets[0].unit = NM_CREDIT_USD;
@@ -3211,15 +3141,12 @@ static void test_status_row_credit_nacre_shrink_order(void)
     free(gauge);
     free(prompt);
     free(row);
-
-    harness_free(h);
 }
 
 static void test_credits_command_output(void)
 {
     nm_credits_reset();
     AppHarness *h = harness_new("openrouter", "qwen3-coder", NULL);
-    ASSERT_NOT_NULL(h);
 
     NmCredits *cr = nm_credits_get(NM_PROVIDER_OPENROUTER);
     /* An endpoint fetch landed 2m ago: the age line and the freshness
@@ -3235,15 +3162,12 @@ static void test_credits_command_output(void)
     snprintf(cr->brackets[0].origin_desc, sizeof(cr->brackets[0].origin_desc),
              "GET /api/v1/credits");
 
-    harness_type(h, "/credits");
-    harness_enter(h);
+    harness_submit(h, "/credits");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "credits: openrouter (as of 2m ago)") != NULL);
     ASSERT_TRUE(strstr(out, "$7.71") != NULL);
     ASSERT_TRUE(strstr(out, "account purse") != NULL);
     ASSERT_TRUE(strstr(out, "GET /api/v1/credits") != NULL);
-
-    harness_free(h);
 }
 
 /* ---------------------------------------------------------------- */
@@ -3379,7 +3303,6 @@ static void test_credits_status_refreshes_after_ttl(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d", nm_ts_port(ts));
     AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
     /* Opt out of the harness's startup stamp: this test is ABOUT the
      * refresh, so the store starts "never fetched" and the first turn's
      * end must fetch on its own. */
@@ -3387,8 +3310,7 @@ static void test_credits_status_refreshes_after_ttl(void)
 
     /* Turn 1: the store has never been fetched (fetched_at == 0), so
      * the turn's end starts the fetch — the "initial setup" figure. */
-    harness_type(h, "one");
-    harness_enter(h);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive_events(h, 5000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     ASSERT_TRUE(nm_credits_fetch_in_flight(NM_PROVIDER_OPENROUTER));
@@ -3400,8 +3322,7 @@ static void test_credits_status_refreshes_after_ttl(void)
     ASSERT_EQ(g_credit.n_credits, 1);
     ASSERT_EQ(g_credit.n_key, 1); /* openrouter's two-step chain ran */
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *row = frame_status_row(frame, prompt);
     ASSERT_NOT_NULL(row);
@@ -3414,8 +3335,7 @@ static void test_credits_status_refreshes_after_ttl(void)
      * and the wire's purse has moved. */
     nm_test_clock_advance_ms(600 * 1000);
     g_credit.purse = 5.00;
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive_events(h, 5000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     ASSERT_TRUE(nm_credits_fetch_in_flight(NM_PROVIDER_OPENROUTER));
@@ -3425,8 +3345,7 @@ static void test_credits_status_refreshes_after_ttl(void)
     ASSERT_EQ(g_credit.n_credits, 2);
     ASSERT_EQ(g_credit.n_key, 2);
     ASSERT_EQ(g_credit.n_chat, 2); /* one POST per turn, nothing else routed */
-    frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    frame = render_frame(h);
     prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     row = frame_status_row(frame, prompt);
     ASSERT_NOT_NULL(row);
@@ -3434,8 +3353,6 @@ static void test_credits_status_refreshes_after_ttl(void)
     ASSERT_TRUE(strstr(row, "$7.71 ") == NULL);
     free(row);
     free(prompt);
-
-    harness_free(h);
     credit_route_stop(ts);
 }
 
@@ -3459,10 +3376,8 @@ static void test_credits_refresh_starts_mid_turn(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d", nm_ts_port(ts));
     AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "run it");
-    harness_enter(h);
+    harness_submit(h, "run it");
     int spins = 0;
     while (spins++ < 2000) {
         if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
@@ -3506,8 +3421,6 @@ static void test_credits_refresh_starts_mid_turn(void)
     ASSERT_EQ(harness_pump_credits(h, 5000, NM_PROVIDER_OPENROUTER), 0);
     ASSERT_EQ(g_credit.n_credits, 1); /* the mid-turn fetch; the gate saw it fresh */
     ASSERT_EQ(g_credit.n_chat, 2);
-
-    harness_free(h);
     credit_route_stop(ts);
 }
 #endif
@@ -3530,7 +3443,6 @@ static void test_credits_idle_refresh_updates_the_bar_while_idle(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d", nm_ts_port(ts));
     AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
     /* The harness stamped the store "fetched at launch", so the refresh
      * is a full TTL away — and that deadline is the app's whole idle
@@ -3556,8 +3468,7 @@ static void test_credits_idle_refresh_updates_the_bar_while_idle(void)
     ASSERT_EQ(g_credit.n_credits, 1);
     ASSERT_EQ(g_credit.n_key, 1);
     ASSERT_EQ(g_credit.n_chat, 0);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
     char *row = frame_status_row(frame, prompt);
     ASSERT_NOT_NULL(row);
@@ -3567,8 +3478,6 @@ static void test_credits_idle_refresh_updates_the_bar_while_idle(void)
     /* The landed fetch re-arms the next window a full TTL out: a due
      * deadline never survives its own tick, so the loop cannot spin. */
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), 300000);
-
-    harness_free(h);
     credit_route_stop(ts);
 }
 
@@ -3590,7 +3499,6 @@ static void test_credits_idle_refresh_backs_off_a_failed_fetch(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d", nm_ts_port(ts));
     AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
     /* The session whose startup warm never landed: never fetched means
      * due at once, so the idle refresh self-heals. */
     nm_credits_reset();
@@ -3615,8 +3523,6 @@ static void test_credits_idle_refresh_backs_off_a_failed_fetch(void)
     ASSERT_EQ(harness_pump_credits(h, 5000, NM_PROVIDER_OPENROUTER), 0);
     ASSERT_EQ(g_credit.n_credits, 2);
     ASSERT_EQ(g_credit.n_chat, 0);
-
-    harness_free(h);
     credit_route_stop(ts);
 }
 
@@ -3633,7 +3539,6 @@ static void test_credits_idle_refresh_backs_off_a_failed_fetch(void)
 static void test_status_row_cursor_lands_on_the_input_row(void)
 {
     AppHarness *h = harness_new("ollama:local", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "one");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, TUI_MOD_SHIFT));
@@ -3669,8 +3574,6 @@ static void test_status_row_cursor_lands_on_the_input_row(void)
      * offset would do). */
     ASSERT_TRUE(fwd - out >= 5);
     ASSERT_TRUE(memcmp(fwd - 5, "\x1b[1A\r", 5) == 0);
-
-    harness_free(h);
 }
 
 /* While a turn is in flight the input row is still there and still
@@ -3685,21 +3588,16 @@ static void test_busy_input_gathers_type_ahead(void)
     sc.stall_at_end = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "first");
-    harness_enter(h);
+    harness_submit(h, "first");
     harness_single_step(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* Keys edit the buffer mid-turn. */
     harness_type(h, "next");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "next");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     ASSERT_TRUE(strstr(frame, "next") != NULL); /* painted in the input row */
 
     /* Enter is a silent no-op: no second turn starts, the text stays. */
@@ -3711,46 +3609,34 @@ static void test_busy_input_gathers_type_ahead(void)
     tui_runtime_send(h->rt, tui_msg_interrupt());
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "next");
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 static void test_quit_command_quits(void)
 {
 
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/quit");
-    harness_enter(h);
+    harness_submit(h, "/quit");
 
     ASSERT_TRUE(tui_runtime_should_quit(h->rt));
     /* The echoed command reached the transcript. */
     ASSERT_TRUE(strstr(harness_read(h), "/quit") != NULL);
-
-    harness_free(h);
 }
 
 static void test_model_command_sets_model(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
 
     /* Arg form sets an exact catalog id. */
-    harness_type(h, "/model gemma4:31b");
-    harness_enter(h);
+    harness_submit(h, "/model gemma4:31b");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
     ASSERT_TRUE(strstr(harness_read(h), "gemma4:31b") != NULL);
 
     /* A second identical submit does not wedge. */
-    harness_type(h, "/model kimi-k3");
-    harness_enter(h);
+    harness_submit(h, "/model kimi-k3");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k3");
-
-    harness_free(h);
 }
 
 /* Bare /model opens the picker; the ACTIVE model is the first entry
@@ -3758,10 +3644,8 @@ static void test_model_command_sets_model(void)
 static void test_model_picker_active_first(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "gemma4:31b") != NULL);
     ASSERT_TRUE(strstr(frame, "beam") != NULL);
@@ -3779,25 +3663,20 @@ static void test_model_picker_active_first(void)
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
 
     /* Escape during a later /model leaves the model alone. */
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-
-    harness_free(h);
 }
 
 static void test_model_picker_selects_and_commits(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Bare /model: active model first, catalog after. Down to the
      * next entry (the generated catalog's first row), Enter composes,
      * submit commits. */
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
@@ -3806,21 +3685,17 @@ static void test_model_picker_selects_and_commits(void)
     harness_enter(h);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "beam");
     ASSERT_TRUE(strstr(harness_read(h), "beam") != NULL);
-
-    harness_free(h);
 }
 
 static void test_model_picker_pre_filters_by_query(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* /model with a query that is not an exact id: the popup opens
      * pre-filtered (nacre's filter-as-view; the query is the stable
      * interface). "gpt" filters out gemma4:31b; the active model is
      * prepended and matches, so it stays first. */
-    harness_type(h, "/model gpt-oss:120");
-    harness_enter(h);
+    harness_submit(h, "/model gpt-oss:120");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "gpt-oss:120b") != NULL);
     ASSERT_TRUE(strstr(frame, "gemma4:31b") == NULL);      /* filtered out */
@@ -3829,17 +3704,13 @@ static void test_model_picker_pre_filters_by_query(void)
     /* Escape dismisses; model untouched. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
-
-    harness_free(h);
 }
 
 static void test_model_picker_enter_composes_first_match(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model kimi");
-    harness_enter(h);
+    harness_submit(h, "/model kimi");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "/model kimi-k2.6");
@@ -3847,43 +3718,34 @@ static void test_model_picker_enter_composes_first_match(void)
     harness_enter(h);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k2.6");
     ASSERT_TRUE(strstr(harness_read(h), "kimi-k2.6") != NULL);
-
-    harness_free(h);
 }
 
 static void test_model_picker_no_match_prints_nothing(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* No match: no popup; a note prints instead; model unchanged. The
      * status row's identity block carries the active model id, so the
      * absence is asserted on the frame's POPUP region. */
-    harness_type(h, "/model zzz-no-such-model");
-    harness_enter(h);
+    harness_submit(h, "/model zzz-no-such-model");
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     ASSERT_TRUE(strstr(frame_popup(frame, prompt), "gpt-oss") == NULL);
     free(prompt);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
     ASSERT_TRUE(strstr(harness_read(h), "no models") != NULL);
-
-    harness_free(h);
 }
 
 static void test_provider_popup_composes_into_input(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* /provider with no arg opens the registry popup; Enter
      * COMPOSES "/provider <name>" into the input (selection =
      * composition, submit = commit: switching rebuilds the agent
      * and wipes the session, so a modal apply is a fat-finger
      * session killer). The ACTIVE provider is the first entry. */
-    harness_type(h, "/provider");
-    harness_enter(h);
+    harness_submit(h, "/provider");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "ollama:cloud") != NULL);
     ASSERT_TRUE(strstr(frame, "ollama:local") != NULL);
@@ -3901,8 +3763,7 @@ static void test_provider_popup_composes_into_input(void)
      * switch to exactly the composed name. Clear the input first —
      * the previous compose left its text there. */
     tui_textinput_clear(nm_chat_app_textinput(h->app));
-    harness_type(h, "/provider");
-    harness_enter(h);
+    harness_submit(h, "/provider");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     text = tui_textinput_text(nm_chat_app_textinput(h->app));
@@ -3917,13 +3778,11 @@ static void test_provider_popup_composes_into_input(void)
     harness_enter(h);
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), name);
     ASSERT_NOT_NULL(nm_provider_by_name(name));
-    harness_free(h);
 }
 
 static void test_provider_popup_query_pre_filters(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "/provider openr");
     /* openr is an unknown provider NAME but a valid query: the popup
@@ -3936,55 +3795,42 @@ static void test_provider_popup_query_pre_filters(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     harness_enter(h);
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "openrouter");
-
-    harness_free(h);
 }
 
 static void test_model_validation_refuses_unknown_id(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Not in the catalog: it is a QUERY, so the picker opens with no
      * match and prints a note; the model is untouched. */
-    harness_type(h, "/model zzz-no-such");
-    harness_enter(h);
+    harness_submit(h, "/model zzz-no-such");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gpt-oss:20b");
     ASSERT_TRUE(strstr(harness_read(h), "no models match 'zzz-no-such'") != NULL);
 
     /* In the catalog: set. */
-    harness_type(h, "/model kimi-k3");
-    harness_enter(h);
+    harness_submit(h, "/model kimi-k3");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "kimi-k3");
-
-    harness_free(h);
 }
 
 static void test_model_exact_escape_hatch(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Exact-set escape hatch: "! " prefix sets any id without
      * catalog validation (a local daemon may run private models
      * the static catalog doesn't know — offline homebrew rigs). */
-    harness_type(h, "/model ! my-private-finetune");
-    harness_enter(h);
+    harness_submit(h, "/model ! my-private-finetune");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "my-private-finetune");
     ASSERT_TRUE(strstr(harness_read(h), "my-private-finetune") != NULL);
-
-    harness_free(h);
 }
 
 static void test_provider_command_switches_provider(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:cloud");
 
-    harness_type(h, "/provider ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/provider ollama:local");
 
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
@@ -3992,8 +3838,7 @@ static void test_provider_command_switches_provider(void)
 
     /* Bare /provider opens the registry picker popup (the same
      * truth the router reads). */
-    harness_type(h, "/provider");
-    harness_enter(h);
+    harness_submit(h, "/provider");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "ollama:cloud") != NULL);
     ASSERT_TRUE(strstr(frame, "openrouter") != NULL);
@@ -4002,22 +3847,17 @@ static void test_provider_command_switches_provider(void)
 
     /* A query that matches nothing: no popup, a printed note, and
      * the provider stays (typo can't silently switch anything). */
-    harness_type(h, "/provider nope");
-    harness_enter(h);
+    harness_submit(h, "/provider nope");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "no providers match 'nope'") != NULL);
-
-    harness_free(h);
 }
 
 static void test_help_command_lists_commands(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/help");
-    harness_enter(h);
+    harness_submit(h, "/help");
 
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "/model") != NULL);
@@ -4030,8 +3870,6 @@ static void test_help_command_lists_commands(void)
     ASSERT_TRUE(strstr(out, "/ps") != NULL);
     ASSERT_TRUE(strstr(out, "/kill") != NULL);
     ASSERT_TRUE(strstr(out, "/quit") != NULL);
-
-    harness_free(h);
 }
 
 static void test_cancel_midstream_returns_to_idle(void)
@@ -4042,13 +3880,9 @@ static void test_cancel_midstream_returns_to_idle(void)
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "stall please");
-    harness_enter(h);
+    harness_submit(h, "stall please");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
@@ -4064,9 +3898,6 @@ static void test_cancel_midstream_returns_to_idle(void)
     /* Interrupt on empty IDLE input quits. */
     tui_runtime_send(h->rt, tui_msg_interrupt());
     ASSERT_TRUE(tui_runtime_should_quit(h->rt));
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Escape interrupts the turn: the second interrupt key, next to
@@ -4082,13 +3913,9 @@ static void test_escape_cancels_the_streaming_turn(void)
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "stall please");
-    harness_enter(h);
+    harness_submit(h, "stall please");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
@@ -4104,9 +3931,6 @@ static void test_escape_cancels_the_streaming_turn(void)
     harness_type(h, "next one");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "next one");
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Escape at the prompt is NOT an interrupt: it does not clear the
@@ -4116,7 +3940,6 @@ static void test_escape_cancels_the_streaming_turn(void)
 static void test_escape_at_the_prompt_keeps_the_text(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "half a thought");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
@@ -4129,8 +3952,6 @@ static void test_escape_at_the_prompt_keeps_the_text(void)
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "half a thought");
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
-
-    harness_free(h);
 }
 
 /* One real turn driven to completion against a canned one-round server,
@@ -4149,13 +3970,10 @@ static AppHarness *turn_to_done(struct ServerScript *sc)
     if (!chat_server_start(sc))
         return NULL;
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc->port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc->port);
     if (!h)
         return NULL;
-    harness_type(h, "hi there");
-    harness_enter(h);
+    harness_submit(h, "hi there");
     if (harness_drive(h, 500) != 0)
         return NULL;
     return h;
@@ -4182,10 +4000,8 @@ static void test_ctrl_d_quits_after_a_turn(void)
     /* And on a prompt that has never sent anything (the one case the
      * IDLE test did cover). */
     AppHarness *fresh = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(fresh);
     tui_runtime_send(fresh->rt, tui_msg_eof());
     ASSERT_TRUE(tui_runtime_should_quit(fresh->rt));
-    harness_free(fresh);
 }
 
 /* At a NON-empty prompt Ctrl+D deletes the character under the cursor,
@@ -4207,9 +4023,6 @@ static void test_ctrl_d_deletes_at_a_nonempty_prompt_after_a_turn(void)
 
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "b");
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* P0 deadline seam in the TUI: a silent server never makes the stream
@@ -4224,10 +4037,7 @@ static void test_tick_fires_stream_inactivity_timeout(void)
     sc.sse[0] = ""; /* stalls: no bytes at all */
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A short budget for a fast test: the store's `timeout` key, which
      * the live agent resolves at the point of use (no setter to push). */
@@ -4235,8 +4045,7 @@ static void test_tick_fires_stream_inactivity_timeout(void)
     store_set(NM_CFG_KEY_TIMEOUT, "200");
     ASSERT_EQ(nm_agent_timeout_ms(nm_chat_app_agent(h->app)), 200);
 
-    harness_type(h, "stall please");
-    harness_enter(h);
+    harness_submit(h, "stall please");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* A start's first frame is due immediately; the cadence then bounds
@@ -4263,8 +4072,6 @@ static void test_tick_fires_stream_inactivity_timeout(void)
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), -1);
 
     scratch_store_end();
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 static void test_connect_error_prints_and_returns_to_idle(void)
@@ -4275,13 +4082,9 @@ static void test_connect_error_prints_and_returns_to_idle(void)
     ASSERT_TRUE(fd >= 0);
     close(fd);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", port);
 
-    harness_type(h, "anyone there");
-    harness_enter(h);
+    harness_submit(h, "anyone there");
 
     /* The async transport seam: submit returns while the connect is
      * still in flight (STREAMING, connect pending); the failure
@@ -4295,8 +4098,6 @@ static void test_connect_error_prints_and_returns_to_idle(void)
 
     /* A fresh turn still works (ERROR does not wedge the app). */
     ASSERT_EQ(app_fd(h->app), -1);
-
-    harness_free(h);
 }
 
 /* The connect walk's notice reaches the transcript: a turn whose host
@@ -4337,10 +4138,8 @@ static void test_connect_walk_notice_is_printed(void)
     char base[64];
     snprintf(base, sizeof(base), "http://localhost:1/v1");
     AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
 
     /* Drive the walk on virtual time to its end: move the clock past any
      * per-attempt budget, then STEP (a step drives the walk
@@ -4374,8 +4173,6 @@ static void test_connect_walk_notice_is_printed(void)
     /* The walk ran out of addresses: the turn failed, loudly, rather
      * than hanging on the first one. */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_ERROR);
-
-    harness_free(h);
 }
 
 /* The walk's budget needs a DRIVE on the event-driven path. A
@@ -4397,10 +4194,8 @@ static void test_black_hole_connect_is_bounded_by_the_tick(void)
 
     AppHarness *h = harness_new("ollama:local", "test-model",
                                 "http://[2001:db8:dead::1]:9/v1");
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "anyone there");
-    harness_enter(h);
+    harness_submit(h, "anyone there");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* The seam under test: while connecting, the agent must report the
@@ -4450,13 +4245,9 @@ static void test_reasoning_prints_before_answer(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "think");
-    harness_enter(h);
+    harness_submit(h, "think");
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -4478,9 +4269,6 @@ static void test_reasoning_prints_before_answer(void)
     /* No staircasing. */
     for (const char *p = out; *p; p++)
         ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* Regression: a provider error body that ends with a trailing
@@ -4501,14 +4289,10 @@ static void test_error_line_endings_are_crnl(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "test-model", nm_ts_port(ts));
     /* No key: the agent's env-var hint rides the same error line. */
 
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_ERROR);
 
@@ -4533,9 +4317,6 @@ static void test_error_line_endings_are_crnl(void)
     const char *hint = strstr(msg, "export OPENROUTER_API_KEY");
     ASSERT_NOT_NULL(hint);
     ASSERT_TRUE(msg < hint);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 static void test_separator_between_reasoning_and_answer(void)
@@ -4554,13 +4335,9 @@ static void test_separator_between_reasoning_and_answer(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "why");
-    harness_enter(h);
+    harness_submit(h, "why");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
@@ -4570,9 +4347,6 @@ static void test_separator_between_reasoning_and_answer(void)
     ASSERT_TRUE(strstr(out, "weighing options\x1b[0m\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "final words\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "final words\r\n\r\n\r\n") == NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 static void test_separator_collapses_trailing_blank_lines(void)
@@ -4595,13 +4369,9 @@ static void test_separator_collapses_trailing_blank_lines(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "code please");
-    harness_enter(h);
+    harness_submit(h, "code please");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -4610,9 +4380,6 @@ static void test_separator_collapses_trailing_blank_lines(void)
                                         * stacked onto the separator. */
     ASSERT_TRUE(strstr(out, "```\r\ncode\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "code\r\n\r\n\r\n") == NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* The "add one if missing" half: at the end of content streaming exactly
@@ -4632,22 +4399,15 @@ static void test_separator_blank_line_after_answer(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "Hello world\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "Hello world\r\n\r\n\r\n") == NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* A screen model for strip_frames: independent rows of bytes, no
@@ -4816,7 +4576,7 @@ static char *strip_frames(const char *in)
             s.len[r]--;
         total += s.len[r] + 1;
     }
-    char *out = malloc(total + 1);
+    char *out = must(malloc(total + 1));
     if (out) {
         size_t o = 0;
         for (size_t r = 0; r < s.count; r++) {
@@ -4866,13 +4626,9 @@ static void test_blank_line_inside_a_run_renders(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "think");
-    harness_enter(h);
+    harness_submit(h, "think");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -4880,13 +4636,9 @@ static void test_blank_line_inside_a_run_renders(void)
      * paragraphs is the trace's OWN break, one row before the run
      * separator's. */
     char *seen = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(seen);
     ASSERT_TRUE(strstr(seen, "weighing options\n\nand another\n") != NULL);
     ASSERT_TRUE(strstr(seen, "one paragraph\n\ntwo paragraph\n") != NULL);
     free(seen);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 #ifndef _WIN32
@@ -4909,13 +4661,9 @@ static void test_tool_runs_async_and_spinner_ticks(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "run it");
-    harness_enter(h);
+    harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
     int spins = 0;
@@ -4941,13 +4689,10 @@ static void test_tool_runs_async_and_spinner_ticks(void)
      * it doing" readout (the dot streams, the stars execute), so no
      * label follows it. The gauge is still the row's landmark. */
     nm_chat_app_tick(h->app);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     ASSERT_TRUE(strstr(frame, "executing") == NULL);
     char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
     char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(glyph);
-    ASSERT_NOT_NULL(gauge);
     ASSERT_TRUE(strstr(frame, glyph) != NULL);
     ASSERT_TRUE(strstr(frame, gauge) != NULL);
     free(glyph);
@@ -4957,7 +4702,6 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "hi-cmd") != NULL);
     /* Every row's text starts in the same column: the result's first row
      * opens with `  ╰─ ` (5 display columns) and carries the status line
@@ -4967,9 +4711,6 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     ASSERT_TRUE(strstr(clean, "     Output:") != NULL);
     ASSERT_TRUE(strstr(clean, "     hi-cmd") != NULL);
     free(clean);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 #endif /* !_WIN32 */
 
@@ -4992,13 +4733,9 @@ static void test_cancel_during_tool_closes_the_block(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "run it");
-    harness_enter(h);
+    harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
     int spins = 0;
@@ -5024,7 +4761,6 @@ static void test_cancel_during_tool_closes_the_block(void)
 
     const char *out = harness_read(h);
     char *clean = strip_frames(out);
-    ASSERT_NOT_NULL(clean);
     const char *plan = strstr(clean, "cmd: sleep 5");
     const char *mark = strstr(clean, "🛑 interrupted");
     ASSERT_NOT_NULL(plan);
@@ -5032,9 +4768,6 @@ static void test_cancel_during_tool_closes_the_block(void)
     ASSERT_TRUE(plan < mark);
     ASSERT_TRUE(has_blank_row(plan, mark)); /* the open block was closed */
     free(clean);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Escape interrupts a RUNNING TOOL, not just a stream: the child is
@@ -5053,13 +4786,9 @@ static void test_escape_cancels_the_running_tool(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "run it");
-    harness_enter(h);
+    harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
     int spins = 0;
@@ -5087,12 +4816,8 @@ static void test_escape_cancels_the_running_tool(void)
 
     const char *out = harness_read(h);
     char *clean = strip_frames(out);
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "🛑 interrupted") != NULL);
     free(clean);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 #endif /* !_WIN32 */
 
@@ -5143,13 +4868,9 @@ static void test_search_tool_yields_to_the_loop(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "find it");
-    harness_enter(h);
+    harness_submit(h, "find it");
 
     /* Step until the round's stream is done and the tool is announced:
      * the state settles in RUNNING_TOOL the moment begin returns, and
@@ -5171,10 +4892,8 @@ static void test_search_tool_yields_to_the_loop(void)
      * deadline is far away), it only animates. */
     nm_chat_app_tick(h->app);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(glyph);
     ASSERT_TRUE(strstr(frame, glyph) != NULL);
     free(glyph);
 
@@ -5182,13 +4901,9 @@ static void test_search_tool_yields_to_the_loop(void)
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") != NULL);
     ASSERT_TRUE(strstr(clean, "all done") != NULL);
     free(clean);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Escape arrives while the search worker is in flight: the runner kills
@@ -5207,13 +4922,9 @@ static void test_search_tool_cancels_in_flight(void)
     sc.sse[0] = sse;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "find it");
-    harness_enter(h);
+    harness_submit(h, "find it");
 
     int spins = 0;
     while (spins++ < 2000) {
@@ -5234,13 +4945,9 @@ static void test_search_tool_cancels_in_flight(void)
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
 
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "🛑 interrupted") != NULL);
     ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") == NULL);
     free(clean);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 static void test_tool_round_prints_panels(void)
@@ -5265,13 +4972,9 @@ static void test_tool_round_prints_panels(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "change quick to slow");
-    harness_enter(h);
+    harness_submit(h, "change quick to slow");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -5293,7 +4996,6 @@ static void test_tool_round_prints_panels(void)
      * precedes the result line), the whole result body follows, and
      * the tool block ends with one blank line before the answer. */
     char *clean = strip_frames(out);
-    ASSERT_NOT_NULL(clean);
     const char *plan_at = strstr(clean, "new_string: slow red");
     const char *res_at = strstr(clean, "╰─");
     ASSERT_NOT_NULL(plan_at);
@@ -5318,9 +5020,6 @@ static void test_tool_round_prints_panels(void)
     fclose(f);
     ASSERT_STR_EQ(content, "the slow red fox\n");
     remove(FIXTURE_PATH);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -5365,9 +5064,7 @@ static AppHarness *run_reasoning_tool_turn(struct ServerScript *sc)
     if (!chat_server_start(sc))
         return NULL;
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc->port);
-    return harness_new("ollama:local", "test-model", base);
+    return harness_new_port("ollama:local", "test-model", sc->port);
 }
 
 /* The provider hears no reasoning when the user says so: the trace is
@@ -5383,14 +5080,12 @@ static void test_reasoning_not_echoed_when_off(void)
 
     store_set(NM_CFG_KEY_REASONING_ECHO, "off");
 
-    harness_type(h, "read it");
-    harness_enter(h);
+    harness_submit(h, "read it");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     /* Receiving and showing are untouched. */
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "let me think about the edit") != NULL);
     ASSERT_TRUE(strstr(clean, "all done") != NULL);
     free(clean);
@@ -5417,8 +5112,7 @@ static void test_reasoning_echoed_by_default(void)
     AppHarness *h = run_reasoning_tool_turn(&sc);
     ASSERT_NOT_NULL(h);
 
-    harness_type(h, "read it");
-    harness_enter(h);
+    harness_submit(h, "read it");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
@@ -5446,8 +5140,7 @@ static void test_config_reasoning_echo_freezes_for_the_chat(void)
     NmConfig *cfg = cfg_for(h);
 
     store_set(NM_CFG_KEY_REASONING_ECHO, "tools");
-    harness_type(h, "read it");
-    harness_enter(h);
+    harness_submit(h, "read it");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     /* The tool round's trace rode back, which is what freezes it. */
@@ -5456,16 +5149,14 @@ static void test_config_reasoning_echo_freezes_for_the_chat(void)
 
     /* The view answers "what will the next request send", not "what
      * does the store say". */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "reasoning_echo") != NULL);
     ASSERT_TRUE(strstr(out, "frozen this chat") != NULL);
 
     /* The change is still accepted and persisted (it is the next
      * chat's setting), and the app says so instead of looking inert. */
-    harness_type(h, "/config set reasoning_echo off");
-    harness_enter(h);
+    harness_submit(h, "/config set reasoning_echo off");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "config: reasoning_echo = off") != NULL);
     ASSERT_TRUE(strstr(out, "the reasoning echo is frozen at 'tools'") !=
@@ -5493,8 +5184,7 @@ static void test_config_signature_echo_row_and_freeze(void)
     NmConfig *cfg = cfg_for(h);
 
     /* Before anything has been sent: the built-in default. */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_NOT_NULL(strstr(out, "signature_echo"));
     ASSERT_NOT_NULL(strstr(out, "signature_echo       all"));
@@ -5503,8 +5193,7 @@ static void test_config_signature_echo_row_and_freeze(void)
     /* The trace echo is off here: this test is about the signature's
      * row and its freeze. */
     store_set(NM_CFG_KEY_REASONING_ECHO, "off");
-    harness_type(h, "read it");
-    harness_enter(h);
+    harness_submit(h, "read it");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     /* Round 1's array rode back (the tool message carries the array, and
@@ -5514,15 +5203,13 @@ static void test_config_signature_echo_row_and_freeze(void)
     ASSERT_EQ(nm_agent_signature_echo_frozen(nm_chat_app_agent(h->app)), 1);
 
     /* The row reports the FROZEN mode from here on. */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     ASSERT_NOT_NULL(strstr(out, "signature_echo       tools"));
     ASSERT_NOT_NULL(strstr(out, "frozen this chat"));
 
     /* A change is accepted (next chat's setting) and called out. */
-    harness_type(h, "/config set signature_echo all");
-    harness_enter(h);
+    harness_submit(h, "/config set signature_echo all");
     out = harness_read(h);
     ASSERT_NOT_NULL(strstr(out, "config: signature_echo = all"));
     ASSERT_NOT_NULL(strstr(out, "the signature echo is frozen at 'tools'"));
@@ -5541,11 +5228,9 @@ static void test_config_shows_the_store_value_for_the_signature_echo(void)
 {
     pin_cfg_paths("sig-storevalue");
     AppHarness *h = harness_new("openrouter", "google/gemini-3.8-flash", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_NOT_NULL(strstr(out, "signature_echo"));
     ASSERT_NOT_NULL(strstr(out, "signature_echo       all"));
@@ -5556,15 +5241,13 @@ static void test_config_shows_the_store_value_for_the_signature_echo(void)
      * /config rows included. */
     size_t seen = strlen(out);
     store_set(NM_CFG_KEY_SIGNATURE_ECHO, "off");
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     const char *tail = out + (seen < strlen(out) ? seen : 0);
     ASSERT_NOT_NULL(strstr(tail, "signature_echo       off"));
     store_clear(NM_CFG_KEY_SIGNATURE_ECHO);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* Parallel tool calls arrive in ONE assistant message (several entries
@@ -5602,19 +5285,14 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "read both files");
-    harness_enter(h);
+    harness_submit(h, "read both files");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     const char *out = harness_read(h);
     char *clean = strip_frames(out);
-    ASSERT_NOT_NULL(clean);
 
     /* Distinct path + body per call, so each occurrence's position
      * identifies which call it belongs to. */
@@ -5658,8 +5336,6 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
 
     remove("nm-p1.txt");
     remove("nm-p2.txt");
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The real wire pattern behind the 2026-09-18 "eaten description"
@@ -5702,10 +5378,8 @@ static void test_open_json_fence_before_tool_call_commits(void)
     char base2[64];
     snprintf(base2, sizeof(base2), "http://127.0.0.1:%d/v1", sc.port);
     AppHarness *h = harness_new("ollama:local", "test-model", base2);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "check it");
-    harness_enter(h);
+    harness_submit(h, "check it");
 
     /* Mid-stream: step until the fence body is on the live frame.
      * (The FLASH itself was the spinner's tier-switch OOB read, pinned
@@ -5729,7 +5403,6 @@ static void test_open_json_fence_before_tool_call_commits(void)
 
     const char *out = harness_read(h);
     char *clean = strip_frames(out);
-    ASSERT_NOT_NULL(clean);
     /* ...and it must STAY: the unclosed fence's body commits at the
      * round boundary (stream_end finalizes it), before the tool plan. */
     const char *desc = strstr(clean, "Run a shell command");
@@ -5740,15 +5413,11 @@ static void test_open_json_fence_before_tool_call_commits(void)
     free(clean);
     /* The turn's answer is also present. */
     ASSERT_TRUE(strstr(out, "Done. The tool said hello.") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 static void test_tab_on_slash_prefix_opens_commands_popup(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Regression (TUI crash): Tab after "/m" matches several slash
      * commands, so the commands popup opens with the filter applied.
@@ -5777,14 +5446,11 @@ static void test_tab_on_slash_prefix_opens_commands_popup(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
     frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "/model") == NULL);
-
-    harness_free(h);
 }
 
 static void test_tab_single_match_inserts_completion(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* "/he" matches exactly one command: Tab completes to "/help". */
     harness_type(h, "/he");
@@ -5795,14 +5461,11 @@ static void test_tab_single_match_inserts_completion(void)
     /* No popup for a unique match. */
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "/models") == NULL);
-
-    harness_free(h);
 }
 
 static void test_tab_on_plain_word_is_a_noop(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Regression (TUI crash): Tab after a NON-slash word emitted
      * TAB_COMPLETE and the app matched against garbage — ASan/UBSan:
@@ -5820,8 +5483,6 @@ static void test_tab_on_plain_word_is_a_noop(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
     tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-
-    harness_free(h);
 }
 
 /* Count TRANSCRIPT occurrences of a completed line in the harness's
@@ -5834,8 +5495,11 @@ static void test_tab_on_plain_word_is_a_noop(void)
 /* Count transcript lines matching `line`, ignoring SGR styling around
  * the matched text (the renderer now styles rows). A match is a
  * transcript line when, after the needle, only SGR bytes remain before
- * the \r\n and the row is not a live frame row (the next bytes are not
- * an EL). */
+ * the row's separator (FRAME_ROW_SEP: the commit pass frames a committed
+ * row with it) and the next bytes are not a row-opening EL — an EL there
+ * means the match is a LIVE frame row, not a committed one. Both tokens
+ * are the frame grammar's (see FRAME_ERASE); a live row is what the
+ * components paint, a committed row is what the commit pass writes. */
 static size_t count_transcript_line(const char *hay, const char *line)
 {
     size_t n = 0;
@@ -5851,8 +5515,9 @@ static size_t count_transcript_line(const char *hay, const char *line)
                 break;
             eol = q + 1;
         }
-        if (strncmp(eol, "\r\n", 2) == 0 &&
-            strncmp(eol + 2, "\x1b[K", 3) != 0)
+        if (strncmp(eol, FRAME_ROW_SEP, strlen(FRAME_ROW_SEP)) == 0 &&
+            strncmp(eol + strlen(FRAME_ROW_SEP), FRAME_ERASE,
+                    strlen(FRAME_ERASE)) != 0)
             n++;
         p = eol;
     }
@@ -5897,10 +5562,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     sc.paced = 1;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* Force the geometry: narrow enough that the partial tail and the
      * completed line both wrap. */
@@ -5908,8 +5570,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
-    harness_type(h, "review");
-    harness_enter(h);
+    harness_submit(h, "review");
 
     /* Drive a few steps MID-STREAM with no interleaved runtime flush
      * (the ext-fd dispatch runs before the wakeup drain in run()):
@@ -5962,9 +5623,6 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
      * as its own \r\n-terminated line. */
     ASSERT_EQ(count_transcript_line(out, "## The others,"), 0u);
     ASSERT_EQ(count_transcript_line(out, "## The others"), 0u);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Regression (the 2026-09-16 report: "nacre/nevermore is making
@@ -6022,7 +5680,6 @@ static int fragment_extends_row(const char *hay, const char *frag)
 static void test_fence_line_not_split_by_reasoning_stream_end(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     tui_runtime_send(h->rt, tui_msg_window_size(130, 30));
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
@@ -6066,8 +5723,6 @@ static void test_fence_line_not_split_by_reasoning_stream_end(void)
     ASSERT_TRUE(fragment_extends_row(out, "p"));
     ASSERT_TRUE(fragment_extends_row(out, " open"));
     ASSERT_TRUE(fragment_extends_row(out, "code"));
-
-    harness_free(h);
 }
 
 /* The D10 echo guard: submit finalizes LIVE blocks and does NOT echo
@@ -6085,13 +5740,9 @@ static void test_submit_echoes_once(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "unique-user-line");
-    harness_enter(h);
+    harness_submit(h, "unique-user-line");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
@@ -6099,9 +5750,6 @@ static void test_submit_echoes_once(void)
     ASSERT_TRUE(strstr(out, "unique-user-line") != NULL);
     /* ... but never as a committed transcript line (no double echo). */
     ASSERT_EQ(count_transcript_line(out, "unique-user-line"), 0u);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The status line is live chrome (spinner + gauge + separator rule), not
@@ -6109,10 +5757,10 @@ static void test_submit_echoes_once(void)
  * finish_inline persists is the echoed prompt row ALONE — the chrome row
  * sits directly above it in the live frame, so finishing the whole frame
  * would strand a `--- -/- ---…` row in the transcript above every
- * submitted line. The tell is the byte immediately before the echoed
- * row's prompt span: a CLEARED row (`\r\x1b[K`, the textinput's own
- * erase) with the fix, versus the status row's `\r\n\x1b[K` separator
- * without it (the rule would sit where the `\n` is). */
+ * submitted line. The tell is the bytes immediately before the echoed
+ * row's prompt span: back-to-back erases (the composer's, then the
+ * input's) with no spans between them — the chrome row is gone. Without
+ * the fix the status row's spans stand between the two erases. */
 static void test_submit_does_not_finalize_status_line(void)
 {
     struct ServerScript sc;
@@ -6123,49 +5771,38 @@ static void test_submit_does_not_finalize_status_line(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "unique-user-line");
-    harness_enter(h);
+    harness_submit(h, "unique-user-line");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
-    /* The submit echo is the LAST render of the line (the input is
-     * cleared on submit, so nothing later repaints it). */
-    static const char line[] = "unique-user-line";
-    const char *echo = NULL;
-    for (const char *q = out + strlen(out); q > out; q--) {
-        if (strncmp(q - 1, line, sizeof(line) - 1) == 0) {
-            echo = q - 1;
-            break;
+    /* The status row is live chrome, not history: had finish_inline
+     * persisted it, a `-/- ✧- ─── ollama:local · test-model` row would
+     * stand in the transcript above the echoed line — one per submit.
+     * The screen the stream paints is the honest witness (a committed
+     * row is never erased, so a stranded chrome row stays on it): the
+     * echo is a committed line and the ONLY chrome row on screen is the
+     * live one, below everything committed. */
+    char *clean = strip_frames(out);
+    long echo_row = -1, chrome_row = -1;
+    long chrome_rows = 0, r = 0;
+    for (char *row = clean; row && *row; r++) {
+        char *nl = strchr(row, '\n');
+        if (nl)
+            *nl = '\0';
+        if (strstr(row, "unique-user-line"))
+            echo_row = r;
+        if (strstr(row, "-/- ")) {
+            chrome_rows++;
+            chrome_row = r;
         }
+        row = nl ? nl + 1 : NULL;
     }
-    ASSERT_NOT_NULL(echo);
-    char *p = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(p);
-    size_t plen = strlen(p);
-    /* The prompt span that opens the echoed row. */
-    const char *pp = NULL;
-    for (const char *q = echo; q > out; q--) {
-        if (strncmp(q, p, plen) == 0) {
-            pp = q;
-            break;
-        }
-    }
-    free(p);
-    ASSERT_NOT_NULL(pp);
-    ASSERT_TRUE(pp - out >= 4);
-    /* The row opens on a plain erase (`\r\x1b[K`)... */
-    ASSERT_TRUE(memcmp(pp - 3, "\x1b[K", 3) == 0);
-    /* ...whose carriage return is a bare `\r`, not the `\n` of the
-     * status row's `\r\n\x1b[K` separator — i.e. no chrome row above. */
-    ASSERT_EQ(pp[-4], '\r');
-
-    harness_free(h);
-    chat_server_stop(&sc);
+    free(clean);
+    ASSERT_TRUE(echo_row >= 0);
+    ASSERT_EQ(chrome_rows, 1);
+    ASSERT_TRUE(chrome_row > echo_row);
 }
 
 /* A provider switch resets the transcript (emits nothing) and prints a
@@ -6173,15 +5810,11 @@ static void test_submit_does_not_finalize_status_line(void)
 static void test_provider_switch_clears_and_prints_separator(void)
 {
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/provider ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/provider ollama:local");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "provider: ollama:local (fresh session)") != NULL);
-
-    harness_free(h);
 }
 
 /* Regression: a /provider switch must resolve the NEW provider's key.
@@ -6205,17 +5838,14 @@ static void test_provider_switch_resolves_new_provider_key(void)
     /* A keyed startup provider with its own key. */
     test_setenv("OPENROUTER_API_KEY", "sk-old-openrouter");
     AppHarness *h = harness_new("openrouter", "test-model", base);
-    ASSERT_NOT_NULL(h);
 
     /* Switch to a different keyed provider carrying a different key. */
     test_setenv("OPENROUTER_API_KEY", "sk-new-or");
-    harness_type(h, "/provider openrouter");
-    harness_enter(h);
+    harness_submit(h, "/provider openrouter");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "openrouter");
 
     /* The next turn must authorize with the NEW provider's key. */
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_TRUE(strstr(greq(sc.ts),
                        "Authorization: Bearer sk-new-or") != NULL);
@@ -6237,7 +5867,6 @@ static void test_provider_switch_resolves_new_provider_key(void)
 static void test_fence_body_tokens_highlighted_through_app(void)
 {
     AppHarness *h = harness_new_rgb("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     tui_runtime_send(h->rt, tui_msg_window_size(130, 30));
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
@@ -6260,7 +5889,6 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     /* The same stream on a 16-color terminal: the palette slots, and no
      * 24-bit sequence anywhere. */
     AppHarness *h16 = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h16);
     tui_runtime_send(h16->rt, tui_msg_window_size(130, 30));
     tui_runtime_drain(h16->rt);
     tui_runtime_flush(h16->rt);
@@ -6278,8 +5906,6 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     /* number Orange -> AnsiBrightYellow (11) -> SGR 93 */
     ASSERT_TRUE(strstr(out, "\x1b[0;93m42") != NULL);
     ASSERT_TRUE(strstr(out, "38;2;") == NULL);
-
-    harness_free(h16);
 }
 
 /* Phase-sequential reasoning then content: both commit, in that order,
@@ -6300,13 +5926,9 @@ static void test_reasoning_and_content_commit_in_order(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "order");
-    harness_enter(h);
+    harness_submit(h, "order");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
@@ -6315,9 +5937,6 @@ static void test_reasoning_and_content_commit_in_order(void)
     ASSERT_NOT_NULL(r);
     ASSERT_NOT_NULL(c);
     ASSERT_TRUE(r < c);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* End-to-end: the blank line the model wrote after a table reaches the
@@ -6339,18 +5958,13 @@ static void test_table_blank_line_renders(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "table please");
-    harness_enter(h);
+    harness_submit(h, "table please");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     char *seen = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(seen);
     const char *corner = NULL;
     for (const char *q = seen; (q = strstr(q, "\xe2\x94\x98")) != NULL; q++)
         corner = q; /* the box's bottom-right corner */
@@ -6360,9 +5974,6 @@ static void test_table_blank_line_renders(void)
     ASSERT_TRUE(corner < after);
     ASSERT_TRUE(has_blank_row(corner, after)); /* the box's own blank */
     free(seen);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* End-to-end: a standalone image line followed by a BLANK line and more
@@ -6387,13 +5998,9 @@ static void test_image_followed_by_a_blank_still_parses(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "draw something");
-    harness_enter(h);
+    harness_submit(h, "draw something");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     h->rt->probe_state = 3;
@@ -6414,16 +6021,12 @@ static void test_image_followed_by_a_blank_still_parses(void)
      * followed by an empty one (strip_frames drops the escapes and the
      * live frames, so a blank row is two consecutive newlines) */
     char *seen = strip_frames(out);
-    ASSERT_NOT_NULL(seen);
     const char *marker = strstr(seen, "pic");
     ASSERT_NOT_NULL(marker);
     const char *eol = strchr(marker, '\n');
     ASSERT_NOT_NULL(eol);
     ASSERT_TRUE(eol[1] == '\n');
     free(seen);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* End-to-end: a table row immediately followed by a fence line (no blank
@@ -6447,18 +6050,13 @@ static void test_table_then_fence_keeps_wire_order(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "table then code");
-    harness_enter(h);
+    harness_submit(h, "table then code");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     char *seen = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(seen);
     const char *box = strstr(seen, "\xe2\x94\x98"); /* the box's corner */
     const char *fence = strstr(seen, "```c");
     const char *after = strstr(seen, "after the fence");
@@ -6470,9 +6068,6 @@ static void test_table_then_fence_keeps_wire_order(void)
     ASSERT_TRUE(box < fence);
     ASSERT_TRUE(fence < after);
     free(seen);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* End-to-end: a table streamed from a canned SSE round reaches the
@@ -6494,13 +6089,9 @@ static void test_markdown_table_reaches_transcript_aligned(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "table please");
-    harness_enter(h);
+    harness_submit(h, "table please");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
@@ -6513,9 +6104,6 @@ static void test_markdown_table_reaches_transcript_aligned(void)
     /* No bare LF. */
     for (const char *p = out; *p; p++)
         ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* End-to-end: an image data URI streamed from a canned SSE round
@@ -6538,13 +6126,9 @@ static void test_image_data_uri_degrades_to_marker(void)
     NmTsServer *ts = pump_start(&rr, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "draw something");
-    harness_enter(h);
+    harness_submit(h, "draw something");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     /* The tmpfile terminal never answers the probe; the real loop's
@@ -6564,9 +6148,6 @@ static void test_image_data_uri_degrades_to_marker(void)
      * query is _Gi=..., not the transmit form) */
     ASSERT_TRUE(strstr(out, "iVBORw0KGgo") == NULL);
     ASSERT_TRUE(strstr(out, "\x1b_Ga=T") == NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* ---------------------------------------------------------------- */
@@ -6582,17 +6163,14 @@ static void test_config_runtime_change_writes_shadow(void)
     write_file_at(g_cfg_user, "model.ollama:local = from-user\n");
 
     AppHarness *h = harness_new("ollama:local", "from-user", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config set rounds 7");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds 7");
     ASSERT_TRUE(strstr(harness_read(h), "config: rounds = 7") != NULL);
     ASSERT_TRUE(strstr(harness_read(h), "saved to the session shadow") !=
                 NULL);
 
-    harness_type(h, "/config set reasoning_echo on");
-    harness_enter(h);
+    harness_submit(h, "/config set reasoning_echo on");
     /* `on` is the pre-granularity spelling of `all`, and the value is
      * reported (and persisted) canonically. */
     ASSERT_TRUE(strstr(harness_read(h), "config: reasoning_echo = all") != NULL);
@@ -6601,11 +6179,9 @@ static void test_config_runtime_change_writes_shadow(void)
      * real window round-trips, a sub-second one is refused (it is a
      * balance-fetch cadence — the app's failed-attempt backoff is the
      * window itself). */
-    harness_type(h, "/config set credits_ttl 2000");
-    harness_enter(h);
+    harness_submit(h, "/config set credits_ttl 2000");
     ASSERT_TRUE(strstr(harness_read(h), "config: credits_ttl = 2000") != NULL);
-    harness_type(h, "/config set credits_ttl 300");
-    harness_enter(h);
+    harness_submit(h, "/config set credits_ttl 300");
     ASSERT_TRUE(strstr(harness_read(h),
                        "config: credits_ttl: invalid value '300'") != NULL);
 
@@ -6618,7 +6194,6 @@ static void test_config_runtime_change_writes_shadow(void)
     ASSERT_STR_EQ(cfg_user_bytes(), "model.ollama:local = from-user\n");
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The turn mode through /config: the vendors' alias spellings report —
@@ -6629,11 +6204,9 @@ static void test_config_reasoning_echo_turn_alias_persists_canon(void)
     write_file_at(g_cfg_user, "model.ollama:local = from-user\n");
 
     AppHarness *h = harness_new("ollama:local", "from-user", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config set reasoning_echo current-turn");
-    harness_enter(h);
+    harness_submit(h, "/config set reasoning_echo current-turn");
     ASSERT_TRUE(strstr(harness_read(h),
                        "config: reasoning_echo = turn") != NULL);
     /* The shadow holds the canon, not the alias the user typed. */
@@ -6644,7 +6217,6 @@ static void test_config_reasoning_echo_turn_alias_persists_canon(void)
     ASSERT_EQ(nm_agent_reasoning_echo_frozen(nm_chat_app_agent(h->app)), 0);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* Environment pins the run: the change still lands in the shadow (that
@@ -6655,12 +6227,10 @@ static void test_config_env_pin_is_reported(void)
     test_setenv("NEVERMORE_MAX_ROUNDS", "9");
 
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_EQ(nm_agent_max_rounds(nm_chat_app_agent(h->app)), 9);
 
-    harness_type(h, "/config set rounds 3");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds 3");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "NEVERMORE_MAX_ROUNDS pins this run") != NULL);
     /* Persisted anyway: the shadow is what the user typed. */
@@ -6681,17 +6251,14 @@ static void test_config_command_reports_and_resets(void)
     write_file_at(g_cfg_user, "model.ollama:local = from-user\n");
 
     AppHarness *h = harness_new("ollama:local", "from-user", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
     /* "! id" is the exact-set path (the id need not be in the catalog).
      * The model is persisted per provider: `model.<provider>`. */
-    harness_type(h, "/model ! from-user");
-    harness_enter(h);
+    harness_submit(h, "/model ! from-user");
     ASSERT_STR_EQ(cfg_read_shadow(), "model.ollama:local = from-user\n");
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, g_cfg_user) != NULL);
     ASSERT_TRUE(strstr(out, g_cfg_shadow) != NULL);
@@ -6704,23 +6271,19 @@ static void test_config_command_reports_and_resets(void)
     ASSERT_NOT_NULL(strstr(out, "  timeout "));
     ASSERT_NOT_NULL(strstr(out, "run_command_timeout"));
 
-    harness_type(h, "/config reset model.ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/config reset model.ollama:local");
     ASSERT_TRUE(strstr(harness_read(h),
                        "config: model.ollama:local reset") != NULL);
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
     /* Resetting all removes the file. */
-    harness_type(h, "/model ! from-user");
-    harness_enter(h);
+    harness_submit(h, "/model ! from-user");
     ASSERT_TRUE(cfg_file_present(g_cfg_shadow));
-    harness_type(h, "/config reset all");
-    harness_enter(h);
+    harness_submit(h, "/config reset all");
     ASSERT_TRUE(strstr(harness_read(h), "config: all keys reset") != NULL);
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The text from `needle` to the end of its line (a trailing CR
@@ -6758,12 +6321,10 @@ static void test_config_shows_the_pinned_model(void)
     test_setenv("NEVERMORE_MODEL", "from-env");
 
     AppHarness *h = harness_new("ollama:local", "from-env", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     nm_config_bind_model(cfg, NULL);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     char *row = config_row_line(out, "  model.ollama:local ");
     ASSERT_NOT_NULL(row);
@@ -6775,7 +6336,6 @@ static void test_config_shows_the_pinned_model(void)
 
     test_unsetenv("NEVERMORE_MODEL");
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The /config table separates the two kinds of "no layer set it": a key
@@ -6787,11 +6347,9 @@ static void test_config_rows_separate_unset_from_a_default(void)
 {
     pin_cfg_paths("rowunset");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
 
     /* `provider` HAS a built-in default: its row names the layer. */
@@ -6823,7 +6381,6 @@ static void test_config_rows_separate_unset_from_a_default(void)
     free(row);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The /config row for the reasoning echo: the STORE's value, and
@@ -6834,11 +6391,9 @@ static void test_config_shows_the_store_value_for_the_reasoning_echo(void)
 {
     pin_cfg_paths("storevalue");
     AppHarness *h = harness_new("opencode:go", "deepseek-v4.1-flash", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_NOT_NULL(strstr(out, "reasoning_echo"));
     ASSERT_NOT_NULL(strstr(out, "reasoning_echo       all"));
@@ -6846,7 +6401,6 @@ static void test_config_shows_the_store_value_for_the_reasoning_echo(void)
     ASSERT_NULL(strstr(out, "(provider default)"));
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* A model pick is remembered PER PROVIDER: /model writes
@@ -6859,33 +6413,28 @@ static void test_model_memory_is_per_provider(void)
     write_file_at(g_cfg_user, "provider = ollama:local\n");
 
     AppHarness *h = harness_new("ollama:local", "m1", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "m1");
 
     /* The pick lands under the ACTIVE provider's scoped spelling. */
-    harness_type(h, "/model ! m2");
-    harness_enter(h);
+    harness_submit(h, "/model ! m2");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "m2");
     ASSERT_STR_EQ(cfg_read_shadow(), "model.ollama:local = m2\n");
 
     /* A provider with no memory for this model: the switch lands on the
      * ask (no model), not the previous provider's id. */
-    harness_type(h, "/provider openrouter");
-    harness_enter(h);
+    harness_submit(h, "/provider openrouter");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "openrouter");
     ASSERT_NULL(nm_chat_app_model(h->app));
     ASSERT_TRUE(strstr(harness_read(h),
                        "no model for provider 'openrouter'") != NULL);
 
     /* Back to ollama:local: the memory restores the id. */
-    harness_type(h, "/provider ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/provider ollama:local");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "m2");
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* A send with no model for the provider is refused BEFORE the echo: the
@@ -6894,7 +6443,6 @@ static void test_model_memory_is_per_provider(void)
 static void test_send_without_model_is_refused(void)
 {
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
-    ASSERT_NOT_NULL(h);
     ASSERT_NULL(nm_chat_app_model(h->app));
 
     /* The startup notice says how to set one. */
@@ -6903,19 +6451,15 @@ static void test_send_without_model_is_refused(void)
 
     /* A plain send is refused: the agent stays idle and the input is
      * NOT cleared (submit's echo/clear never ran). */
-    harness_type(h, "hello");
-    harness_enter(h);
+    harness_submit(h, "hello");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "hello");
 
     /* Slash commands still run: /model sets one (clear the refused
      * buffer first — the point of leaving it was the retry). */
     tui_textinput_clear(nm_chat_app_textinput(h->app));
-    harness_type(h, "/model ! m1");
-    harness_enter(h);
+    harness_submit(h, "/model ! m1");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "m1");
-
-    harness_free(h);
 }
 
 /* A provider that needs a key and has none configured warns BEFORE the
@@ -6929,13 +6473,11 @@ static void test_missing_key_preflight_warns(void)
 
     /* A keyless provider (the local daemon) never warns. */
     AppHarness *h0 = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h0);
     ASSERT_TRUE(strstr(harness_read(h0), "needs an API key") == NULL);
 
     /* Switching to a keyed provider with no key: the note names the env
      * var and the authinfo machine. */
-    harness_type(h0, "/provider openrouter");
-    harness_enter(h0);
+    harness_submit(h0, "/provider openrouter");
     const char *out = harness_read(h0);
     ASSERT_TRUE(strstr(out, "needs an API key") != NULL);
     ASSERT_TRUE(strstr(out, "OPENROUTER_API_KEY") != NULL);
@@ -6945,7 +6487,6 @@ static void test_missing_key_preflight_warns(void)
     /* With the key configured, the same provider is quiet. */
     test_setenv("OPENROUTER_API_KEY", "sk-x");
     AppHarness *h1 = harness_new("openrouter", "m", NULL);
-    ASSERT_NOT_NULL(h1);
     ASSERT_TRUE(strstr(harness_read(h1), "needs an API key") == NULL);
     harness_free(h1);
     test_unsetenv("OPENROUTER_API_KEY");
@@ -6965,13 +6506,9 @@ static void test_model_popup_does_not_block_on_a_wire_catalog(void)
     int lfd = server_bind(&port);
     ASSERT_TRUE(lfd >= 0);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", port);
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "~openai/gpt-astra-latest", port);
 
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     /* /model returned WITHOUT the popup: the fetch is in flight and the
      * UI is live (the note, not a frozen frame). */
     ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
@@ -7039,22 +6576,15 @@ static void test_model_exact_id_never_fetches_on_the_ui_thread(void)
     NmTsServer *ts = pump_start(rs, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
-    harness_type(h, "/model wire-only-model");
-    harness_enter(h);
+    harness_submit(h, "/model wire-only-model");
 
     /* Returned with the fetch still in flight: no inline set, and the
      * note says the picker is on its way. */
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "test-model");
     ASSERT_TRUE(strstr(harness_read(h),
                        "loading the ollama:local model catalog") != NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* The TUI WARMS the active provider's catalog in the BACKGROUND
@@ -7102,15 +6632,11 @@ static void test_startup_warm_fills_the_gauge_without_a_popup(void)
     NmTsServer *ts = pump_start(rs, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:cloud", "wire-only-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:cloud", "wire-only-model", nm_ts_port(ts));
 
     /* Cold: the static fallback does not carry the id, so the limit is
      * honestly unknown. */
     char *cold = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_NOT_NULL(cold);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), cold) != NULL);
     free(cold);
 
@@ -7126,7 +6652,6 @@ static void test_startup_warm_fills_the_gauge_without_a_popup(void)
      * the spot. */
     ASSERT_EQ(harness_pump_catalog(h, 50), 0);
     char *warm = span_bytes(nm_color_gauge(NM_COLOR_16), "-/1M ");
-    ASSERT_NOT_NULL(warm);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), warm) != NULL);
     free(warm);
 
@@ -7207,10 +6732,7 @@ static void test_tool_runs_while_a_catalog_fetch_is_in_flight(void)
     NmTsServer *ts = pump_start(rs, 3);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
     /* main.c's warm, verbatim: the fetch is in flight while the turn
      * runs. The warm is gated on the unbidden-fetch knob, so lift the
@@ -7240,8 +6762,7 @@ static void test_tool_runs_while_a_catalog_fetch_is_in_flight(void)
     int in_flight =
         nm_chat_app_interest(h->app, only, TUI_IO_SOURCE_MAX) == 1;
 
-    harness_type(h, "read it");
-    harness_enter(h);
+    harness_submit(h, "read it");
     /* The EVENT-LOOP drive, not the plain one: the plain drive steps
      * on every iteration, and a step is the only thing that can move
      * the tool phase (it has no deadline) — so the plain drive walks
@@ -7254,7 +6775,6 @@ static void test_tool_runs_while_a_catalog_fetch_is_in_flight(void)
     ASSERT_EQ(drove, 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "all done") != NULL);
     free(clean);
 
@@ -7318,7 +6838,6 @@ static void test_catalog_fetch_deadline_does_not_bound_the_connect(void)
      * runs LAST) — an already-cached catalog would answer READY and
      * never start the fetch this test is about. */
     AppHarness *h = harness_new("ollama:cloud", "gpt-oss:20b", base);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     /* The walk's own budget must outlast the fetch deadline, or the
      * walk abandons the address and the test measures the walk. */
@@ -7326,8 +6845,7 @@ static void test_catalog_fetch_deadline_does_not_bound_the_connect(void)
 
     /* /model starts the fetch. The connect is armed against an
      * unroutable address, so nothing is on the wire yet. */
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     ASSERT_TRUE(strstr(harness_read(h), "loading the ollama:cloud") != NULL);
 
     /* The clock crosses the fetch's own INACTIVITY budget (5 s) while
@@ -7402,10 +6920,8 @@ static void test_catalog_fetch_budget_is_idle_not_total(void)
      * on the screen, so the assertion cannot pass on the static
      * fallback. */
     AppHarness *h = harness_new("opencode:go", "deepseek-v4.1-flash", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     ASSERT_TRUE(strstr(harness_read(h), "loading the opencode:go") != NULL);
 
     /* Pump until the request has completed and the half is out: the
@@ -7430,9 +6946,6 @@ static void test_catalog_fetch_budget_is_idle_not_total(void)
     ASSERT_TRUE(strstr(harness_read(h),
                        "could not load the live opencode:go") == NULL);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "glm-5.3") != NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* /config lists the provider-scoped keys that are set, after the plain
@@ -7443,17 +6956,14 @@ static void test_config_lists_scoped_model_keys(void)
     write_file_at(g_cfg_user, "provider = ollama:local\nmodel.ollama:local = gpt-x\n");
 
     AppHarness *h = harness_new("ollama:local", "gpt-x", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "model.ollama:local") != NULL);
     ASSERT_TRUE(strstr(out, "gpt-x") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* /config reports the terminal's COLOR answer for `auto` — the same
@@ -7464,13 +6974,11 @@ static void test_config_reports_the_color_tier(void)
 {
     pin_cfg_paths("colortier");
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
     /* The 16-color pin: the row names the tier, not the spelling. */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     char *row = config_row_line(out, "  color ");
     ASSERT_NOT_NULL(row);
@@ -7483,8 +6991,7 @@ static void test_config_reports_the_color_tier(void)
 
     /* A forced mode is the user's write: no terminal layer on it. */
     store_set(NM_CFG_KEY_COLOR, "rgb");
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     row = config_row_line(out + seen, "  color ");
     ASSERT_NOT_NULL(row);
@@ -7501,11 +7008,9 @@ static void test_config_reports_the_color_tier(void)
      * answer — the construction-time hint first, then the probe's own
      * fact once it has resolved (the row must not move when it does). */
     h = harness_new_rgb("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     row = config_row_line(out, "  color ");
     ASSERT_NOT_NULL(row);
@@ -7515,8 +7020,7 @@ static void test_config_reports_the_color_tier(void)
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.truecolor = 1;
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     row = config_row_line(out + seen, "  color ");
     ASSERT_NOT_NULL(row);
@@ -7524,7 +7028,6 @@ static void test_config_reports_the_color_tier(void)
     free(row);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* /config <key>: the detail card. The row is the overview's own
@@ -7537,13 +7040,11 @@ static void test_config_card(void)
 {
     pin_cfg_paths("card");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
     /* A plain key: row + desc + grammar + escape hatches, all from the
      * key table's own words. */
-    harness_type(h, "/config rounds");
-    harness_enter(h);
+    harness_submit(h, "/config rounds");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "rounds") != NULL);
     ASSERT_TRUE(strstr(out, "max tool rounds one request may spend") != NULL);
@@ -7553,60 +7054,51 @@ static void test_config_card(void)
 
     /* The row is the overview's own: kbd's `auto` reports the
      * terminal's answer, not the store's spelling. */
-    harness_type(h, "/config kbd");
-    harness_enter(h);
+    harness_submit(h, "/config kbd");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "terminal: legacy encodings") != NULL);
     ASSERT_TRUE(strstr(out, "keyboard protocol tier") != NULL);
 
     /* The color card carries the tier the same way. */
-    harness_type(h, "/config color");
-    harness_enter(h);
+    harness_submit(h, "/config color");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "terminal: 16 colors") != NULL);
     ASSERT_TRUE(strstr(out, "which color table to paint from") != NULL);
 
     /* A bare `model` is the active provider's scoped row. */
-    harness_type(h, "/config model");
-    harness_enter(h);
+    harness_submit(h, "/config model");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "model.ollama:local") != NULL);
     ASSERT_TRUE(strstr(out, "the model remembered for this provider") != NULL);
     ASSERT_TRUE(strstr(out, "set with /model") != NULL);
 
     /* The scoped spelling by hand: the same row. */
-    harness_type(h, "/config model.ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/config model.ollama:local");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "model.ollama:local") != NULL);
 
     /* reasoning_effort is agent-owned, so its card is /effort's own
      * listing. */
-    harness_type(h, "/config reasoning_effort");
-    harness_enter(h);
+    harness_submit(h, "/config reasoning_effort");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "reasoning_effort") != NULL);
 
     /* An unknown key keeps the refusal that names the offender. */
-    harness_type(h, "/config nosuchkey");
-    harness_enter(h);
+    harness_submit(h, "/config nosuchkey");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "config: unknown key 'nosuchkey'") != NULL);
 
     /* The refused write teaches: the same grammar the card prints. */
-    harness_type(h, "/config set rounds nope");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds nope");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "invalid value 'nope' — accepted: "
                             "whole number >= 1; 0 refused") != NULL);
 
     /* The overview ends with the pointer; /help lists the form. */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "/config <key> explains one key") != NULL);
-    harness_type(h, "/help");
-    harness_enter(h);
+    harness_submit(h, "/help");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "/config <k>") != NULL);
 
@@ -7614,7 +7106,6 @@ static void test_config_card(void)
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* /config set: one plain key — validated, normalized, persisted — and
@@ -7625,66 +7116,55 @@ static void test_config_set_and_runtime_layer(void)
 {
     pin_cfg_paths("cfgset");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config set rounds 4");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds 4");
     ASSERT_TRUE(strstr(harness_read(h), "config: rounds = 4") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(), "rounds = 4\n");
     /* The agent resolves the store: the cap applies with no push. */
     ASSERT_EQ(nm_agent_max_rounds(nm_chat_app_agent(h->app)), 4);
 
     /* An invalid value is refused and leaves the shadow untouched. */
-    harness_type(h, "/config set rounds nope");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds nope");
     ASSERT_TRUE(strstr(harness_read(h), "invalid value") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(), "rounds = 4\n");
 
     /* provider/model go through their own commands, never here. */
-    harness_type(h, "/config set model from-user");
-    harness_enter(h);
+    harness_submit(h, "/config set model from-user");
     ASSERT_TRUE(strstr(harness_read(h), "is remembered per provider") !=
                 NULL);
-    harness_type(h, "/config reset model");
-    harness_enter(h);
+    harness_submit(h, "/config reset model");
     ASSERT_TRUE(strstr(harness_read(h), "is remembered per provider") !=
                 NULL);
 
     /* The image window is a plain key like any other: validated,
      * normalized, persisted, and read by the agent at the point of use
      * (no push). */
-    harness_type(h, "/config set image_live 3");
-    harness_enter(h);
+    harness_submit(h, "/config set image_live 3");
     ASSERT_TRUE(strstr(harness_read(h), "config: image_live = 3") != NULL);
     ASSERT_EQ(nm_agent_image_live(nm_chat_app_agent(h->app)), 3ul);
-    harness_type(h, "/config set image_live off");
-    harness_enter(h);
+    harness_submit(h, "/config set image_live off");
     ASSERT_TRUE(strstr(harness_read(h), "config: image_live = off") != NULL);
     ASSERT_EQ(nm_agent_image_live(nm_chat_app_agent(h->app)), 0ul);
     /* `0` is refused: an image that never rides is a broken image. */
-    harness_type(h, "/config set image_live 0");
-    harness_enter(h);
+    harness_submit(h, "/config set image_live 0");
     ASSERT_TRUE(strstr(harness_read(h), "invalid value") != NULL);
     ASSERT_EQ(nm_agent_image_live(nm_chat_app_agent(h->app)), 0ul);
     /* The refused write left the accepted one in place. */
     ASSERT_TRUE(strstr(cfg_read_shadow(), "image_live = off") != NULL);
-    harness_type(h, "/config reset image_live");
-    harness_enter(h);
+    harness_submit(h, "/config reset image_live");
     ASSERT_EQ(nm_agent_image_live(nm_chat_app_agent(h->app)), 1ul);
 
     /* A machinery-written runtime value shows its own layer. */
     nm_config_runtime_set(nm_config_store(), NM_CFG_KEY_SEARXNG_ENABLED,
                           "off");
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "searxng_enabled") != NULL);
     ASSERT_TRUE(strstr(out, "(runtime)") != NULL);
 
     /* reset clears the runtime layer as well as the shadow line. */
-    harness_type(h, "/config reset searxng_enabled");
-    harness_enter(h);
+    harness_submit(h, "/config reset searxng_enabled");
     ASSERT_TRUE(strstr(harness_read(h), "config: searxng_enabled reset") !=
                 NULL);
     ASSERT_EQ(nm_config_resolve_bool(nm_config_store(),
@@ -7692,7 +7172,6 @@ static void test_config_set_and_runtime_layer(void)
               1);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* With no config handle the commands still work and nothing is
@@ -7701,19 +7180,14 @@ static void test_config_absent_is_no_persistence(void)
 {
     pin_cfg_paths("absent");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/config set rounds 5");
-    harness_enter(h);
+    harness_submit(h, "/config set rounds 5");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "no config") != NULL);
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     ASSERT_TRUE(strstr(harness_read(h), "no config") != NULL);
-
-    harness_free(h);
 }
 
 /* The offline-catalog tripwire: the model tests below assert against
@@ -7731,37 +7205,31 @@ static void test_connect_knobs_via_config_command(void)
 {
     pin_cfg_paths("connectcmd");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
-    harness_type(h, "/config set connect_timeout 1200");
-    harness_enter(h);
+    harness_submit(h, "/config set connect_timeout 1200");
     ASSERT_TRUE(strstr(harness_read(h),
                        "config: connect_timeout = 1200") != NULL);
     ASSERT_EQ(nm_connection_connect_timeout_ms(), 1200);
 
-    harness_type(h, "/config set family_skip on");
-    harness_enter(h);
+    harness_submit(h, "/config set family_skip on");
     ASSERT_TRUE(strstr(harness_read(h), "config: family_skip = on") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(),
                   "connect_timeout = 1200\nfamily_skip = on\n");
 
     /* The table view reports both effective values. */
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     ASSERT_TRUE(strstr(harness_read(h), "1200") != NULL);
     ASSERT_TRUE(strstr(harness_read(h), "family_skip") != NULL);
 
     /* Garbage is refused; the current value stands. */
-    harness_type(h, "/config set connect_timeout nope");
-    harness_enter(h);
+    harness_submit(h, "/config set connect_timeout nope");
     ASSERT_TRUE(strstr(harness_read(h), "invalid value") != NULL);
     ASSERT_EQ(nm_connection_connect_timeout_ms(), 1200);
 
     /* reset clears the shadow line and the live value (budget back to
      * the transport's default). */
-    harness_type(h, "/config reset connect_timeout");
-    harness_enter(h);
+    harness_submit(h, "/config reset connect_timeout");
     ASSERT_TRUE(strstr(harness_read(h), "config: connect_timeout reset") !=
                 NULL);
     ASSERT_EQ(nm_connection_connect_timeout_ms(), NM_CONNECT_ATTEMPT_MS);
@@ -7773,15 +7241,12 @@ static void test_connect_knobs_via_config_command(void)
      * is what /config reset clears. */
     knobs_set_skip_families(NM_FAMILY_V6);
     ASSERT_TRUE(nm_connection_skipped_families() != 0);
-    harness_type(h, "/config set family_skip off");
-    harness_enter(h);
+    harness_submit(h, "/config set family_skip off");
     ASSERT_TRUE(strstr(harness_read(h), "config: family_skip = off") != NULL);
     ASSERT_TRUE(nm_connection_skipped_families() != 0);
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     ASSERT_TRUE(strstr(harness_read(h), "inert: family_skip off") != NULL);
-    harness_type(h, "/config reset skip_families");
-    harness_enter(h);
+    harness_submit(h, "/config reset skip_families");
     ASSERT_EQ(nm_connection_skipped_families(), 0);
 
     nm_config_free(cfg);
@@ -7799,7 +7264,6 @@ static void test_connect_knobs_from_config_reach_transport(void)
     write_file_at(g_cfg_user, "connect_timeout = 850\nfamily_skip = on\n");
 
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
 
     ASSERT_EQ(nm_connection_connect_timeout_ms(), 850);
@@ -7841,10 +7305,8 @@ static void test_family_skip_notice_prints_once(void)
 {
     pin_cfg_paths("connectskip");
     AppHarness *h = harness_new("ollama:local", "m", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
-    harness_type(h, "/config set family_skip on");
-    harness_enter(h);
+    harness_submit(h, "/config set family_skip on");
 
     /* Drive the app's step: the latch lands at connect completion, and
      * the step is where the app reports a fresh one. */
@@ -7884,7 +7346,6 @@ static void test_job_cap_fits_the_fd_budget(void)
     ASSERT_TRUE((size_t)NM_PROC_MAX_JOBS + 3 <= TUI_IO_SOURCE_MAX);
 #ifndef _WIN32
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     nm_proc_reset(); /* a clean cap + registry, whatever ran before */
 
     nm_proc_set_max_jobs(4);
@@ -7924,7 +7385,6 @@ static void test_job_cap_fits_the_fd_budget(void)
 static void test_windows_job_source_kind(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     NmSource set[TUI_IO_SOURCE_MAX];
     ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 0);
@@ -7949,7 +7409,6 @@ static void test_windows_job_source_kind(void)
 
     nm_proc_close(p);
     ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 0);
-    harness_free(h);
 }
 #endif
 
@@ -7961,7 +7420,6 @@ static void test_windows_job_source_kind(void)
 static void test_interest_lists_every_job(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     NmSource set[TUI_IO_SOURCE_MAX];
     /* Idle app, no jobs: nothing to wait on. */
@@ -8006,7 +7464,6 @@ static void test_interest_lists_every_job(void)
 static void test_app_teardown_kills_jobs(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char err[128];
     int id = -1;
@@ -8024,7 +7481,6 @@ static void test_app_teardown_kills_jobs(void)
 static void test_external_ready_drains_background_job(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char err[128];
     int id = -1;
@@ -8081,13 +7537,9 @@ static void test_interest_dedupes_active_exec_job(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "start it");
-    harness_enter(h);
+    harness_submit(h, "start it");
 
     /* Step until the job is up (RUNNING_TOOL with a live fd). */
     int spins = 0;
@@ -8148,7 +7600,6 @@ static void test_interest_dedupes_active_exec_job(void)
 
     harness_free(h);
     ASSERT_EQ(nm_proc_count(), 0);
-    chat_server_stop(&sc);
 }
 #endif /* !_WIN32 */
 
@@ -8187,16 +7638,11 @@ static int utf8_well_formed(const char *s)
 static void test_ps_without_jobs(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
     free(clean);
-
-    harness_free(h);
 }
 
 /* /skills with nothing discovered: the honest "none found" line — the
@@ -8205,16 +7651,11 @@ static void test_ps_without_jobs(void)
 static void test_skills_reports_none_found(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/skills");
-    harness_enter(h);
+    harness_submit(h, "/skills");
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "skills: none found") != NULL);
     free(clean);
-
-    harness_free(h);
 }
 
 /* /skills lists what discovery found, by name and description. The
@@ -8243,12 +7684,9 @@ static void test_skills_lists_found_skills(void)
     nm_skills_set_global_dir(fixture);
 
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/skills");
-    harness_enter(h);
+    harness_submit(h, "/skills");
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "skills: 1 found") != NULL);
     ASSERT_TRUE(strstr(clean, "pdf-processing") != NULL);
     ASSERT_TRUE(strstr(clean, "Extract text from PDF files.") != NULL);
@@ -8266,7 +7704,6 @@ static void test_skills_lists_found_skills(void)
 static void test_ps_lists_and_kill_removes(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     nm_proc_reset();
 
     char err[128];
@@ -8296,10 +7733,8 @@ static void test_ps_lists_and_kill_removes(void)
     ASSERT_NOT_NULL(d);
     ASSERT_TRUE(nm_proc_exit(d) >= 0);
 
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "2 process jobs:") != NULL);
     char idbuf[16];
     snprintf(idbuf, sizeof(idbuf), "%2d", id_run);
@@ -8315,10 +7750,8 @@ static void test_ps_lists_and_kill_removes(void)
     /* /kill <running id>: group-kill + report. */
     char cmd[32];
     snprintf(cmd, sizeof(cmd), "/kill %d", id_run);
-    harness_type(h, cmd);
-    harness_enter(h);
+    harness_submit(h, cmd);
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "killed job") != NULL);
     ASSERT_TRUE(strstr(clean, "echo hello; sleep 30") != NULL);
     free(clean);
@@ -8327,10 +7760,8 @@ static void test_ps_lists_and_kill_removes(void)
 
     /* /kill on the already-exited one: unregistered, reported as such. */
     snprintf(cmd, sizeof(cmd), "/kill %d", id_done);
-    harness_type(h, cmd);
-    harness_enter(h);
+    harness_submit(h, cmd);
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "already exited") != NULL);
     free(clean);
     ASSERT_EQ(nm_proc_count(), 0);
@@ -8345,10 +7776,8 @@ static void test_ps_lists_and_kill_removes(void)
     NmProc *hid = nm_proc_find(id_hidden);
     ASSERT_NOT_NULL(hid);
     nm_proc_set_hidden(hid, 1);
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
     ASSERT_NULL(strstr(clean, "HIDDEN-MARKER"));
     free(clean);
@@ -8356,10 +7785,8 @@ static void test_ps_lists_and_kill_removes(void)
     ASSERT_EQ(nm_proc_count(), 0);
 
     /* Back to the empty note. */
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
     free(clean);
 
@@ -8372,28 +7799,20 @@ static void test_ps_lists_and_kill_removes(void)
 static void test_kill_rejects_bad_ids(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     nm_proc_reset();
 
     char err[128];
     int id = -1;
     ASSERT_NOT_NULL(nm_proc_start("sleep 30", NULL, NULL, &id, err, sizeof(err)));
 
-    harness_type(h, "/kill");
-    harness_enter(h);
-    harness_type(h, "/kill abc");
-    harness_enter(h);
-    harness_type(h, "/kill 0");
-    harness_enter(h);
-    harness_type(h, "/kill 12abc");
-    harness_enter(h);
-    harness_type(h, "/kill 999999999999");
-    harness_enter(h);
-    harness_type(h, "/kill 999");
-    harness_enter(h);
+    harness_submit(h, "/kill");
+    harness_submit(h, "/kill abc");
+    harness_submit(h, "/kill 0");
+    harness_submit(h, "/kill 12abc");
+    harness_submit(h, "/kill 999999999999");
+    harness_submit(h, "/kill 999");
 
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_NOT_NULL(strstr(clean, "expected a job id"));
     ASSERT_NOT_NULL(strstr(clean, "expected a positive job id"));
     ASSERT_NOT_NULL(strstr(clean, "no job 999"));
@@ -8413,7 +7832,6 @@ static void test_kill_rejects_bad_ids(void)
 static void test_ps_command_column_elides_safely(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     nm_proc_reset();
 
     /* Runs of spaces/tabs and a newline collapse to single spaces. */
@@ -8424,10 +7842,8 @@ static void test_ps_command_column_elides_safely(void)
     ASSERT_NOT_NULL(
         nm_proc_start("sleep 30", NULL, NULL, &id_b, err, sizeof(err)));
 
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_NOT_NULL(strstr(clean, "sleep 30; echo a b"));
     /* No collapsed run survives as a double space. */
     ASSERT_TRUE(strstr(clean, "sleep\t") == NULL);
@@ -8443,10 +7859,8 @@ static void test_ps_command_column_elides_safely(void)
                               i);
     int id_c = -1;
     ASSERT_NOT_NULL(nm_proc_start(long_cmd, NULL, NULL, &id_c, err, sizeof(err)));
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_NOT_NULL(strstr(clean, "\xE2\x80\xA6")); /* elided with "…" */
     ASSERT_TRUE(utf8_well_formed(clean));
     free(clean);
@@ -8460,10 +7874,8 @@ static void test_ps_command_column_elides_safely(void)
         o += (size_t)snprintf(wide + o, sizeof(wide) - o, " \xE6\xBC\xA2");
     int id_d = -1;
     ASSERT_NOT_NULL(nm_proc_start(wide, NULL, NULL, &id_d, err, sizeof(err)));
-    harness_type(h, "/ps");
-    harness_enter(h);
+    harness_submit(h, "/ps");
     clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     ASSERT_TRUE(utf8_well_formed(clean));
     ASSERT_NOT_NULL(strstr(clean, "\xE2\x80\xA6"));
     free(clean);
@@ -8488,14 +7900,10 @@ static void test_exec_command_spinner_tier(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
     nm_proc_reset(); /* this test owns the registry */
 
-    harness_type(h, "start the server");
-    harness_enter(h);
+    harness_submit(h, "start the server");
 
     int spins = 0;
     while (spins++ < 2000) {
@@ -8519,10 +7927,8 @@ static void test_exec_command_spinner_tier(void)
      * animates, in the star style — a rotating glyph in the star set's
      * yellow, and no label beside it. */
     nm_chat_app_tick(h->app);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_NOT_NULL(frame);
+    const char *frame = render_frame(h);
     char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(glyph);
     ASSERT_TRUE(strstr(frame, glyph) != NULL);
     free(glyph);
     ASSERT_TRUE(strstr(frame, "executing") == NULL);
@@ -8536,7 +7942,6 @@ static void test_exec_command_spinner_tier(void)
 
     harness_free(h);
     ASSERT_EQ(nm_proc_count(), 0); /* teardown reaps the survivor */
-    chat_server_stop(&sc);
 }
 #endif /* !_WIN32 */
 
@@ -8581,14 +7986,12 @@ static void chat_img_cmd(AppHarness *h, const char *path)
 {
     char cmd[320];
     snprintf(cmd, sizeof(cmd), "/image %s", path);
-    harness_type(h, cmd);
-    harness_enter(h);
+    harness_submit(h, cmd);
 }
 
 static void test_image_command_attaches_lists_and_drops(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     const char *path = chat_png_fixture("chat-img.png");
     chat_img_cmd(h, path);
@@ -8597,32 +8000,25 @@ static void test_image_command_attaches_lists_and_drops(void)
     ASSERT_TRUE(strstr(out, "image: chat-img.png — PNG 64x32, 126 B") != NULL);
 
     /* bare /image lists the pending set, numbered (the -n argument) */
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "images: 1 pending") != NULL);
     ASSERT_TRUE(strstr(out, "1  chat-img.png — PNG 64x32, 126 B") != NULL);
 
     /* /image -1 drops it (and says what went) */
-    harness_type(h, "/image -1");
-    harness_enter(h);
+    harness_submit(h, "/image -1");
     ASSERT_TRUE(strstr(harness_read(h),
                        "image: chat-img.png — dropped (0 pending)") != NULL);
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
-
-    harness_free(h);
 }
 
 static void test_image_command_refusals(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* unreadable: named, not attached */
-    harness_type(h, "/image /nonexistent-dir/nm-chat-img.png");
-    harness_enter(h);
+    harness_submit(h, "/image /nonexistent-dir/nm-chat-img.png");
     ASSERT_TRUE(strstr(harness_read(h),
                        "not attached: source unreadable") != NULL);
 
@@ -8648,16 +8044,12 @@ static void test_image_command_refusals(void)
     ASSERT_TRUE(strstr(harness_read(h), "not attached: too large") != NULL);
 
     /* dropping from an empty set is an error, not a crash */
-    harness_type(h, "/image -3");
-    harness_enter(h);
+    harness_submit(h, "/image -3");
     ASSERT_TRUE(strstr(harness_read(h), "is not a pending image") != NULL);
 
     /* nothing was ever attached */
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
-
-    harness_free(h);
 }
 
 /* The subcommands are matched as WHOLE words, so a path that merely
@@ -8666,21 +8058,17 @@ static void test_image_command_refusals(void)
 static void test_image_subcommands_are_whole_words(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     const char *path = chat_png_fixture("save.png");
     chat_img_cmd(h, path);
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "image: save.png — PNG 64x32, 126 B") != NULL);
     /* It is PENDING (the attach side), not a save. */
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "images: 1 pending") != NULL);
     ASSERT_TRUE(strstr(out, "1  save.png — PNG 64x32, 126 B") != NULL);
     ASSERT_TRUE(strstr(out, "saved image") == NULL);
-
-    harness_free(h);
 }
 
 /* The pending set is consumed by the next message, the wire carries the
@@ -8696,16 +8084,12 @@ static void test_img_submit_sends_parts_and_echoes(void)
                 "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     const char *path = chat_png_fixture("chat-img-send.png");
     chat_img_cmd(h, path);
 
-    harness_type(h, "what is this?");
-    harness_enter(h);
+    harness_submit(h, "what is this?");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_EQ(harness_drive(h, 500), 0);
 
@@ -8731,12 +8115,8 @@ static void test_img_submit_sends_parts_and_echoes(void)
     ASSERT_TRUE(strstr(out, "base64,") == NULL);
 
     /* the pending set was consumed by the turn */
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Vision gating is a warning, never a refusal (the wire takes the
@@ -8747,7 +8127,6 @@ static void test_img_text_only_model_warns(void)
 {
     /* glm-5.3: the shipped (models.dev) table says text-only. */
     AppHarness *h = harness_new("opencode:go", "glm-5.3", NULL);
-    ASSERT_NOT_NULL(h);
 
     const char *path = chat_png_fixture("chat-img-warn.png");
     chat_img_cmd(h, path);
@@ -8759,13 +8138,10 @@ static void test_img_text_only_model_warns(void)
 
     /* the /model twin: the conversation already carries an image, and
      * the new model is text-only too */
-    harness_type(h, "/model deepseek-v4-pro");
-    harness_enter(h);
+    harness_submit(h, "/model deepseek-v4-pro");
     ASSERT_TRUE(strstr(harness_read(h),
                        "note: deepseek-v4-pro is text-only — the provider "
                        "strips the 1 image in this conversation") != NULL);
-
-    harness_free(h);
 }
 
 /* A provider switch rebuilds the agent — and the session owns the
@@ -8774,26 +8150,21 @@ static void test_img_text_only_model_warns(void)
 static void test_img_pending_dropped_on_provider_switch(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     const char *path = chat_png_fixture("chat-img-switch.png");
     chat_img_cmd(h, path);
     ASSERT_TRUE(strstr(harness_read(h), "1 pending") == NULL ||
                 strstr(harness_read(h), "image: chat-img-switch.png") != NULL);
 
-    harness_type(h, "/provider ollama:local");
-    harness_enter(h);
+    harness_submit(h, "/provider ollama:local");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "— provider: ollama:local (fresh session) —") != NULL);
     ASSERT_TRUE(strstr(out,
                        "image: 1 pending attachment dropped with the "
                        "session") != NULL);
     /* the set is empty afterwards */
-    harness_type(h, "/image");
-    harness_enter(h);
+    harness_submit(h, "/image");
     ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
-
-    harness_free(h);
 }
 
 /* Count the kitty APC transmissions in the harness output (one per
@@ -8821,10 +8192,7 @@ static void test_img_attach_shows_the_image_when_supported(void)
                 "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* The terminal answered the kitty query: images are supported. */
     h->rt->probe_state = 3;
@@ -8855,8 +8223,7 @@ static void test_img_attach_shows_the_image_when_supported(void)
     /* Submit: the wire carries the parts, and neither image is re-shown
      * under the user's line (the attaches' transmissions are the only
      * ones). */
-    harness_type(h, "what is this?");
-    harness_enter(h);
+    harness_submit(h, "what is this?");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_TRUE(strstr(greq(sc.ts),
@@ -8865,9 +8232,6 @@ static void test_img_attach_shows_the_image_when_supported(void)
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "a test image") != NULL); /* the answer */
     ASSERT_EQ(count_image_apc(out), 2);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* read_file on an image: the tool panel names it,
@@ -8895,18 +8259,14 @@ static void test_tool_read_file_image_renders_under_the_panel(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A graphics terminal: the image renders (kitty APC). */
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kitty_graphics = 1;
 
-    harness_type(h, "look at this");
-    harness_enter(h);
+    harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -8923,9 +8283,6 @@ static void test_tool_read_file_image_renders_under_the_panel(void)
      * message), and the answer follows the block */
     ASSERT_TRUE(strstr(greq(sc.ts), "\"type\":\"image_url\"") != NULL);
     ASSERT_TRUE(strstr(out, "i see it") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The draft §4 repro: the model streams content text, THEN calls
@@ -8958,18 +8315,14 @@ static void test_tool_image_after_streamed_text_never_commits_payload(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A graphics terminal: the image renders (kitty APC). */
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1;
     h->rt->profile.kitty_graphics = 1;
 
-    harness_type(h, "look at this");
-    harness_enter(h);
+    harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -8990,9 +8343,6 @@ static void test_tool_image_after_streamed_text_never_commits_payload(void)
     ASSERT_TRUE(strstr(out, "data:image/png;base64,") == NULL);
     ASSERT_TRUE(strstr(out, "![") == NULL);
     ASSERT_TRUE(strstr(out, "i see it") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The same round on a terminal that cannot take the image: nothing is
@@ -9021,10 +8371,7 @@ static void test_tool_read_file_image_degrades_to_the_panel_line(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A resolved profile with NO graphics support: the gate says no. */
     h->rt->probe_state = 3;
@@ -9032,8 +8379,7 @@ static void test_tool_read_file_image_degrades_to_the_panel_line(void)
     h->rt->profile.kitty_graphics = 0;
     h->rt->profile.iterm2_images = 0;
 
-    harness_type(h, "look at this");
-    harness_enter(h);
+    harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -9046,9 +8392,6 @@ static void test_tool_read_file_image_degrades_to_the_panel_line(void)
     ASSERT_EQ(count_image_apc(out), 0);
     ASSERT_TRUE(strstr(out, "no graphics support") == NULL);
     ASSERT_TRUE(strstr(out, "i see it") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* A text-only model: the image is still attached and fanned out (the
@@ -9081,10 +8424,8 @@ static void test_tool_read_file_image_text_only_model_warns(void)
      * shipped table is models.dev's snapshot — the model is picked
      * from the ones it carries today). */
     AppHarness *h = harness_new("opencode:go", "deepseek-v4-pro", base);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "look at this");
-    harness_enter(h);
+    harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -9093,9 +8434,6 @@ static void test_tool_read_file_image_text_only_model_warns(void)
     ASSERT_TRUE(strstr(out, "note: deepseek-v4-pro is text-only — the "
                             "provider strips the image read_file attached") !=
                 NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -9138,10 +8476,7 @@ static void test_recv_image_renders_through_image_block(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A graphics terminal: the image renders (kitty APC). Resolve the
      * probe by hand (the tmpfile terminal never answers it). */
@@ -9149,8 +8484,7 @@ static void test_recv_image_renders_through_image_block(void)
     h->rt->profile.resolved = 1;
     h->rt->profile.kitty_graphics = 1;
 
-    harness_type(h, "draw one");
-    harness_enter(h);
+    harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -9169,16 +8503,12 @@ static void test_recv_image_renders_through_image_block(void)
 
     /* The editing turn: the assistant message replays the image
      * message-level (the probed shape), verbatim. */
-    harness_type(h, "make it blue");
-    harness_enter(h);
+    harness_submit(h, "make it blue");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_TRUE(strstr(greq(sc.ts),
                        "\"role\":\"assistant\",\"content\":\"made it\","
                        "\"images\":[{\"type\":\"image_url\"") != NULL);
     ASSERT_TRUE(strstr(greq(sc.ts), url) != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* The same round on a terminal without graphics: the block commits as
@@ -9205,10 +8535,7 @@ static void test_recv_image_marker_on_dumb_terminal(void)
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* Resolved, no graphics. */
     h->rt->probe_state = 3;
@@ -9216,8 +8543,7 @@ static void test_recv_image_marker_on_dumb_terminal(void)
     h->rt->profile.kitty_graphics = 0;
     h->rt->profile.iterm2_images = 0;
 
-    harness_type(h, "draw one");
-    harness_enter(h);
+    harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
     tui_runtime_flush(h->rt);
 
@@ -9232,9 +8558,6 @@ static void test_recv_image_marker_on_dumb_terminal(void)
     ASSERT_TRUE(strstr(out, "PNG 64x32") != NULL);
     ASSERT_TRUE(strstr(out, "base64,") == NULL); /* never the payload */
     ASSERT_TRUE(strstr(out, "made it") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -9276,10 +8599,7 @@ static void test_image_save_writes_the_received_image(void)
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     /* A terminal without graphics: the caption is the image's only
      * name — exactly the case /image save exists for. */
@@ -9288,22 +8608,19 @@ static void test_image_save_writes_the_received_image(void)
     h->rt->profile.kitty_graphics = 0;
     h->rt->profile.iterm2_images = 0;
 
-    harness_type(h, "draw one");
-    harness_enter(h);
+    harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     /* /image list: the chat read back, by the number the caption
      * gave. */
-    harness_type(h, "/image list");
-    harness_enter(h);
+    harness_submit(h, "/image list");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "images: 1 in this conversation") != NULL);
     ASSERT_TRUE(strstr(out, "#1  image — PNG 64x32, 126 B") != NULL);
 
     /* Bare /image save writes the newest image under the deterministic
      * name (ask mode's shape) and says what it wrote. */
-    harness_type(h, "/image save");
-    harness_enter(h);
+    harness_submit(h, "/image save");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "saved image #1 → nevermore-image-1.png") != NULL);
     unsigned char got[512];
@@ -9312,8 +8629,7 @@ static void test_image_save_writes_the_received_image(void)
     ASSERT_TRUE(memcmp(got, CHAT_PNG, sizeof(CHAT_PNG)) == 0);
 
     /* An explicit path is taken verbatim (spaces included). */
-    harness_type(h, "/image save 1 nm-chat-saved.png");
-    harness_enter(h);
+    harness_submit(h, "/image save 1 nm-chat-saved.png");
     ASSERT_TRUE(strstr(harness_read(h),
                        "saved image #1 → nm-chat-saved.png") != NULL);
     n = chat_slurp("nm-chat-saved.png", got, sizeof(got));
@@ -9322,13 +8638,9 @@ static void test_image_save_writes_the_received_image(void)
 
     /* An id that is not in this chat is refused by name, never by a
      * file. */
-    harness_type(h, "/image save 2");
-    harness_enter(h);
+    harness_submit(h, "/image save 2");
     ASSERT_TRUE(strstr(harness_read(h),
                        "image: '2' is not an image in this chat") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* With nothing received (or attached), the save says so rather than
@@ -9336,15 +8648,11 @@ static void test_image_save_writes_the_received_image(void)
 static void test_image_save_without_images(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
-    harness_type(h, "/image save");
-    harness_enter(h);
+    harness_submit(h, "/image save");
     ASSERT_TRUE(strstr(harness_read(h),
                        "image: no images in this conversation") != NULL);
-    harness_type(h, "/image list");
-    harness_enter(h);
+    harness_submit(h, "/image list");
     ASSERT_TRUE(strstr(harness_read(h), "none in this conversation") != NULL);
-    harness_free(h);
 }
 
 /* ---------------------------------------------------------------- */
@@ -9369,13 +8677,9 @@ static void test_session_inspects_and_saves(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hello agent");
-    harness_enter(h);
+    harness_submit(h, "hello agent");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
@@ -9384,8 +8688,7 @@ static void test_session_inspects_and_saves(void)
      * system prompt; the turn added one user and one assistant message.
      * No image line: this chat has none (the line is omitted, never a
      * zero count). */
-    harness_type(h, "/session");
-    harness_enter(h);
+    harness_submit(h, "/session");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "session: 3 messages — 1 user, 1 assistant, "
                             "0 tool, 1 system") != NULL);
@@ -9394,8 +8697,7 @@ static void test_session_inspects_and_saves(void)
 
     /* /session list: one numbered line per message, in session
      * order, with the content size. */
-    harness_type(h, "/session list");
-    harness_enter(h);
+    harness_submit(h, "/session list");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "  #0   system") != NULL);
     ASSERT_TRUE(strstr(out, "  #1   user") != NULL);
@@ -9410,8 +8712,7 @@ static void test_session_inspects_and_saves(void)
     snprintf(path, sizeof(path), "%s/nm-chat-session.md", test_scratch_dir());
     char cmd[340];
     snprintf(cmd, sizeof(cmd), "/session save %s", path);
-    harness_type(h, cmd);
-    harness_enter(h);
+    harness_submit(h, cmd);
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "saved session → ") != NULL);
     ASSERT_TRUE(strstr(out, "3 messages, markdown") != NULL);
@@ -9449,8 +8750,7 @@ static void test_session_inspects_and_saves(void)
 
     /* Bare: the deterministic name, the shape /image save's default
      * has. */
-    harness_type(h, "/session save");
-    harness_enter(h);
+    harness_submit(h, "/session save");
     ASSERT_TRUE(strstr(harness_read(h),
                        "saved session → nevermore-session.md") != NULL);
     n = chat_slurp("nevermore-session.md", got, sizeof(got) - 1);
@@ -9458,13 +8758,9 @@ static void test_session_inspects_and_saves(void)
     remove("nevermore-session.md");
 
     /* An unknown subcommand is refused by name, never guessed at. */
-    harness_type(h, "/session bogus");
-    harness_enter(h);
+    harness_submit(h, "/session bogus");
     ASSERT_TRUE(strstr(harness_read(h),
                        "session: expected nothing, 'list', or 'save [path]'") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Nothing has been said yet: the commands say so rather than invent a
@@ -9472,23 +8768,18 @@ static void test_session_inspects_and_saves(void)
 static void test_session_commands_without_a_turn(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
-    harness_type(h, "/session");
-    harness_enter(h);
+    harness_submit(h, "/session");
     ASSERT_TRUE(strstr(harness_read(h),
                        "session: nothing yet — no turn has run") != NULL);
-    harness_type(h, "/session list");
-    harness_enter(h);
+    harness_submit(h, "/session list");
     ASSERT_TRUE(strstr(harness_read(h),
                        "session: nothing yet — no turn has run") != NULL);
-    harness_type(h, "/session save");
-    harness_enter(h);
+    harness_submit(h, "/session save");
     ASSERT_TRUE(strstr(harness_read(h),
                        "session: nothing to save — no turn has run") != NULL);
     /* And nothing was written: the refusal is not a file. */
     unsigned char probe[64];
     ASSERT_TRUE(chat_slurp("nevermore-session.md", probe, sizeof(probe)) < 0);
-    harness_free(h);
 }
 
 /* The picker row carries a right-aligned metadata column: the context
@@ -9502,10 +8793,8 @@ static void test_model_picker_shows_capability_metadata(void)
      * generator that also claims vision and tools (the three badges at
      * once). The active row is PREPENDED, so it is always visible. */
     AppHarness *h = harness_new("openrouter", "google/gemini-3-pro-image", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "👀") != NULL); /* vision badge */
     /* imagegen badge, VS16 included: the selector is what the width
@@ -9523,8 +8812,6 @@ static void test_model_picker_shows_capability_metadata(void)
                   "/model aion-labs/aion-2.0");
     harness_enter(h);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "aion-labs/aion-2.0");
-
-    harness_free(h);
 }
 
 /* "/model cap:image" opens the picker filtered to image generators. The
@@ -9533,13 +8820,10 @@ static void test_model_picker_shows_capability_metadata(void)
 static void test_model_picker_capability_query_image(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model cap:image");
-    harness_enter(h);
+    harness_submit(h, "/model cap:image");
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     const char *popup = frame_popup(frame, prompt);
     ASSERT_TRUE(strstr(frame, "google/gemini-2.5-flash-image") != NULL);
     /* Not in the LIST: the identity block names the active model, so the
@@ -9551,8 +8835,6 @@ static void test_model_picker_capability_query_image(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "/model google/gemini-2.5-flash-image");
-
-    harness_free(h);
 }
 
 /* "/model cap:tools" opens the picker filtered to the models whose catalog
@@ -9566,13 +8848,10 @@ static void test_model_picker_capability_query_tools(void)
      * parameters without "tools"), so the filter drops it and the
      * popup lists only the tool-claiming rows. */
     AppHarness *h = harness_new("openrouter", "aion-labs/aion-rp-llama-3.1-8b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model cap:tools aion-labs");
-    harness_enter(h);
+    harness_submit(h, "/model cap:tools aion-labs");
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     const char *popup = frame_popup(frame, prompt);
     ASSERT_TRUE(strstr(frame, "aion-labs/aion-2.0") != NULL);
     ASSERT_TRUE(strstr(frame, "🔧️") != NULL);
@@ -9586,8 +8865,6 @@ static void test_model_picker_capability_query_tools(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "/model aion-labs/aion-2.0");
-
-    harness_free(h);
 }
 
 /* A catalog with no tool claim at all answers the `cap:tools` filter with
@@ -9597,14 +8874,10 @@ static void test_model_picker_capability_query_tools_empty(void)
     /* ollama's static catalog claims no tools (all 0 = "says
      * nothing"), so the tool filter finds nothing. */
     AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model cap:tools");
-    harness_enter(h);
+    harness_submit(h, "/model cap:tools");
     ASSERT_TRUE(strstr(harness_read(h), "no tool-capable models") != NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-
-    harness_free(h);
 }
 
 /* The tool claim reaches the picker for the two providers whose whole
@@ -9617,19 +8890,14 @@ static void test_model_picker_tool_badge_for_openrouter_and_opencode(void)
     /* The offline pin keeps the lookup on the shipped one-row
      * static catalog, whose row carries the provider rule. */
     AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    ASSERT_NOT_NULL(h);
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "🔧️") != NULL);
     harness_free(h);
 
     /* opencode:go: the generated table claims tools on every row. */
     h = harness_new("opencode:go", "deepseek-v4.1-flash", NULL);
-    ASSERT_NOT_NULL(h);
-    harness_type(h, "/model");
-    harness_enter(h);
+    harness_submit(h, "/model");
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "🔧️") != NULL);
-    harness_free(h);
 }
 
 /* "/model cap:vision" opens the picker filtered to vision models: the
@@ -9637,15 +8905,11 @@ static void test_model_picker_tool_badge_for_openrouter_and_opencode(void)
 static void test_model_picker_capability_query_vision(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model cap:vision");
-    harness_enter(h);
+    harness_submit(h, "/model cap:vision");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
     ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-
-    harness_free(h);
 }
 
 /* An unknown capability token is refused with the vocabulary, never a
@@ -9653,14 +8917,10 @@ static void test_model_picker_capability_query_vision(void)
 static void test_model_picker_capability_query_unknown(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model cap:bogus");
-    harness_enter(h);
+    harness_submit(h, "/model cap:bogus");
     ASSERT_TRUE(strstr(harness_read(h), "unknown capability") != NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    harness_free(h);
 }
 
 /* The old spelling is refused with the fix, not quietly reinterpreted:
@@ -9669,22 +8929,17 @@ static void test_model_picker_capability_query_unknown(void)
 static void test_model_picker_old_capability_spelling_is_refused(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model @vision");
-    harness_enter(h);
+    harness_submit(h, "/model @vision");
     ASSERT_TRUE(strstr(harness_read(h), "model: '@vision' is now cap:vision") !=
                 NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
 
     /* An unknown @word gets the vocabulary, never a silent id query. */
-    harness_type(h, "/model @bogus");
-    harness_enter(h);
+    harness_submit(h, "/model @bogus");
     ASSERT_TRUE(strstr(harness_read(h), "cap:vision, cap:image, cap:tools") !=
                 NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    harness_free(h);
 }
 
 /* Grammar v2: `tag:NAME` filters by the entry's tags (NmEntry.tags),
@@ -9693,11 +8948,9 @@ static void test_model_picker_old_capability_spelling_is_refused(void)
 static void test_model_picker_grammar_tag(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
     /* Case-insensitive: the tag is stored lowercase. */
-    harness_type(h, "/model tag:VISION");
-    harness_enter(h);
+    harness_submit(h, "/model tag:VISION");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
     ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
@@ -9706,7 +8959,6 @@ static void test_model_picker_grammar_tag(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "/model ~openai/gpt-astra-latest");
-    harness_free(h);
 }
 
 /* Grammar v2: `ctx:<op>N` bounds the context window (k/M suffix,
@@ -9716,15 +8968,12 @@ static void test_model_picker_grammar_tag(void)
 static void test_model_picker_grammar_ctx(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model ctx:>1M");
-    harness_enter(h);
+    harness_submit(h, "/model ctx:>1M");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
     ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") == NULL);
     ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-    harness_free(h);
 }
 
 /* Grammar v2: repeated ctx: tokens intersect — `ctx:>64k ctx:<1M` is
@@ -9733,13 +8982,10 @@ static void test_model_picker_grammar_ctx(void)
 static void test_model_picker_grammar_ctx_range(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model ctx:>64k ctx:<1M meta-llama");
-    harness_enter(h);
+    harness_submit(h, "/model ctx:>64k ctx:<1M meta-llama");
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     const char *popup = frame_popup(frame, prompt);
     ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") != NULL);
     /* The active model is out of the RANGE — absent from the list, though
@@ -9747,7 +8993,6 @@ static void test_model_picker_grammar_ctx_range(void)
     ASSERT_TRUE(strstr(popup, "~openai/gpt-astra-latest") == NULL);
     ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
     free(prompt);
-    harness_free(h);
 }
 
 /* Grammar v2: tokens combine — a capability, a tag and a ctx bound
@@ -9757,22 +9002,17 @@ static void test_model_picker_grammar_ctx_range(void)
 static void test_model_picker_grammar_combines(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model tag:vision ctx:>128k");
-    harness_enter(h);
+    harness_submit(h, "/model tag:vision ctx:>128k");
     const char *frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
     ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") == NULL);
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
 
     /* Three filters, no match: the image generators are all small. */
-    harness_type(h, "/model tag:vision cap:image ctx:>2000000");
-    harness_enter(h);
+    harness_submit(h, "/model tag:vision cap:image ctx:>2000000");
     ASSERT_TRUE(strstr(harness_read(h), "no models match the filter") != NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    harness_free(h);
 }
 
 /* Grammar v2: a malformed token is a refusal (a named error), never a
@@ -9780,19 +9020,14 @@ static void test_model_picker_grammar_combines(void)
 static void test_model_picker_grammar_errors(void)
 {
     AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-    ASSERT_NOT_NULL(h);
 
-    harness_type(h, "/model ctx:bogus");
-    harness_enter(h);
+    harness_submit(h, "/model ctx:bogus");
     ASSERT_TRUE(strstr(harness_read(h), "ctx: expects") != NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
 
-    harness_type(h, "/model tag:");
-    harness_enter(h);
+    harness_submit(h, "/model tag:");
     ASSERT_TRUE(strstr(harness_read(h), "tag: needs a name") != NULL);
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    harness_free(h);
 }
 
 /* Regression: the picker once capped its rows at 128, silently
@@ -9840,10 +9075,7 @@ static void test_model_picker_sees_past_the_old_row_cap(void)
     NmTsServer *ts = pump_start(rs, 1);
     ASSERT_NOT_NULL(ts);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(ts));
-    AppHarness *h = harness_new("openrouter", "filler-000", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "filler-000", nm_ts_port(ts));
 
     /* /model cap:image: the deep generator is the ONLY match — past the
      * cap it was invisible and the answer was "none in the catalog".
@@ -9851,13 +9083,11 @@ static void test_model_picker_sees_past_the_old_row_cap(void)
      * The catalog is a WIRE catalog here (an explicit base): /model
      * starts the fetch and returns, so pump the event loop until the
      * popup lands. */
-    harness_type(h, "/model cap:image");
-    harness_enter(h);
+    harness_submit(h, "/model cap:image");
     ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
     ASSERT_EQ(harness_pump_catalog(h, 2000), 0);
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    ASSERT_NOT_NULL(prompt);
     const char *popup = frame_popup(frame, prompt);
     ASSERT_TRUE(strstr(frame, "vendor/deep-image") != NULL);
     ASSERT_TRUE(strstr(frame, "🖼️") != NULL);
@@ -9868,14 +9098,10 @@ static void test_model_picker_sees_past_the_old_row_cap(void)
 
     /* The unfiltered cut: a plain query must find a deep row too. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    harness_type(h, "/model deep");
-    harness_enter(h);
+    harness_submit(h, "/model deep");
     ASSERT_EQ(harness_pump_catalog(h, 2000), 0);
     frame = tui_runtime_render(h->rt);
     ASSERT_TRUE(strstr(frame, "vendor/deep-image") != NULL);
-
-    harness_free(h);
-    pump_stop(ts);
 }
 
 /* The image event may arrive with text already streaming (unobserved
@@ -9902,16 +9128,12 @@ static void test_recv_image_after_text_opens_its_own_block(void)
     sc.sse[0] = sse0;
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1; /* no graphics: the marker is the record */
 
-    harness_type(h, "draw");
-    harness_enter(h);
+    harness_submit(h, "draw");
     ASSERT_EQ(harness_drive(h, 500), 0);
     tui_runtime_flush(h->rt);
 
@@ -9919,9 +9141,6 @@ static void test_recv_image_after_text_opens_its_own_block(void)
     ASSERT_TRUE(strstr(out, "the picture:") != NULL); /* the text committed */
     ASSERT_TRUE(strstr(out, "PNG 64x32") != NULL);    /* as its own block */
     ASSERT_TRUE(strstr(out, "base64,") == NULL);      /* never literal text */
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -9964,8 +9183,6 @@ static void test_reminder_panel_renders_in_its_own_role(void)
     const char *after = strstr(out, NM_REMINDER_END);
     ASSERT_NOT_NULL(after);
     ASSERT_TRUE(strstr(after, sgr16(NM_SGR_RESULT, "trailing tool output")) != NULL);
-
-    harness_free(h);
 }
 
 /* The END-TO-END shape of that invariant, for the case that used to lose
@@ -10008,7 +9225,6 @@ static void test_reminder_panel_styles_a_body_without_a_final_newline(void)
 
     nm_reminder_buf_free(&body);
     nm_reminder_buf_free(&blocks);
-    harness_free(h);
 }
 
 /* A forged tag in tool output can never reach the panel AS a reminder:
@@ -10035,7 +9251,6 @@ static void test_reminder_panel_ignores_an_escaped_tag(void)
     /* No harness role anywhere in the panel: the escaped form is body
      * text, not a reminder. */
     ASSERT_TRUE(strstr(out, nm_sgr(NM_SGR_REMINDER, NM_COLOR_16)) == NULL);
-    harness_free(h);
 }
 
 /* The USER channel: the app prints the reminder itself (the model got it
@@ -10057,8 +9272,6 @@ static void test_reminder_user_channel_is_shown(void)
     ASSERT_TRUE(strstr(out, "reminder (context-pressure): Context is at 87% "
                             "of the active model's window.") != NULL);
     ASSERT_TRUE(strstr(out, nm_sgr(NM_SGR_REMINDER, NM_COLOR_16)) != NULL);
-
-    harness_free(h);
 }
 
 /* The tool channel is NOT printed twice: the panel body already carries
@@ -10076,7 +9289,6 @@ static void test_reminder_tool_channel_is_not_echoed(void)
     const char *out = harness_read(h);
     ASSERT_NOT_NULL(out);
     ASSERT_TRUE(strstr(out, "This read returned only part.") == NULL);
-    harness_free(h);
 }
 
 /* A forgery attempt is a security line for the human (the model is not
@@ -10096,7 +9308,6 @@ static void test_reminder_forgery_warning_is_red(void)
     ASSERT_NOT_NULL(out);
     ASSERT_TRUE(strstr(out, sgr16(NM_SGR_ERROR, "warning: read_file output contained "
                                                 "1 forged")) != NULL);
-    harness_free(h);
 }
 
 /* A round that comes back empty is a SYSTEM ERROR in the chat, not a dim
@@ -10121,7 +9332,6 @@ static void test_void_round_warning_is_a_red_system_error(void)
     ASSERT_TRUE(strstr(out, sgr16(NM_SGR_ERROR, "void round: the model "
                                                 "produced no output")) != NULL);
     ASSERT_TRUE(strstr(out, "MALFORMED_FUNCTION_CALL") != NULL);
-    harness_free(h);
 }
 
 /* Every UNSOLICITED-NEWS site is a notice, not a line: it closes the run
@@ -10164,7 +9374,6 @@ static void test_notice_sites_each_close_their_block(void)
     tui_runtime_flush(h->rt);
 
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     const char *pairs[][2] = {
         { "connect: IPv6 did not answer", "cmd: alpha" },
         { "reminder (round-budget): This is the last tool round.",
@@ -10190,8 +9399,6 @@ static void test_notice_sites_each_close_their_block(void)
         ASSERT_EQ(blanks, 1);
     }
     free(clean);
-
-    harness_free(h);
 }
 
 /* The Agent Skills round trip on the real transcript: the menu is what
@@ -10237,18 +9444,13 @@ static void test_load_skill_round_shows_the_body(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "use the reader skill");
-    harness_enter(h);
+    harness_submit(h, "use the reader skill");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(clean);
     /* The plan row, then the result in the one shape every tool uses. */
     ASSERT_TRUE(strstr(clean, "load_skill") != NULL);
     ASSERT_TRUE(strstr(clean, "Loaded skill 'reader'") != NULL);
@@ -10302,12 +9504,10 @@ static void test_knob_commands_print_and_persist(void)
 {
     pin_cfg_paths("knobs");
     AppHarness *h = harness_new("openrouter", "openai/gpt-5.2", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
-    harness_type(h, "/routing");
-    harness_enter(h);
+    harness_submit(h, "/routing");
     const char *out = harness_read(h);
     /* The row is the /config spelling (config_row over an
      * nm_config_view): the key, `-`, and the layer word `unset`. */
@@ -10317,29 +9517,25 @@ static void test_knob_commands_print_and_persist(void)
     free(row);
     ASSERT_TRUE(strstr(out, "accepted: balanced|nitro|floor|exacto") != NULL);
 
-    harness_type(h, "/routing nitro");
-    harness_enter(h);
+    harness_submit(h, "/routing nitro");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "routing.openrouter = nitro — saved to the "
                             "session shadow") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(), "routing.openrouter = nitro\n");
 
     /* `fast` is the wire's alias: the store keeps the canon. */
-    harness_type(h, "/tier fast");
-    harness_enter(h);
+    harness_submit(h, "/tier fast");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "tier.openrouter = priority — saved") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(),
                   "routing.openrouter = nitro\ntier.openrouter = priority\n");
 
-    harness_type(h, "/maxprice 3,15");
-    harness_enter(h);
+    harness_submit(h, "/maxprice 3,15");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "max_price.openrouter = 3,15 — saved") != NULL);
 
     /* A refused spelling changes nothing. */
-    harness_type(h, "/tier standard");
-    harness_enter(h);
+    harness_submit(h, "/tier standard");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "tier.openrouter: invalid value 'standard'") !=
                 NULL);
@@ -10347,8 +9543,7 @@ static void test_knob_commands_print_and_persist(void)
     /* /config shows the three active-provider rows ONCE each: the
      * generic scoped loop skips them. */
     size_t seen = strlen(harness_read(h));
-    harness_type(h, "/config");
-    harness_enter(h);
+    harness_submit(h, "/config");
     out = harness_read(h) + seen;
     ASSERT_EQ(count_substr(out, "routing.openrouter"), 1);
     ASSERT_EQ(count_substr(out, "tier.openrouter"), 1);
@@ -10362,8 +9557,7 @@ static void test_knob_commands_print_and_persist(void)
     ASSERT_TRUE(strstr(cfg_row, "(session shadow)") != NULL);
 
     size_t seen2 = strlen(harness_read(h));
-    harness_type(h, "/routing");
-    harness_enter(h);
+    harness_submit(h, "/routing");
     char *cmd_row =
         config_row_line(harness_read(h) + seen2, "  routing.openrouter ");
     ASSERT_NOT_NULL(cmd_row);
@@ -10372,7 +9566,6 @@ static void test_knob_commands_print_and_persist(void)
     free(cmd_row);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* A preset names an INTENT and writes both levers in one shadow flush;
@@ -10382,37 +9575,31 @@ static void test_preset_writes_both_keys(void)
 {
     pin_cfg_paths("presets");
     AppHarness *h = harness_new("openrouter", "openai/gpt-5.2", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
-    harness_type(h, "/preset cheap");
-    harness_enter(h);
+    harness_submit(h, "/preset cheap");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "preset cheap: routing.openrouter = floor, "
                             "tier.openrouter = flex") != NULL);
     ASSERT_STR_EQ(cfg_read_shadow(),
                   "routing.openrouter = floor\ntier.openrouter = flex\n");
 
-    harness_type(h, "/preset fast");
-    harness_enter(h);
+    harness_submit(h, "/preset fast");
     ASSERT_STR_EQ(cfg_read_shadow(),
                   "routing.openrouter = nitro\ntier.openrouter = priority\n");
 
-    harness_type(h, "/preset balanced");
-    harness_enter(h);
+    harness_submit(h, "/preset balanced");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "preset balanced: routing.openrouter = -") != NULL);
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
-    harness_type(h, "/preset expensive");
-    harness_enter(h);
+    harness_submit(h, "/preset expensive");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "preset: expected 'cheap', 'fast' or "
                             "'balanced'") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* The vocabulary is the provider's, so a provider without one refuses
@@ -10422,25 +9609,21 @@ static void test_knob_commands_refuse_a_provider_without_knobs(void)
 {
     pin_cfg_paths("knobs");
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
-    harness_type(h, "/routing nitro");
-    harness_enter(h);
+    harness_submit(h, "/routing nitro");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "routing: provider 'ollama:local' has no "
                             "'routing' key") != NULL);
     ASSERT_FALSE(cfg_file_present(g_cfg_shadow));
 
-    harness_type(h, "/preset cheap");
-    harness_enter(h);
+    harness_submit(h, "/preset cheap");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "preset: provider 'ollama:local' has no "
                             "routing/tier vocabulary") != NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* ---------------------------------------------------------------- */
@@ -10469,23 +9652,18 @@ static void test_served_notice_prints_and_the_key_gates_it(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("openrouter", "openai/gpt-4o-mini", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("openrouter", "openai/gpt-4o-mini", sc.port);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "openrouter: served by Azure (flex tier)") != NULL);
 
     /* The conversation is untouched: user, assistant, the system prompt. */
-    harness_type(h, "/session");
-    harness_enter(h);
+    harness_submit(h, "/session");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "session: 3 messages — 1 user, 1 assistant, "
                             "0 tool, 1 system") != NULL);
@@ -10494,22 +9672,18 @@ static void test_served_notice_prints_and_the_key_gates_it(void)
      * and /context still reports what served. */
     ASSERT_EQ(nm_config_shadow_set(cfg, NM_CFG_KEY_SERVED_NOTICE, "off"), 0);
     size_t seen = strlen(harness_read(h));
-    harness_type(h, "again");
-    harness_enter(h);
+    harness_submit(h, "again");
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     out = harness_read(h) + seen;
     ASSERT_TRUE(strstr(out, "served by Azure") == NULL);
 
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: last round served by Azure (flex tier)") !=
                 NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* /context states what the NEXT round will carry, before the user spends:
@@ -10519,7 +9693,6 @@ static void test_context_states_the_active_knobs(void)
 {
     pin_cfg_paths("context-knobs");
     AppHarness *h = harness_new("openrouter", "openai/gpt-4o-mini", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
@@ -10527,8 +9700,7 @@ static void test_context_states_the_active_knobs(void)
     ASSERT_EQ(nm_config_shadow_set(cfg, "tier.openrouter", "flex"), 0);
     ASSERT_EQ(nm_config_shadow_set(cfg, "max_price.openrouter", "3,15"), 0);
 
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "context: routing nitro, tier flex, max price "
                             "3/15 $/Mtok") != NULL);
@@ -10537,15 +9709,13 @@ static void test_context_states_the_active_knobs(void)
     ASSERT_EQ(nm_config_shadow_reset(cfg, "tier.openrouter"), 0);
     ASSERT_EQ(nm_config_shadow_reset(cfg, "max_price.openrouter"), 0);
     size_t seen = strlen(harness_read(h));
-    harness_type(h, "/context");
-    harness_enter(h);
+    harness_submit(h, "/context");
     out = harness_read(h) + seen;
     ASSERT_TRUE(strstr(out, "context: routing nitro") != NULL);
     ASSERT_TRUE(strstr(out, "tier ") == NULL);
     ASSERT_TRUE(strstr(out, "max price") == NULL);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* ---- `@path` file mentions (mention.h / mention_ui.h) ------------- */
@@ -10621,7 +9791,6 @@ static void test_mention_popup_opens_and_filters(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/al", dir);
@@ -10632,8 +9801,6 @@ static void test_mention_popup_opens_and_filters(void)
     ASSERT_TRUE(strstr(frame, "pick") != NULL);
     ASSERT_TRUE(strstr(frame, "esc keep as typed") != NULL);
     ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-
-    harness_free(h);
 }
 
 /* Enter on a file ACCEPTS it — it never submits. The token becomes the
@@ -10643,7 +9810,6 @@ static void test_mention_enter_accepts_and_does_not_submit(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "read @%s/al", dir);
@@ -10657,8 +9823,6 @@ static void test_mention_enter_accepts_and_does_not_submit(void)
     /* Not submitted: the turn never started and the popup is gone. */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_free(h);
 }
 
 /* A directory is a drill-down, not an exit: the token keeps growing
@@ -10668,7 +9832,6 @@ static void test_mention_directory_drills_down(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "look @\"%s/my dir", dir);
@@ -10690,8 +9853,6 @@ static void test_mention_directory_drills_down(void)
     snprintf(want, sizeof(want), "look @\"%s/my dir/a b.txt\" ", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_free(h);
 }
 
 /* Esc means "I will type it myself": the text is untouched, the popup
@@ -10703,7 +9864,6 @@ static void test_mention_esc_and_reentry(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/al", dir);
@@ -10727,8 +9887,6 @@ static void test_mention_esc_and_reentry(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
     tui_runtime_flush(h->rt);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
-
-    harness_free(h);
 }
 
 /* The picker shares the app's ONE popup with the command, model and
@@ -10738,7 +9896,6 @@ static void test_mention_footer_does_not_leak_into_other_popups(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/al", dir);
@@ -10757,8 +9914,6 @@ static void test_mention_footer_does_not_leak_into_other_popups(void)
     ASSERT_TRUE(strstr(frame, "commands") != NULL);
     ASSERT_TRUE(strstr(frame, "esc keep as typed") == NULL);
     ASSERT_TRUE(strstr(frame, "no matches") == NULL);
-
-    harness_free(h);
 }
 
 /* Re-entry on a COMPLETE mention (the "swap it for its neighbour"
@@ -10769,7 +9924,6 @@ static void test_mention_reentry_reconfirms_the_token(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
@@ -10789,8 +9943,6 @@ static void test_mention_reentry_reconfirms_the_token(void)
     snprintf(want, sizeof(want), "see @%s/alpha.c ", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_free(h);
 }
 
 /* An EDIT revives a dismissed token (typing is the user asking again);
@@ -10799,7 +9951,6 @@ static void test_mention_edit_reopens_the_picker(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/a", dir);
@@ -10811,8 +9962,6 @@ static void test_mention_edit_reopens_the_picker(void)
 
     harness_type(h, "l"); /* the token is now ".../al" */
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "alpha.c") != NULL);
-
-    harness_free(h);
 }
 
 /* A full stop after a path is prose: the underline stops before it, the
@@ -10823,7 +9972,6 @@ static void test_mention_tail_dot_is_prose(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800];
     snprintf(text, sizeof(text), "see @%s/alpha.c.", dir);
@@ -10835,8 +9983,6 @@ static void test_mention_tail_dot_is_prose(void)
     ASSERT_TRUE(strstr(frame, "pick") == NULL);
     ASSERT_TRUE(strstr(frame, "no matches") == NULL);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-
-    harness_free(h);
 }
 
 /* The dot is still a completion byte while the cursor sits in it: `@.`
@@ -10845,7 +9991,6 @@ static void test_mention_tail_keeps_the_dotfile_listing(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800];
     snprintf(text, sizeof(text), "see @%s/.", dir);
@@ -10856,13 +10001,10 @@ static void test_mention_tail_keeps_the_dotfile_listing(void)
     ASSERT_TRUE(mention_underline_run(frame, run, sizeof(run)));
     ASSERT_STR_EQ(run, want);
 
-    harness_type(h, "h");
-    harness_enter(h);
+    harness_submit(h, "h");
     snprintf(want, sizeof(want), "see @%s/.hidden ", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_free(h);
 }
 
 /* A tail with no candidate is prose, not a failed path: no "no matches"
@@ -10871,7 +10013,6 @@ static void test_mention_tail_with_no_match_closes_quietly(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800];
     snprintf(text, sizeof(text), "see @%s/dots/", dir);
@@ -10888,8 +10029,6 @@ static void test_mention_tail_with_no_match_closes_quietly(void)
     ASSERT_STR_EQ(run, want);
     snprintf(want, sizeof(want), "see @%s/dots/.", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    harness_free(h);
 }
 
 /* Accepting from a tail replaces the path only: the prose punctuation
@@ -10898,7 +10037,6 @@ static void test_mention_accept_keeps_the_tail(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800], want[800];
     snprintf(text, sizeof(text), "see @%s/.", dir);
@@ -10908,8 +10046,6 @@ static void test_mention_accept_keeps_the_tail(void)
     snprintf(want, sizeof(want), "see @%s/.hidden.", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
-
-    harness_free(h);
 }
 
 /* The space a file pick adds is a removable suffix: punctuation typed
@@ -10918,7 +10054,6 @@ static void test_mention_auto_space_is_eaten(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800], want[800];
     snprintf(text, sizeof(text), "read @%s/al", dir);
@@ -10937,8 +10072,6 @@ static void test_mention_auto_space_is_eaten(void)
     tui_runtime_flush(h->rt);
     snprintf(want, sizeof(want), "read @%s/alpha.c ", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    harness_free(h);
 }
 
 /* Any other key, or a cursor move, keeps the space. */
@@ -10946,21 +10079,18 @@ static void test_mention_auto_space_survives(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800], want[800];
     snprintf(text, sizeof(text), "read @%s/al", dir);
 
-    harness_type(h, text);
-    harness_enter(h);
+    harness_submit(h, text);
     harness_type(h, "x");
     snprintf(want, sizeof(want), "read @%s/alpha.c x", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
 
     tui_runtime_send(h->rt, tui_msg_interrupt()); /* clear the buffer */
     tui_runtime_flush(h->rt);
-    harness_type(h, text);
-    harness_enter(h);
+    harness_submit(h, text);
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_HOME, 0, 0));
     tui_runtime_flush(h->rt);
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_END, 0, 0));
@@ -10968,8 +10098,6 @@ static void test_mention_auto_space_survives(void)
     harness_type(h, ",");
     snprintf(want, sizeof(want), "read @%s/alpha.c ,", dir);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
-
-    harness_free(h);
 }
 
 /* Accepting a file is one edit: one Undo takes the label back to the
@@ -10978,17 +10106,13 @@ static void test_mention_accept_is_one_undo(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[800];
     snprintf(text, sizeof(text), "read @%s/al", dir);
-    harness_type(h, text);
-    harness_enter(h);
+    harness_submit(h, text);
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, '_', TUI_MOD_CTRL));
     tui_runtime_flush(h->rt);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-
-    harness_free(h);
 }
 
 /* A resolved mention is underlined in the prompt; one that does not
@@ -10997,7 +10121,6 @@ static void test_mention_underline_marks_only_resolved_tokens(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "see @%s/alpha.c", dir);
@@ -11020,8 +10143,6 @@ static void test_mention_underline_marks_only_resolved_tokens(void)
     frame = mention_frame(h, miss);
     ASSERT_TRUE(strstr(frame, "\x1b[4m@") == NULL);
     ASSERT_TRUE(strstr(frame, "no matches") != NULL);
-
-    harness_free(h);
 }
 
 /* A `/`-line is a command, never a prompt: no mentions on it at all. */
@@ -11029,7 +10150,6 @@ static void test_mention_slash_line_never_opens(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     char text[700];
     snprintf(text, sizeof(text), "/model @%s/al", dir);
@@ -11038,8 +10158,6 @@ static void test_mention_slash_line_never_opens(void)
     ASSERT_TRUE(strstr(frame, "no matches") == NULL);
     ASSERT_TRUE(strstr(frame, "\x1b[4m@") == NULL);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-
-    harness_free(h);
 }
 
 /* The `mentions` key turns the whole feature off: `@` is plain text. */
@@ -11047,7 +10165,6 @@ static void test_mention_key_disables_the_feature(void)
 {
     const char *dir = mfx_build();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_MENTIONS, "off"), 0);
 
@@ -11060,7 +10177,6 @@ static void test_mention_key_disables_the_feature(void)
     ASSERT_EQ(nm_config_resolve_bool(cfg, NM_CFG_KEY_MENTIONS, 1), 0);
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* Submit: the user's line goes out verbatim and the mentions that
@@ -11078,10 +10194,7 @@ static void test_mention_submit_sends_a_note(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
     char text[1600], head[800], tail[800];
     snprintf(head, sizeof(head),
@@ -11129,9 +10242,6 @@ static void test_mention_submit_sends_a_note(void)
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "\x1b[4m@") != NULL);
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* ---------------------------------------------------------------- */
@@ -11187,7 +10297,6 @@ static int shell_count_substr(const char *hay, const char *needle)
 static void test_shell_line_runs_with_no_model(void)
 {
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
-    ASSERT_NOT_NULL(h);
     const char *before = harness_read(h);
     int notices = shell_count_substr(before, "no model for provider");
 
@@ -11206,8 +10315,6 @@ static void test_shell_line_runs_with_no_model(void)
     ASSERT_EQ(shell_count_substr(out, "no model for provider"), notices);
     /* Nothing is left in the prompt (the echo cleared it). */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
-
-    harness_free(h);
 }
 
 /* A shell line submitted while a turn streams is the type-ahead no-op
@@ -11224,18 +10331,13 @@ static void test_shell_line_waits_for_a_running_turn(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
 
-    harness_type(h, "hi");
-    harness_enter(h);
+    harness_submit(h, "hi");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
     /* Type ahead: the line is kept and nothing is started. */
-    harness_type(h, "!echo typed-ahead");
-    harness_enter(h);
+    harness_submit(h, "!echo typed-ahead");
     ASSERT_EQ(nm_chat_app_shell_running(h->app), 0);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "!echo typed-ahead");
@@ -11245,9 +10347,6 @@ static void test_shell_line_waits_for_a_running_turn(void)
     /* The turn's end did not eat the typed-ahead line either. */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "!echo typed-ahead");
-
-    harness_free(h);
-    chat_server_stop(&sc);
 }
 
 /* Esc stops a running command and nothing else (D7): the interrupt
@@ -11255,7 +10354,6 @@ static void test_shell_line_waits_for_a_running_turn(void)
 static void test_shell_escape_stops_the_command(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    ASSERT_NOT_NULL(h);
 
     harness_type(h, "!" SHELL_LONG_CMD);
     harness_enter(h);
@@ -11271,8 +10369,6 @@ static void test_shell_escape_stops_the_command(void)
     ASSERT_NOT_NULL(strstr(out, "interrupted"));
     /* Esc never quits and never clears a line: a prompt is still here. */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
-
-    harness_free(h);
 }
 
 /* `shell_mode off` makes `!` an ordinary character: the line is a CHAT
@@ -11280,7 +10376,6 @@ static void test_shell_escape_stops_the_command(void)
 static void test_shell_mode_off_makes_bang_a_chat_line(void)
 {
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
-    ASSERT_NOT_NULL(h);
     NmConfig *cfg = cfg_for(h);
     ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_SHELL_MODE, "off"), 0);
     const char *before = harness_read(h);
@@ -11298,7 +10393,6 @@ static void test_shell_mode_off_makes_bang_a_chat_line(void)
                   "!" SHELL_SAY("shell-ok"));
 
     nm_config_free(cfg);
-    harness_free(h);
 }
 
 /* R2, on the real stack: a shell exchange never reaches the wire. Two
@@ -11319,15 +10413,10 @@ static void test_shell_exchange_never_reaches_the_wire(void)
         "data: [DONE]\n\n";
     ASSERT_TRUE(chat_server_start(&sc) != NULL);
 
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    AppHarness *h = harness_new("ollama:local", "test-model", base);
-    ASSERT_NOT_NULL(h);
-    harness_type(h, "one");
-    harness_enter(h);
+    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
-    harness_type(h, "two");
-    harness_enter(h);
+    harness_submit(h, "two");
     ASSERT_EQ(harness_drive(h, 500), 0);
     char *control = strdup(greq(sc.ts));
     ASSERT_NOT_NULL(control);
@@ -11349,9 +10438,7 @@ static void test_shell_exchange_never_reaches_the_wire(void)
     char base2[64];
     snprintf(base2, sizeof(base2), "http://127.0.0.1:%d/v1", sc2.port);
     AppHarness *h2 = harness_new("ollama:local", "test-model", base2);
-    ASSERT_NOT_NULL(h2);
-    harness_type(h2, "one");
-    harness_enter(h2);
+    harness_submit(h2, "one");
     ASSERT_EQ(harness_drive(h2, 500), 0);
 
     harness_type(h2, "!" SHELL_SAY("SENTINEL"));
@@ -11359,8 +10446,7 @@ static void test_shell_exchange_never_reaches_the_wire(void)
     ASSERT_EQ(shell_drive(h2, 5000), 0);
     ASSERT_NOT_NULL(strstr(harness_read(h2), "SENTINEL"));
 
-    harness_type(h2, "two");
-    harness_enter(h2);
+    harness_submit(h2, "two");
     ASSERT_EQ(harness_drive(h2, 500), 0);
 
     /* The request is the same one the control made, byte for byte: the
@@ -11377,9 +10463,6 @@ static void test_shell_exchange_never_reaches_the_wire(void)
     }
     ASSERT_TRUE(strstr(greq(sc2.ts), "SENTINEL") == NULL);
     free(control);
-
-    harness_free(h2);
-    chat_server_stop(&sc2);
 }
 
 /* The pin's tripwire: file scope (a static function, not a nested one). */
