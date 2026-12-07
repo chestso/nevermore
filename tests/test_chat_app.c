@@ -8693,252 +8693,168 @@ static void test_session_commands_without_a_turn(void)
     ASSERT_TRUE(chat_slurp("nevermore-session.md", probe, sizeof(probe)) < 0);
 }
 
-/* The picker row carries a right-aligned metadata column: the context
- * window and the capability badges (vision 👀, imagegen 🖼). Vision
- * was previously invisible; both badges are POSITIVE claims only. The
- * item VALUE stays the bare id (the metadata is a separate column), so
- * compose yields the wire id unchanged. */
-static void test_model_picker_shows_capability_metadata(void)
+/* The picker's static-catalog record: the capability column, the query
+ * grammar and the two refusals are ONE table here — each row is the
+ * same gesture (/model <query>) whose behavior is a declaration, so
+ * the rows are the test cases. A row names what the frame must show,
+ * what the LIST must not show (the identity block still names the
+ * active model, so an absence is asserted on the popup region), the
+ * transcript's refusal note, or the compose/submit pair; the runner
+ * below performs each row in a fresh harness. */
+#define PICKER_ACTIVE "~openai/gpt-astra-latest"
+
+typedef struct
 {
-    /* openrouter's GENERATED catalog: the active row is an image
-     * generator that also claims vision and tools (the three badges at
-     * once). The active row is PREPENDED, so it is always visible. */
-    AppHarness *h = harness_new("openrouter", "google/gemini-3-pro-image", NULL);
+    const char *provider;        /* harness provider (NULL = openrouter) */
+    const char *model;           /* harness model (NULL = PICKER_ACTIVE) */
+    const char *query;           /* the /model argument ("" = bare) */
+    const char *present[4];      /* whole-frame substrings */
+    const char *absent[4];       /* whole-frame substrings */
+    const char *popup_absent[2]; /* absent from the popup LIST only */
+    const char *note;            /* the transcript note (a refusal) */
+    const char *compose;         /* Enter composes this input */
+    const char *applied;         /* submit applies this model */
+    int compose_down;            /* Down before Enter (the second row) */
+} PickerCase;
 
-    harness_submit(h, "/model");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "👀") != NULL); /* vision badge */
-    /* imagegen badge, VS16 included: the selector is what the width
-     * table reads as two cells (see format_model_meta). */
-    ASSERT_TRUE(strstr(frame, "🖼️") != NULL);
-    /* tool badge (tools == 1, VS16 included). */
-    ASSERT_TRUE(strstr(frame, "🔧️") != NULL);
-    ASSERT_TRUE(strstr(frame, "131k") != NULL); /* context window */
+static const PickerCase picker_cases[] = {
+    /* The metadata column: the active image generator claims all three
+     * badges; Down+Enter composes the next row's BARE id (the meta is a
+     * separate column, never the value). */
+    { .model = "google/gemini-3-pro-image", .query = "", .present = { "👀", "🖼️", "🔧️", "131k" }, .compose = "/model aion-labs/aion-2.0", .applied = "aion-labs/aion-2.0", .compose_down = 1 },
 
-    /* Down to the next row, Enter composes the BARE id (the meta is a
-     * separate column, never part of the value). */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model aion-labs/aion-2.0");
-    harness_enter(h);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "aion-labs/aion-2.0");
-}
+    /* cap:image lists the image generators; the active vision model is
+     * absent from the LIST (the identity block still names it). */
+    { .query = "cap:image",
+      .present = { "google/gemini-2.5-flash-image" },
+      .popup_absent = { PICKER_ACTIVE },
+      .compose = "/model google/gemini-2.5-flash-image" },
 
-/* "/model cap:image" opens the picker filtered to image generators. The
- * active vision model does NOT carry the capability, so it is not
- * prepended — the answer is only the models that claim it. */
-static void test_model_picker_capability_query_image(void)
+    /* cap:tools reads the same claim the 🔧 badge shows: the active
+     * model claims no tools, so it is dropped from the list. */
+    { .model = "aion-labs/aion-rp-llama-3.1-8b",
+      .query = "cap:tools aion-labs",
+      .present = { "aion-labs/aion-2.0", "🔧️" },
+      .popup_absent = { "aion-labs/aion-rp-llama-3.1-8b" },
+      .compose = "/model aion-labs/aion-2.0" },
+
+    /* A catalog with no tool claim answers with its own note, never a
+     * silent empty modal. */
+    { .provider = "ollama:cloud", .model = "gemma4:31b", .query = "cap:tools", .note = "no tool-capable models" },
+
+    /* The provider-level tool rule badges every row: openrouter's
+     * one-row static catalog and opencode's models.dev table. */
+    { .model = "openai/gpt-oss-120b", .present = { "🔧️" } },
+    { .provider = "opencode:go", .model = "deepseek-v4.1-flash", .present = { "🔧️" } },
+
+    /* cap:vision keeps the active vision model and drops the image
+     * generator. */
+    { .query = "cap:vision", .present = { PICKER_ACTIVE }, .absent = { "google/gemini-3.1-flash-lite-image" } },
+
+    /* An unknown capability is refused with the vocabulary, never a
+     * silent id query. */
+    { .query = "cap:bogus", .note = "unknown capability" },
+
+    /* `@` is the prompt's file-mention sigil now: the old spelling
+     * names the fix instead of filtering on something else, and an
+     * unknown @word gets the vocabulary. */
+    { .query = "@vision", .note = "model: '@vision' is now cap:vision" },
+    { .query = "@bogus", .note = "cap:vision, cap:image, cap:tools" },
+
+    /* Grammar v2: `tag:NAME` filters by the entry's tags (the tag is
+     * stored lowercase); Enter composes the bare id. */
+    { .query = "tag:VISION", .present = { PICKER_ACTIVE }, .absent = { "google/gemini-3.1-flash-lite-image", "meta-llama/llama-3.3-70b-instruct" }, .compose = "/model ~openai/gpt-astra-latest" },
+
+    /* `ctx:<op>N` bounds the context window (k/M suffix): >1M keeps
+     * only the 1050000-ctx model; the 131072 one is under the bound and
+     * the -1 (unknown) one never satisfies it. */
+    { .query = "ctx:>1M", .present = { PICKER_ACTIVE }, .absent = { "meta-llama/llama-3.3-70b-instruct", "google/gemini-3.1-flash-lite-image" } },
+
+    /* Repeated ctx: tokens intersect — >64k <1M is a range, so only the
+     * 131072 model lands; the active model is out of the range (absent
+     * from the list, still named by the identity block). */
+    { .query = "ctx:>64k ctx:<1M meta-llama",
+      .present = { "meta-llama/llama-3.3-70b-instruct" },
+      .popup_absent = { PICKER_ACTIVE },
+      .absent = { "google/gemini-3.1-flash-lite-image" } },
+
+    /* Tokens combine — a tag, a ctx bound and free text AND together;
+     * adding cap:image (which the one model does not claim) empties the
+     * view with the generic note. */
+    { .query = "tag:vision ctx:>128k", .present = { PICKER_ACTIVE }, .absent = { "meta-llama/llama-3.3-70b-instruct" } },
+    { .query = "tag:vision cap:image ctx:>2000000",
+      .note = "no models match the filter" },
+
+    /* A malformed token is a refusal (a named error), never a silent id
+     * query — and the model is untouched. */
+    { .query = "ctx:bogus", .note = "ctx: expects" },
+    { .query = "tag:", .note = "tag: needs a name" },
+};
+
+static void test_model_picker_capability_and_grammar(void)
 {
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
+    for (size_t i = 0; i < sizeof(picker_cases) / sizeof(picker_cases[0]); i++) {
+        const PickerCase *c = &picker_cases[i];
+        const char *model = c->model ? c->model : PICKER_ACTIVE;
+        const char *q = c->query ? c->query : "";
+        AppHarness *h = harness_new(
+            c->provider ? c->provider : "openrouter", model, NULL);
 
-    harness_submit(h, "/model cap:image");
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    const char *popup = frame_popup(frame, prompt);
-    ASSERT_TRUE(strstr(frame, "google/gemini-2.5-flash-image") != NULL);
-    /* Not in the LIST: the identity block names the active model, so the
-     * absence is asserted on the popup region. */
-    ASSERT_TRUE(strstr(popup, "~openai/gpt-astra-latest") == NULL);
-    free(prompt);
+#define PICKER_CASE(cond, what)                                    \
+    do {                                                           \
+        if (!(cond)) {                                             \
+            fprintf(stderr, "  FAIL: case %zu \"%s\": %s\n", i, q, \
+                    what);                                         \
+            test_fail_count++;                                     \
+            return;                                                \
+        }                                                          \
+    } while (0)
 
-    /* The first match: Enter composes it. */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model google/gemini-2.5-flash-image");
-}
+        char query[128];
+        snprintf(query, sizeof(query), "/model%s%s", q[0] ? " " : "", q);
+        harness_submit(h, query);
 
-/* "/model cap:tools" opens the picker filtered to the models whose catalog
- * CLAIMS tool use (tools == 1) — the same claim the 🔧 badge shows. The
- * vision model (tools == 0, "the catalog says nothing") and the image
- * generator (tools == -1, "listed without tools") both drop out, and
- * neither is a "no tools" answer either (a query answers with claims). */
-static void test_model_picker_capability_query_tools(void)
-{
-    /* The active model claims NO tools (the catalog lists its
-     * parameters without "tools"), so the filter drops it and the
-     * popup lists only the tool-claiming rows. */
-    AppHarness *h = harness_new("openrouter", "aion-labs/aion-rp-llama-3.1-8b", NULL);
-
-    harness_submit(h, "/model cap:tools aion-labs");
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    const char *popup = frame_popup(frame, prompt);
-    ASSERT_TRUE(strstr(frame, "aion-labs/aion-2.0") != NULL);
-    ASSERT_TRUE(strstr(frame, "🔧️") != NULL);
-    /* The identity block names the active model: assert the absences on
-     * the popup region (what the picker LISTS). */
-    ASSERT_TRUE(strstr(popup, "aion-labs/aion-rp-llama-3.1-8b") == NULL);
-    free(prompt);
-
-    /* The first match: Enter composes the bare id (no meta in the
-     * value). */
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model aion-labs/aion-2.0");
-}
-
-/* A catalog with no tool claim at all answers the `cap:tools` filter with
- * the empty-catalog note, never a silent empty modal. */
-static void test_model_picker_capability_query_tools_empty(void)
-{
-    /* ollama's static catalog claims no tools (all 0 = "says
-     * nothing"), so the tool filter finds nothing. */
-    AppHarness *h = harness_new("ollama:cloud", "gemma4:31b", NULL);
-
-    harness_submit(h, "/model cap:tools");
-    ASSERT_TRUE(strstr(harness_read(h), "no tool-capable models") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "gemma4:31b");
-}
-
-/* The tool claim reaches the picker for the two providers whose whole
- * catalog claims it: by a PROVIDER-level rule (a wire that carries
- * no per-model tool field; every model takes tools) and opencode by
- * models.dev's `tool_call` (true for every row). So both badge every
- * row with the 🔧, not just OpenRouter's `supported_parameters` rows. */
-static void test_model_picker_tool_badge_for_openrouter_and_opencode(void)
-{
-    /* The offline pin keeps the lookup on the shipped one-row
-     * static catalog, whose row carries the provider rule. */
-    AppHarness *h = harness_new("openrouter", "openai/gpt-oss-120b", NULL);
-    harness_submit(h, "/model");
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "🔧️") != NULL);
-    harness_free(h);
-
-    /* opencode:go: the generated table claims tools on every row. */
-    h = harness_new("opencode:go", "deepseek-v4.1-flash", NULL);
-    harness_submit(h, "/model");
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "🔧️") != NULL);
-}
-
-/* "/model cap:vision" opens the picker filtered to vision models: the
- * image generator is filtered out, the active vision model remains. */
-static void test_model_picker_capability_query_vision(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model cap:vision");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
-    ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-}
-
-/* An unknown capability token is refused with the vocabulary, never a
- * silent id query. */
-static void test_model_picker_capability_query_unknown(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model cap:bogus");
-    ASSERT_TRUE(strstr(harness_read(h), "unknown capability") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-}
-
-/* The old spelling is refused with the fix, not quietly reinterpreted:
- * `@` is the prompt's file-mention sigil now, so `/model @vision` must
- * say where the token went instead of filtering on something else. */
-static void test_model_picker_old_capability_spelling_is_refused(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model @vision");
-    ASSERT_TRUE(strstr(harness_read(h), "model: '@vision' is now cap:vision") !=
-                NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    /* An unknown @word gets the vocabulary, never a silent id query. */
-    harness_submit(h, "/model @bogus");
-    ASSERT_TRUE(strstr(harness_read(h), "cap:vision, cap:image, cap:tools") !=
-                NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-}
-
-/* Grammar v2: `tag:NAME` filters by the entry's tags (NmEntry.tags),
- * the same vocabulary `cap:vision` reads. The openrouter static catalog
- * tags only the vision model. */
-static void test_model_picker_grammar_tag(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    /* Case-insensitive: the tag is stored lowercase. */
-    harness_submit(h, "/model tag:VISION");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
-    ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-    ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") == NULL);
-
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "/model ~openai/gpt-astra-latest");
-}
-
-/* Grammar v2: `ctx:<op>N` bounds the context window (k/M suffix,
- * 1000-based like the column). `ctx:>1M` keeps only the 1050000-ctx
- * model; the 131072 one is under the bound and the -1 (unknown) one
- * never satisfies it. */
-static void test_model_picker_grammar_ctx(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model ctx:>1M");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
-    ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") == NULL);
-    ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-}
-
-/* Grammar v2: repeated ctx: tokens intersect — `ctx:>64k ctx:<1M` is
- * a range, so only the 131072 model lands (1050000 exceeds the upper
- * bound; -1 has no window). */
-static void test_model_picker_grammar_ctx_range(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model ctx:>64k ctx:<1M meta-llama");
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    const char *popup = frame_popup(frame, prompt);
-    ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") != NULL);
-    /* The active model is out of the RANGE — absent from the list, though
-     * the identity block still names it. */
-    ASSERT_TRUE(strstr(popup, "~openai/gpt-astra-latest") == NULL);
-    ASSERT_TRUE(strstr(frame, "google/gemini-3.1-flash-lite-image") == NULL);
-    free(prompt);
-}
-
-/* Grammar v2: tokens combine — a capability, a tag and a ctx bound
- * AND together, and free text rides along. `tag:vision ctx:>128k`
- * leaves the one model that claims both; adding `cap:image` (which that
- * model does not claim) empties the view with the generic note. */
-static void test_model_picker_grammar_combines(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model tag:vision ctx:>128k");
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "~openai/gpt-astra-latest") != NULL);
-    ASSERT_TRUE(strstr(frame, "meta-llama/llama-3.3-70b-instruct") == NULL);
-    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-
-    /* Three filters, no match: the image generators are all small. */
-    harness_submit(h, "/model tag:vision cap:image ctx:>2000000");
-    ASSERT_TRUE(strstr(harness_read(h), "no models match the filter") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-}
-
-/* Grammar v2: a malformed token is a refusal (a named error), never a
- * silent id query — and the model is untouched. */
-static void test_model_picker_grammar_errors(void)
-{
-    AppHarness *h = harness_new("openrouter", "~openai/gpt-astra-latest", NULL);
-
-    harness_submit(h, "/model ctx:bogus");
-    ASSERT_TRUE(strstr(harness_read(h), "ctx: expects") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
-
-    harness_submit(h, "/model tag:");
-    ASSERT_TRUE(strstr(harness_read(h), "tag: needs a name") != NULL);
-    ASSERT_STR_EQ(nm_chat_app_model(h->app), "~openai/gpt-astra-latest");
+        if (c->note) {
+            PICKER_CASE(strstr(harness_read(h), c->note) != NULL,
+                        "refusal note missing");
+            PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
+                        "refusal moved the model");
+        } else {
+            const char *frame = render_frame(h);
+            for (int j = 0; j < 4 && c->present[j]; j++)
+                PICKER_CASE(strstr(frame, c->present[j]) != NULL,
+                            "present substring missing");
+            for (int j = 0; j < 4 && c->absent[j]; j++)
+                PICKER_CASE(strstr(frame, c->absent[j]) == NULL,
+                            "absent substring present");
+            if (c->popup_absent[0]) {
+                char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16),
+                                          "\xe2\x9d\xaf ");
+                const char *popup = frame_popup(frame, prompt);
+                for (int j = 0; j < 2 && c->popup_absent[j]; j++)
+                    PICKER_CASE(strstr(popup, c->popup_absent[j]) == NULL,
+                                "active row leaked into the list");
+                free(prompt);
+            }
+            if (c->compose) {
+                if (c->compose_down)
+                    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_DOWN, 0, 0));
+                tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
+                PICKER_CASE(strcmp(tui_textinput_text(
+                                       nm_chat_app_textinput(h->app)),
+                                   c->compose) == 0,
+                            "compose mismatch");
+                if (c->applied) {
+                    harness_enter(h);
+                    PICKER_CASE(strcmp(nm_chat_app_model(h->app),
+                                       c->applied) == 0,
+                                "apply mismatch");
+                }
+            }
+        }
+        harness_free(h);
+    }
+#undef PICKER_CASE
 }
 
 /* Regression: the picker once capped its rows at 128, silently
@@ -10588,19 +10504,7 @@ int main(void)
     RUN_TEST(test_image_save_without_images);
     RUN_TEST(test_session_inspects_and_saves);
     RUN_TEST(test_session_commands_without_a_turn);
-    RUN_TEST(test_model_picker_shows_capability_metadata);
-    RUN_TEST(test_model_picker_capability_query_image);
-    RUN_TEST(test_model_picker_capability_query_tools);
-    RUN_TEST(test_model_picker_capability_query_tools_empty);
-    RUN_TEST(test_model_picker_tool_badge_for_openrouter_and_opencode);
-    RUN_TEST(test_model_picker_capability_query_vision);
-    RUN_TEST(test_model_picker_capability_query_unknown);
-    RUN_TEST(test_model_picker_old_capability_spelling_is_refused);
-    RUN_TEST(test_model_picker_grammar_tag);
-    RUN_TEST(test_model_picker_grammar_ctx);
-    RUN_TEST(test_model_picker_grammar_ctx_range);
-    RUN_TEST(test_model_picker_grammar_combines);
-    RUN_TEST(test_model_picker_grammar_errors);
+    RUN_TEST(test_model_picker_capability_and_grammar);
     RUN_TEST(test_model_picker_sees_past_the_old_row_cap);
     RUN_TEST(test_recv_image_after_text_opens_its_own_block);
     RUN_TEST(test_tool_read_file_image_renders_under_the_panel);
