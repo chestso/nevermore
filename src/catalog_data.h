@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 382 models.
+/* openrouter: 374 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -49,7 +49,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "anthropic/claude-sonnet-4.6", "Anthropic: Claude Sonnet 4.6", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "anthropic/claude-sonnet-5.5", "Anthropic: Claude Sonnet 5.5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
-    { "baidu/ernie-5.5-flash-preview:free", "Baidu: ERNIE-5.5-Flash-Preview (free)", 0, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "baidu/ernie-5.5-flash-preview", "Baidu: ERNIE-5.5-Flash-Preview", 0, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "baidu/ernie-light-dt-1.0-intl", "Baidu: ERNIE-Light-DT-1.0", 0, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "bytedance-seed/seed-2-1-turbo", "ByteDance Seed: Seed 2.1 Turbo", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "bytedance-seed/seed-2.0-lite", "ByteDance Seed: Seed-2.0-Lite", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -149,22 +149,17 @@ static const NmModel nm_catalog_openrouter[] = {
     { "minimax/minimax-m3.1-flash", "MiniMax: MiniMax M3.1 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "minimax/minimax-m4", "MiniMax: MiniMax M4", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "mistralai/codestral-2508", "Mistral: Codestral 2508", 0, 0, 256000, 1, NULL, NULL },
-    { "mistralai/devstral-2512", "Mistral: Devstral 2 2512", 0, 0, 262144, 1, NULL, NULL },
     { "mistralai/ministral-14b-2512", "Mistral: Ministral 3 14B 2512", 1, 0, 262144, 1, NULL, NULL },
     { "mistralai/ministral-3b-2512", "Mistral: Ministral 3 3B 2512", 1, 0, 131072, 1, NULL, NULL },
     { "mistralai/ministral-8b-2512", "Mistral: Ministral 3 8B 2512", 1, 0, 262144, 1, NULL, NULL },
-    { "mistralai/mistral-large", "Mistral Large", 0, 0, 128000, 1, NULL, NULL },
-    { "mistralai/mistral-large-2407", "Mistral Large 2407", 0, 0, 131072, 1, NULL, NULL },
     { "mistralai/mistral-large-2512", "Mistral: Mistral Large 3 2512", 1, 0, 262144, 1, NULL, NULL },
     { "mistralai/mistral-large-4-0", "Mistral: Mistral Large 4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-medium-3-5", "Mistral: Mistral Medium 3.5", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-nemo", "Mistral: Mistral Nemo", 0, 0, 131072, 1, NULL, NULL },
-    { "mistralai/mistral-saba", "Mistral: Saba", 0, 0, 32768, 1, NULL, NULL },
     { "mistralai/mistral-small-24b-instruct-2501", "Mistral: Mistral Small 3", 0, 0, 32768, -1, NULL, NULL },
     { "mistralai/mistral-small-2603", "Mistral: Mistral Small 4", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-small-3.1-24b-instruct", "Mistral: Mistral Small 3.1 24B", 1, 0, 128000, 1, NULL, NULL },
     { "mistralai/mistral-small-3.2-24b-instruct", "Mistral: Mistral Small 3.2 24B", 1, 0, 256000, 1, NULL, NULL },
-    { "mistralai/mixtral-8x22b-instruct", "Mistral: Mixtral 8x22B Instruct", 0, 0, 65536, 1, NULL, NULL },
     { "mistralai/pixtral-large-2502", "Mistral: Pixtral Large 2502", 1, 0, 128000, -1, NULL, NULL },
     { "mistralai/voxtral-small-24b-2507", "Mistral: Voxtral Small 24B 2507", 0, 0, 32768, 1, NULL, NULL },
     { "moonshotai/kimi-k2.5", "MoonshotAI: Kimi K2.5", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -186,9 +181,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "nvidia/nemotron-3.5-super-vl", "NVIDIA: Nemotron 3.5 Super VL", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "nvidia/nemotron-3.5-super-vl:free", "NVIDIA: Nemotron 3.5 Super VL (free)", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "nvidia/switchyard", "NVIDIA: Switchyard", 0, 0, 1000000, -1, NULL, NULL },
-    { "openai/gpt-3.5-turbo-0613", "OpenAI: GPT-3.5 Turbo (older v0613)", 0, 0, 4095, 1, NULL, NULL },
-    { "openai/gpt-3.5-turbo-16k", "OpenAI: GPT-3.5 Turbo 16k", 0, 0, 16385, 1, NULL, NULL },
-    { "openai/gpt-4", "OpenAI: GPT-4", 0, 0, 8191, 1, NULL, NULL },
     { "openai/gpt-4.1", "OpenAI: GPT-4.1", 1, 0, 1047576, 1, NULL, NULL },
     { "openai/gpt-4.1-mini", "OpenAI: GPT-4.1 Mini", 1, 0, 1047576, 1, NULL, NULL },
     { "openai/gpt-4.1-nano", "OpenAI: GPT-4.1 Nano", 1, 0, 1047576, 1, NULL, NULL },
@@ -455,7 +447,6 @@ static const NmModel nm_catalog_opencode_go[] = {
     { "hy3", "Hy3", 0, 0, 256000, 1, "none|low|high", NULL },
     { "hy4", "Hy4", 1, 0, 1048576, 1, "none|high", NULL },
     { "hy4-flash", "Hy4 flash", 1, 0, 1048576, 1, "none|high", NULL },
-    { "hy4-preview", "Hy4 preview", 0, 0, 1048576, 1, "none|high", NULL },
     { "iceman-contributor-free", "Iceman Contributor Free", 0, 0, 262144, 1, NULL, NULL },
     { "kimi-k3", "Kimi K3", 1, 0, 1048576, 1, "max", NULL },
     { "kimi-k3.1-pro", "Kimi K3.1 Pro", 1, 0, 1048576, 1, "low|high|max", NULL },
@@ -472,6 +463,7 @@ static const NmModel nm_catalog_opencode_go[] = {
     { "qwen3.8-max", "Qwen3.8 Max", 1, 0, 1000000, 1, "low|medium|xhigh", NULL },
     { "qwen4-max", "Qwen4 Max", 1, 0, 1000000, 1, "low|high|xhigh", NULL },
     { "step-5", "Step 5", 1, 0, 1000000, 1, NULL, NULL },
+    { "subq-savant-1.4-free", "SubQ Savant 1.4 Free", 1, 0, 4194304, 1, "low|high|max", NULL },
     { 0 }
 };
 
