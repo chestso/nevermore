@@ -338,7 +338,11 @@ the ROWS and what stands on them.
   credited with against the suite left standing — a survivor blocks the
   change. The same replay proves a family MERGE dropped no pin. Per-test kill
   sets and the replays are rebuilt in `/tmp`, never preserved (a stale sweep
-  is evidence about old bytes).
+  is evidence about old bytes). **An offset is a BYTE offset:** read the
+  source as bytes (latin-1, so one char is one byte) and write the mutant as
+  bytes, or every multi-byte glyph ahead of it (the em dashes, the ⚡) shifts
+  the rewrite onto unrelated code — which shows up as a sweep that is mostly
+  "does not compile", and as evidence about bytes nobody meant to change.
 - **A repeated test family is a table, and the table's shape follows what
   repeats.** One gesture with different data (a command, its expected rows,
   its expected refusals) is a case table plus a harness-per-row runner. A
