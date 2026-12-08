@@ -1652,6 +1652,29 @@ static void test_row_log_records_the_reasoning_dim(void)
  * carries nm_attr_hl_keyword's attr, the number run nm_attr_hl_number's,
  * in the tier the state pinned. Again: the roles are the assertion; the
  * palette indices they become are nacre's business. */
+/* A BLANK row is a row. The reasoning stream's paragraph break is a row
+ * with no text at all, and a transcript assertion that reads "a\n\nb"
+ * from the log depends on it being there — the record must not silently
+ * drop rows that carry nothing. */
+static void test_row_log_records_a_blank_row(void)
+{
+    NmRowLog *log = &g_log;
+    /* The CONTENT stream: a plain base, so nothing but the row break
+     * itself distinguishes a blank row. (The reasoning stream's dim base
+     * makes the blank row record an attr, which would mask this.) */
+    H *h = h_new_render_log(2);
+    ASSERT_NOT_NULL(h);
+    nm_row_log_reset(log);
+    h_send(h, tui_msg_stream_delta(0, "a\n\nb\n\n", 6));
+    h_flush(h);
+
+    ASSERT_TRUE(nm_row_log_row_index(log, "a") == 0);
+    ASSERT_TRUE(nm_row_log_row_index(log, "b") == 2); /* row 1 is blank */
+    char text[64];
+    ASSERT_TRUE(nm_row_log_row_text(log, 1, text, sizeof(text)) == 0);
+    h_free(h);
+}
+
 static void test_row_log_records_token_roles(void)
 {
     H *h = h_new_render_log(1);
@@ -1911,6 +1934,7 @@ int main(void)
     RUN_TEST(test_live_table_on_reasoning_carries_dim);
     RUN_TEST(test_row_log_records_the_reasoning_dim);
     RUN_TEST(test_row_log_records_token_roles);
+    RUN_TEST(test_row_log_records_a_blank_row);
     RUN_TEST(test_table_header_bold_and_borders_comment);
     RUN_TEST(test_fence_body_tokens_are_highlighted);
     RUN_TEST(test_fence_block_comment_spans_committed_lines);

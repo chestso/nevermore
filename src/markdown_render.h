@@ -111,6 +111,10 @@ size_t nm_row_log_row_text(const NmRowLog *log, size_t row, char *out,
 /* Does any run on `row` carry `attr`? */
 int nm_row_log_has_attr(const NmRowLog *log, size_t row, TuiAttr attr);
 
+/* The row index for a text match (-1 when absent) — nm_row_log_find's
+ * return, named for what a caller does with it. */
+int nm_row_log_row_index(const NmRowLog *log, const char *needle);
+
 typedef struct NmMarkdownRenderState
 {
     NmHighlight hl[NM_STREAM_COUNT];

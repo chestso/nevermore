@@ -217,6 +217,11 @@ static void row_end(NmRowOut *out)
 {
     if (!out)
         return;
+    /* An empty row is still a row. A blank line emits no text and, on a
+     * plain base, no attr either — so without this the record would be
+     * missing every blank row, and "a\n\nb" would read as two rows.
+     * nacre paints a row here regardless; so does the log. */
+    (void)log_row(out);
     out->cur = nm_attr_plain();
     out->open = 0;
     if (out->sink)
@@ -1247,6 +1252,11 @@ int nm_row_log_find(const NmRowLog *log, const char *needle)
             return (int)i;
     }
     return -1;
+}
+
+int nm_row_log_row_index(const NmRowLog *log, const char *needle)
+{
+    return nm_row_log_find(log, needle);
 }
 
 int nm_row_log_has_attr(const NmRowLog *log, size_t row, TuiAttr attr)
