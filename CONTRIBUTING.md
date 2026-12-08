@@ -353,6 +353,12 @@ the ROWS and what stands on them.
   bytes, or every multi-byte glyph ahead of it (the em dashes, the ⚡) shifts
   the rewrite onto unrelated code — which shows up as a sweep that is mostly
   "does not compile", and as evidence about bytes nobody meant to change.
+  **Only a kill a test NAMED can be credited.** A mutant that makes the
+  binary crash or hang fails with no `FAIL:` line, so no test owns it: a
+  replay must count it as unattributable (a kill, not a LOST pin), or a
+  crash-free suite reads as a dropped pin. `make -C tests` and the run are
+  both part of the verdict: a mutant that does not compile is no evidence at
+  all, not a survivor.
 - **A repeated test family is a table, and the table's shape follows what
   repeats.** One gesture with different data (a command, its expected rows,
   its expected refusals) is a case table plus a harness-per-row runner. A
@@ -362,6 +368,17 @@ the ROWS and what stands on them.
   (`script_init` owns the scripted round's memset and round count), and the
   not-quite-family cases stay their own tests rather than growing the row
   grammar.
+- **A merge pays only when the ROW COUNT amortizes the row grammar.** The
+  interpreter is a fixed cost — an op enum, a step and a case struct, a
+  switch, a per-case harness — of roughly 60-100 lines, so at four or five
+  rows the table is longer than the tests it replaces; the picker's seventeen
+  rows took 589 lines to 211. Before folding, count the rows: fewer than
+  about eight is a no, and the honest measure is to build it: two four-row
+  families written as tables came out 70-90 lines LONGER each, and two more
+  costed without writing are break-even at best, which no reading of them
+  would have said either. Distinct BRANCHES of one state machine are not rows
+  — a run with no model, the type-ahead no-op and an Esc stop are three
+  answers, not one gesture with different data.
 - NUL-terminate before `ASSERT_STR_EQ` (Wine's stack garbage differs from
   glibc's).
 - **A bounded fixture table fails silently when full** (a NULL path): size it
