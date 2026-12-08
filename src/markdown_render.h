@@ -53,6 +53,64 @@
  * a NULL user_data is fine (the renderers then leave fence bodies
  * plain-tinted and IMAGE blocks degrade to their marker's no-slot
  * form), so the pair stays usable standalone. */
+/* --- The row log: what the renderer ASKED for -----------------------
+ *
+ * The renderer's output is calls, not bytes: "this text, in this
+ * attribute, on this row". nacre turns those calls into a terminal, and
+ * that conversion is nacre's to guarantee — its own tests pin it, and
+ * this project takes it as given rather than re-reading the escape
+ * bytes it produced.
+ *
+ * What belongs to nevermore is the call. A run of the renderer can
+ * therefore be recorded as (row, run) pairs of (text, attr) and
+ * asserted as such: "the reasoning row carries the dim attribute" is
+ * our decision; what dim looks like in SGR is not.
+ *
+ * Fixed storage, no allocation, nothing to free: a recorder is switched
+ * on by pointing NmMarkdownRenderState.log at one. Overflow saturates
+ * and says so, so a test fails loudly instead of silently losing rows.
+ */
+#define NM_ROW_LOG_ROWS 128
+#define NM_ROW_LOG_RUNS 16
+#define NM_ROW_LOG_TEXT 128
+
+typedef struct NmRowRun
+{
+    char text[NM_ROW_LOG_TEXT]; /* truncated copy of the run's bytes */
+    size_t len;                 /* the run's real length */
+    TuiAttr attr;               /* the attribute it was asked for */
+} NmRowRun;
+
+typedef struct NmRowLogRow
+{
+    NmRowRun run[NM_ROW_LOG_RUNS];
+    size_t n_runs;
+    TuiAttr base; /* the row's base attr (the reasoning stream's dim) */
+    int overflow; /* more runs than storage: truncated */
+} NmRowLogRow;
+
+typedef struct NmRowLog
+{
+    NmRowLogRow row[NM_ROW_LOG_ROWS];
+    size_t n_rows;
+    int overflow; /* more rows than storage: truncated */
+} NmRowLog;
+
+/* Forget every recorded row (a test resets before the write it asserts). */
+void nm_row_log_reset(NmRowLog *log);
+
+/* Index of the first row whose text (the row's runs, concatenated)
+ * contains `needle`, or -1. */
+int nm_row_log_find(const NmRowLog *log, const char *needle);
+
+/* Copy row `row`'s concatenated text into `out`. Returns its length
+ * (truncated to cap - 1), or 0 for an absent row. */
+size_t nm_row_log_row_text(const NmRowLog *log, size_t row, char *out,
+                           size_t cap);
+
+/* Does any run on `row` carry `attr`? */
+int nm_row_log_has_attr(const NmRowLog *log, size_t row, TuiAttr attr);
+
 typedef struct NmMarkdownRenderState
 {
     NmHighlight hl[NM_STREAM_COUNT];
@@ -65,6 +123,11 @@ typedef struct NmMarkdownRenderState
      * a state nobody configured keeps the 16-color floor, because a
      * renderer must never claim 24-bit it cannot know. */
     NmColorDepth depth;
+
+    /* The recorder (see NmRowLog): NULL in normal operation, so a
+     * render costs one pointer test. Tests point it at a log to assert
+     * what the renderer ASKED for. */
+    NmRowLog *log;
 } NmMarkdownRenderState;
 
 /* Zero-initialize `rs` (every stream idle; the image slot reset keeps

@@ -2626,6 +2626,11 @@ size_t nm_chat_app_tail_len(const NmChatApp *app)
                : 0;
 }
 
+NmMarkdownRenderState *nm_chat_app_render_state(NmChatApp *app)
+{
+    return app ? &app->render_state : NULL;
+}
+
 /* ---------------------------------------------------------------- */
 /* Context gauge (P2): provider-reported usage only                 */
 /* ---------------------------------------------------------------- */

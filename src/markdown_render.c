@@ -118,41 +118,146 @@ static int attr_eq(TuiAttr a, TuiAttr b)
            color_eq(a.bg, b.bg);
 }
 
+/* ------------------------------------------------------------------ */
+/* The output: nacre's sink, or the row log, or both                   */
+/* ------------------------------------------------------------------ */
+
+/* Everything this renderer emits goes through these four calls, so it
+ * talks to `NmRowOut` rather than to nacre's sink directly. Two
+ * destinations, one code path:
+ *
+ *   - `sink`  nacre's row sink, which paints (NULL when a caller wants
+ *             only the log);
+ *   - `log`   nevermore's record of what was ASKED for (NULL in normal
+ *             operation, so a render costs one pointer test).
+ *
+ * The record is a flat sequence of the calls made, in order: an attr
+ * with no text, or a run of text under the attr in force. That is the
+ * DECLARATION — "this text, in this attribute, on this row" — and it is
+ * nevermore's. What nacre makes of it (which SGR, which framing byte) is
+ * nacre's guarantee and nacre's tests; nothing here reads it back. */
+typedef struct NmRowOut
+{
+    TuiRowSink *sink;
+    NmRowLog *log;
+    TuiAttr cur; /* the attr in force for the next byte */
+    int open;    /* the log's current row is open */
+} NmRowOut;
+
+/* The log row for the current output row, opened on first use and closed
+ * by row_end, so a recorded row boundary is exactly a painted one. */
+static NmRowLogRow *log_row(NmRowOut *out)
+{
+    if (!out || !out->log)
+        return NULL;
+    if (out->open && out->log->n_rows > 0)
+        return &out->log->row[out->log->n_rows - 1];
+    out->open = 1;
+    if (out->log->n_rows >= NM_ROW_LOG_ROWS) {
+        out->log->overflow = 1;
+        out->open = 0;
+        return NULL;
+    }
+    NmRowLogRow *row = &out->log->row[out->log->n_rows++];
+    memset(row, 0, sizeof(*row));
+    return row;
+}
+
+/* Append one call. Text runs and bare attrs share one list: an attr is a
+ * run with no text, which is what makes "the reasoning row carries dim"
+ * a question about the row's attrs and not about its content. */
+static void log_push(NmRowOut *out, const char *text, size_t len, TuiAttr a)
+{
+    NmRowLogRow *row = log_row(out);
+    if (!row)
+        return;
+    if (row->n_runs >= NM_ROW_LOG_RUNS) {
+        row->overflow = 1;
+        return;
+    }
+    NmRowRun *run = &row->run[row->n_runs++];
+    run->attr = a;
+    run->len = len;
+    size_t n = len < NM_ROW_LOG_TEXT ? len : NM_ROW_LOG_TEXT;
+    if (n > 0)
+        memcpy(run->text, text, n);
+    run->text[n] = '\0';
+}
+
+static void row_attr(NmRowOut *out, TuiAttr a)
+{
+    if (!out)
+        return;
+    out->cur = a;
+    log_push(out, NULL, 0, a);
+    if (out->sink)
+        tui_row_attr(out->sink, a);
+}
+
+static void row_attr_reset(NmRowOut *out)
+{
+    if (!out)
+        return;
+    out->cur = nm_attr_plain();
+    log_push(out, NULL, 0, out->cur);
+    if (out->sink)
+        tui_row_attr_reset(out->sink);
+}
+
+static void row_text(NmRowOut *out, const char *text, size_t len)
+{
+    if (!out)
+        return;
+    log_push(out, text, len, out->cur);
+    if (out->sink)
+        tui_row_text(out->sink, text, len);
+}
+
+static void row_end(NmRowOut *out)
+{
+    if (!out)
+        return;
+    out->cur = nm_attr_plain();
+    out->open = 0;
+    if (out->sink)
+        tui_row_end(out->sink);
+}
+
 /* Emit text under `attr`, then restore `base`. The base is considered
  * already active (begin_row applied it), so an attr equal to the base
  * needs no SGR at all. */
-static void emit_styled(TuiRowSink *sink, const char *text, size_t len,
+static void emit_styled(NmRowOut *out, const char *text, size_t len,
                         TuiAttr attr, TuiAttr base)
 {
     if (len == 0)
         return;
     if (attr_is_plain(attr) || attr_eq(attr, base)) {
-        tui_row_text(sink, text, len);
+        row_text(out, text, len);
         return;
     }
-    tui_row_attr(sink, attr);
-    tui_row_text(sink, text, len);
+    row_attr(out, attr);
+    row_text(out, text, len);
     if (attr_is_plain(base))
-        tui_row_attr_reset(sink);
+        row_attr_reset(out);
     else
-        tui_row_attr(sink, base);
+        row_attr(out, base);
 }
 
 /* Start a row: apply the base attr once (a plain base emits nothing).
  * Every run in the row may then assume the base is current. */
-static void begin_row(TuiRowSink *sink, TuiAttr base)
+static void begin_row(NmRowOut *out, TuiAttr base)
 {
     if (!attr_is_plain(base))
-        tui_row_attr(sink, base);
+        row_attr(out, base);
 }
 
 /* End a row: a non-plain base attr resets before the terminator (D8) so
  * the frame's SGR state cannot bleed into the next row or the input. */
-static void end_row(TuiRowSink *sink, TuiAttr base)
+static void end_row(NmRowOut *out, TuiAttr base)
 {
     if (!attr_is_plain(base))
-        tui_row_attr_reset(sink);
-    tui_row_end(sink);
+        row_attr_reset(out);
+    row_end(out);
 }
 
 /* ---------------------------------------------------------------- */
@@ -231,7 +336,7 @@ static size_t find_closer(const char *s, size_t len, size_t from, char c,
     return 0;
 }
 
-static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
+static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
                              TuiAttr base, NmColorDepth depth);
 
 /* Emit a span's content under `composed`. Non-verbatim spans recurse
@@ -242,31 +347,31 @@ static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
  * The recursion assumes its base is already the active attr (the
  * emit_styled contract), so `composed` is applied before the call and
  * `base` restored after. */
-static void emit_span_content(TuiRowSink *sink, const char *s, size_t len,
+static void emit_span_content(NmRowOut *out, const char *s, size_t len,
                               TuiAttr composed, TuiAttr base, int verbatim,
                               NmColorDepth depth)
 {
     if (len == 0)
         return;
     if (verbatim) {
-        emit_styled(sink, s, len, composed, base);
+        emit_styled(out, s, len, composed, base);
         return;
     }
     int pushed = !attr_is_plain(composed) && !attr_eq(composed, base);
     if (pushed)
-        tui_row_attr(sink, composed);
-    emit_inline_runs(sink, s, len, composed, depth);
+        row_attr(out, composed);
+    emit_inline_runs(out, s, len, composed, depth);
     if (pushed) {
         if (attr_is_plain(base))
-            tui_row_attr_reset(sink);
+            row_attr_reset(out);
         else
-            tui_row_attr(sink, base);
+            row_attr(out, base);
     }
 }
 
 /* Emit one line's text with inline spans styled. `base` is the row's
  * base attr (heading/list/quote); a span reset restores it. */
-static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
+static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
                              TuiAttr base, NmColorDepth depth)
 {
     size_t i = 0;
@@ -352,14 +457,14 @@ static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
                     /* text run (spans compose inside it), then the
                      * `(url)` dim */
                     if (plain < i)
-                        emit_styled(sink, s + plain, i - plain, base, base);
+                        emit_styled(out, s + plain, i - plain, base, base);
                     TuiAttr link = attr_or(base, nm_attr_code(depth));
                     link.underline = 1;
-                    emit_span_content(sink, s + i + 1, close - (i + 1), link,
+                    emit_span_content(out, s + i + 1, close - (i + 1), link,
                                       base, 0, depth);
                     TuiAttr url = attr_or(base, nm_attr_link_url());
                     /* include the closing `)`: from `(` to `)` end */
-                    emit_styled(sink, s + close + 1, paren_end - close,
+                    emit_styled(out, s + close + 1, paren_end - close,
                                 url, base);
                     i = paren_end + 1;
                     plain = i;
@@ -370,9 +475,9 @@ static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
 
         if (span_len) {
             if (plain < span_start)
-                emit_styled(sink, s + plain, span_start - plain, base, base);
+                emit_styled(out, s + plain, span_start - plain, base, base);
             TuiAttr composed = attr_or(base, span);
-            emit_span_content(sink, s + content_at, content_len, composed,
+            emit_span_content(out, s + content_at, content_len, composed,
                               base, verbatim, depth);
             i = span_start + span_len;
             plain = i;
@@ -381,7 +486,7 @@ static void emit_inline_runs(TuiRowSink *sink, const char *s, size_t len,
         i++;
     }
     if (plain < len)
-        emit_styled(sink, s + plain, len - plain, base, base);
+        emit_styled(out, s + plain, len - plain, base, base);
 }
 
 /* ---------------------------------------------------------------- */
@@ -412,21 +517,21 @@ static TuiAttr heading_attr(int level, NmColorDepth depth)
 }
 
 /* Emit `text` as one row per embedded line, each under `attr`. */
-static void emit_lines(const char *text, size_t len, TuiRowSink *sink,
+static void emit_lines(const char *text, size_t len, NmRowOut *out,
                        TuiAttr attr, int inline_spans, NmColorDepth depth)
 {
     size_t start = 0;
     for (size_t i = 0; i <= len; i++) {
         if (i == len || text[i] == '\n') {
-            begin_row(sink, attr);
+            begin_row(out, attr);
             if (i > start) {
                 if (inline_spans)
-                    emit_inline_runs(sink, text + start, i - start, attr,
+                    emit_inline_runs(out, text + start, i - start, attr,
                                      depth);
                 else
-                    emit_styled(sink, text + start, i - start, attr, attr);
+                    emit_styled(out, text + start, i - start, attr, attr);
             }
-            end_row(sink, attr);
+            end_row(out, attr);
             start = i + 1;
         }
     }
@@ -436,18 +541,18 @@ static void emit_lines(const char *text, size_t len, TuiRowSink *sink,
  * spans allowed (their resets restore the heading attr). The marker
  * text stays — the source line is what the user typed, and the
  * transcript should read as written. */
-static void emit_heading_line(const char *s, size_t len, TuiRowSink *sink,
+static void emit_heading_line(const char *s, size_t len, NmRowOut *out,
                               TuiAttr base, NmColorDepth depth)
 {
-    begin_row(sink, base);
+    begin_row(out, base);
     if (len)
-        emit_inline_runs(sink, s, len, base, depth);
-    end_row(sink, base);
+        emit_inline_runs(out, s, len, base, depth);
+    end_row(out, base);
 }
 
 /* List item: the marker (`-`, `*`, `+`, `1.`) is Pink, the content
  * plain (or the row's base) with inline spans. */
-static void emit_list_line(const char *s, size_t len, TuiRowSink *sink,
+static void emit_list_line(const char *s, size_t len, NmRowOut *out,
                            TuiAttr base, TuiAttr marker_attr,
                            NmColorDepth depth)
 {
@@ -469,10 +574,10 @@ static void emit_list_line(const char *s, size_t len, TuiRowSink *sink,
                 mark_len = d + 1 - i;
         }
     }
-    begin_row(sink, base);
+    begin_row(out, base);
     if (mark_len) {
         if (i > 0)
-            emit_styled(sink, s, i, base, base);
+            emit_styled(out, s, i, base, base);
         /* The marker run carries the marker AND its single separating
          * space: the source's whitespace run collapses to one (the
          * CommonMark list-item shape), and the space rides the marker
@@ -480,17 +585,17 @@ static void emit_list_line(const char *s, size_t len, TuiRowSink *sink,
         size_t mark_end = i + mark_len;
         if (mark_end < len && is_space(s[mark_end]))
             mark_end++;
-        emit_styled(sink, s + i, mark_end - i, attr_or(base, marker_attr),
+        emit_styled(out, s + i, mark_end - i, attr_or(base, marker_attr),
                     base);
         size_t rest = mark_end;
         while (rest < len && is_space(s[rest]))
             rest++;
         if (rest < len)
-            emit_inline_runs(sink, s + rest, len - rest, base, depth);
+            emit_inline_runs(out, s + rest, len - rest, base, depth);
     } else if (len) {
-        emit_inline_runs(sink, s, len, base, depth);
+        emit_inline_runs(out, s, len, base, depth);
     }
-    end_row(sink, base);
+    end_row(out, base);
 }
 
 /* Start of a quote line's body: the marker (`>` after the block
@@ -516,7 +621,7 @@ static size_t quote_body_start(const char *s, size_t len)
 /* Quote body lines get a `│ ` gutter (Comment) and Foreground text.
  * The source's own marker is dropped per line (quote_body_start): the
  * gutter replaces it. */
-static void emit_quote_lines(const char *text, size_t len, TuiRowSink *sink,
+static void emit_quote_lines(const char *text, size_t len, NmRowOut *out,
                              TuiAttr base, NmColorDepth depth)
 {
     TuiAttr gutter = attr_or(base, nm_attr_quote_gutter(depth));
@@ -525,11 +630,11 @@ static void emit_quote_lines(const char *text, size_t len, TuiRowSink *sink,
     for (size_t i = 0; i <= len; i++) {
         if (i == len || text[i] == '\n') {
             size_t b = start + quote_body_start(text + start, i - start);
-            begin_row(sink, body);
-            emit_styled(sink, "\xe2\x94\x82 ", 4, gutter, body);
+            begin_row(out, body);
+            emit_styled(out, "\xe2\x94\x82 ", 4, gutter, body);
             if (i > b)
-                emit_inline_runs(sink, text + b, i - b, body, depth);
-            end_row(sink, base);
+                emit_inline_runs(out, text + b, i - b, body, depth);
+            end_row(out, base);
             start = i + 1;
         }
     }
@@ -557,14 +662,14 @@ static size_t fence_run_len(const char *s, size_t len)
     return n >= 3 ? n : 0;
 }
 
-/* Fence body highlighting: report one line's token runs to the sink.
+/* Fence body highlighting: report one line's token runs to the out.
  * Runs are contiguous (nm_highlight_line guarantees coverage), so each
  * is emitted under the fence body tint composed with the token's
  * role. `body` is the plain-code tint; a token attr replaces its
  * foreground. */
 typedef struct
 {
-    TuiRowSink *sink;
+    NmRowOut *out;
     const char *line;
     TuiAttr base;       /* the row's base attr (dim on reasoning) */
     TuiAttr body;       /* the fence body tint, composed onto base */
@@ -592,7 +697,7 @@ static void hl_emit(void *ud, size_t off, size_t len, NmHighlightKind kind)
 {
     HlCtx *c = ud;
     TuiAttr a = attr_or(c->body, hl_attr_for(kind, c->depth));
-    emit_styled(c->sink, c->line + off, len, a, c->base);
+    emit_styled(c->out, c->line + off, len, a, c->base);
 }
 
 /* Emit a labeled-fence line: a delimiter (Comment, with a Yellow info
@@ -600,7 +705,7 @@ static void hl_emit(void *ud, size_t off, size_t len, NmHighlightKind kind)
  * knows the language). Open/close detection is content-based (D6's
  * accepted caveat); a delimiter line (re)starts the highlighter from
  * its info string, so a close (empty info) leaves it idle. */
-static void emit_fence_line(const char *s, size_t len, TuiRowSink *sink,
+static void emit_fence_line(const char *s, size_t len, NmRowOut *out,
                             TuiAttr base, NmHighlight *hl,
                             NmColorDepth depth)
 {
@@ -618,24 +723,24 @@ static void emit_fence_line(const char *s, size_t len, TuiRowSink *sink,
             rest++;
         if (hl)
             nm_highlight_begin(hl, s + rest, len - rest);
-        begin_row(sink, base);
-        emit_styled(sink, s, i + run, delim, base);
+        begin_row(out, base);
+        emit_styled(out, s, i + run, delim, base);
         if (rest < len) {
             TuiAttr info = attr_or(base, nm_attr_fence_info(depth));
-            emit_styled(sink, s + rest, len - rest, info, base);
+            emit_styled(out, s + rest, len - rest, info, base);
         }
-        end_row(sink, base);
+        end_row(out, base);
         return;
     }
     TuiAttr body = attr_or(base, nm_attr_fence_body(depth));
-    begin_row(sink, base);
+    begin_row(out, base);
     if (nm_highlight_active(hl)) {
-        HlCtx ctx = { sink, s, base, body, depth };
+        HlCtx ctx = { out, s, base, body, depth };
         nm_highlight_line(hl, s, len, hl_emit, &ctx);
     } else {
-        emit_styled(sink, s, len, body, base);
+        emit_styled(out, s, len, body, base);
     }
-    end_row(sink, base);
+    end_row(out, base);
 }
 
 /* ---------------------------------------------------------------- */
@@ -829,49 +934,49 @@ static void table_widths(const Table *t, int *w, int width)
 }
 
 /* Emit a run of spaces (padding) under `cell`. */
-static void emit_spaces(TuiRowSink *sink, int n, TuiAttr cell, TuiAttr base)
+static void emit_spaces(NmRowOut *out, int n, TuiAttr cell, TuiAttr base)
 {
     static const char spaces[] =
         "                                                                ";
     while (n > 0) {
         int chunk = n > 64 ? 64 : n;
-        emit_styled(sink, spaces, (size_t)chunk, cell, base);
+        emit_styled(out, spaces, (size_t)chunk, cell, base);
         n -= chunk;
     }
 }
 
 /* A border row: left corner/tee, then `─`*(w+2) and a joint. Comment
  * (composed with the row's base attr, i.e. dim on reasoning). */
-static void emit_border(TuiRowSink *sink, const Table *t, const int *w,
+static void emit_border(NmRowOut *out, const Table *t, const int *w,
                         const char *left, const char *mid, const char *right,
                         TuiAttr base, NmColorDepth depth)
 {
     TuiAttr border = attr_or(base, nm_attr_table_border(depth));
-    begin_row(sink, base);
-    emit_styled(sink, left, strlen(left), border, base);
+    begin_row(out, base);
+    emit_styled(out, left, strlen(left), border, base);
     for (int c = 0; c < t->ncols; c++) {
         for (int k = 0; k < w[c] + 2; k++)
-            emit_styled(sink, "\xe2\x94\x80", 3, border, base); /* U+2500 */
-        emit_styled(sink, c == t->ncols - 1 ? right : mid,
+            emit_styled(out, "\xe2\x94\x80", 3, border, base); /* U+2500 */
+        emit_styled(out, c == t->ncols - 1 ? right : mid,
                     strlen(c == t->ncols - 1 ? right : mid), border, base);
     }
-    end_row(sink, base);
+    end_row(out, base);
 }
 
 /* A content row: `│` + (space + aligned field + space) per column,
  * with `│` between columns. Borders Comment; header cells bold; body
  * cells plain (no spans inside cells — D5: tui_utf8_display_width_n does
  * not skip escape sequences, so SGR bytes would count as glyphs). */
-static void emit_table_row(TuiRowSink *sink, const Table *t, const int *w,
+static void emit_table_row(NmRowOut *out, const Table *t, const int *w,
                            const TableRow *r, int is_header, TuiAttr base,
                            NmColorDepth depth)
 {
     TuiAttr border = attr_or(base, nm_attr_table_border(depth));
     TuiAttr cell = is_header ? attr_or(base, nm_attr_table_header()) : base;
-    begin_row(sink, base);
+    begin_row(out, base);
     for (int c = 0; c < t->ncols; c++) {
-        emit_styled(sink, "\xe2\x94\x82", 3, border, base);
-        emit_styled(sink, " ", 1, cell, base);
+        emit_styled(out, "\xe2\x94\x82", 3, border, base);
+        emit_styled(out, " ", 1, cell, base);
         /* The fit IS the field: the bytes to emit and the columns they
          * occupy come from one walk (tui_text_fit), so a cell clipped to
          * an odd budget — the next glyph is wide and a wide glyph is
@@ -887,14 +992,14 @@ static void emit_table_row(TuiRowSink *sink, const Table *t, const int *w,
         int pad = w[c] - cw;
         int lp = t->align[c] == 2 ? pad : t->align[c] == 1 ? pad / 2
                                                            : 0;
-        emit_spaces(sink, lp, cell, base);
+        emit_spaces(out, lp, cell, base);
         if (keep)
-            emit_styled(sink, r->cells[c], keep, cell, base);
-        emit_spaces(sink, pad - lp, cell, base);
-        emit_styled(sink, " ", 1, cell, base);
+            emit_styled(out, r->cells[c], keep, cell, base);
+        emit_spaces(out, pad - lp, cell, base);
+        emit_styled(out, " ", 1, cell, base);
     }
-    emit_styled(sink, "\xe2\x94\x82", 3, border, base);
-    end_row(sink, base);
+    emit_styled(out, "\xe2\x94\x82", 3, border, base);
+    end_row(out, base);
 }
 
 /* Total rendered row count: top + header + separator + body + bottom
@@ -906,10 +1011,10 @@ static int table_total_rows(const Table *t)
 }
 
 /* One empty row under `base` — the separator a block carried. */
-static void emit_empty_row(TuiRowSink *sink, TuiAttr base)
+static void emit_empty_row(NmRowOut *out, TuiAttr base)
 {
-    begin_row(sink, base);
-    end_row(sink, base);
+    begin_row(out, base);
+    end_row(out, base);
 }
 
 /* Render the table, optionally emitting only the last `rows_cap` rows
@@ -917,7 +1022,7 @@ static void emit_empty_row(TuiRowSink *sink, TuiAttr base)
  * the blank line that ended it renders that blank as its own row, so
  * the separator the model wrote survives into the transcript. */
 static void table_render(const Table *t, int width, int rows_cap,
-                         TuiRowSink *sink, TuiAttr base,
+                         NmRowOut *out, TuiAttr base,
                          NmColorDepth depth)
 {
     if (t->nrows <= 0 || t->ncols <= 0)
@@ -931,22 +1036,22 @@ static void table_render(const Table *t, int width, int rows_cap,
     int idx = 0;
 
     if (idx++ >= skip)
-        emit_border(sink, t, w, "\xe2\x94\x8c", "\xe2\x94\xac",
+        emit_border(out, t, w, "\xe2\x94\x8c", "\xe2\x94\xac",
                     "\xe2\x94\x90", base, depth); /* ┌ ┬ ┐ */
     if (idx++ >= skip)
-        emit_table_row(sink, t, w, &t->rows[0], 1, base, depth); /* header */
+        emit_table_row(out, t, w, &t->rows[0], 1, base, depth); /* header */
     if (idx++ >= skip)
-        emit_border(sink, t, w, "\xe2\x94\x9c", "\xe2\x94\xbc",
+        emit_border(out, t, w, "\xe2\x94\x9c", "\xe2\x94\xbc",
                     "\xe2\x94\xa4", base, depth); /* ├ ┼ ┤ */
     for (int r = 1; r < t->nrows; r++, idx++) {
         if (idx >= skip)
-            emit_table_row(sink, t, w, &t->rows[r], 0, base, depth);
+            emit_table_row(out, t, w, &t->rows[r], 0, base, depth);
     }
     if (idx++ >= skip)
-        emit_border(sink, t, w, "\xe2\x94\x94", "\xe2\x94\xb4",
+        emit_border(out, t, w, "\xe2\x94\x94", "\xe2\x94\xb4",
                     "\xe2\x94\x98", base, depth); /* └ ┴ ┘ */
     if (t->trailing_blank && idx >= skip)
-        emit_empty_row(sink, base);
+        emit_empty_row(out, base);
 }
 
 /* ---------------------------------------------------------------- */
@@ -998,7 +1103,7 @@ static NmHighlight *hl_for(const TuiBlock *blk, void *user_data)
  * did not render. The payload itself is NEVER the fallback text —
  * that is the point of the marker. */
 static void render_image_marker(const TuiBlock *blk, const char *text,
-                                size_t len, int width, TuiRowSink *sink,
+                                size_t len, int width, NmRowOut *out,
                                 void *user_data)
 {
     (void)width;
@@ -1067,19 +1172,19 @@ static void render_image_marker(const TuiBlock *blk, const char *text,
     if (n <= (int)sizeof(line) - (6 + 47 + 1))
         snprintf(line + n, sizeof(line) - (size_t)n, " \xe2\x80\x94 %s",
                  reason);
-    emit_lines(line, strlen(line), sink, nm_attr_image_marker(depth), 0,
+    emit_lines(line, strlen(line), out, nm_attr_image_marker(depth), 0,
                depth);
     /* the block carries the blank line that ended it: draw that row
      * too, or the next block glues to the marker */
     if (nm_markdown_trailing_blank(text, len))
-        emit_empty_row(sink, stream_base_attr(blk));
+        emit_empty_row(out, stream_base_attr(blk));
 }
 
 /* The IMAGE block's live representation: exactly one dim row (the
  * payload streams for seconds; the live region must never carry it).
  * Parses the partial line's alt when it is already closed. */
 static void render_image_placeholder(const TuiBlock *live, const char *text,
-                                     size_t len, TuiRowSink *sink)
+                                     size_t len, NmRowOut *out)
 {
     (void)live;
     NmImageRef ref;
@@ -1097,7 +1202,62 @@ static void render_image_placeholder(const TuiBlock *live, const char *text,
     char line[128];
     snprintf(line, sizeof(line), "\xe2\x96\x92 %s \xe2\x80\x94 %s so far",
              alt_len ? alt : "image", size);
-    emit_lines(line, strlen(line), sink, nm_attr_dim(), 0, NM_COLOR_16);
+    emit_lines(line, strlen(line), out, nm_attr_dim(), 0, NM_COLOR_16);
+}
+
+/* ------------------------------------------------------------------ */
+/* The row log                                                         */
+/* ------------------------------------------------------------------ */
+
+void nm_row_log_reset(NmRowLog *log)
+{
+    if (!log)
+        return;
+    log->n_rows = 0;
+    log->overflow = 0;
+}
+
+size_t nm_row_log_row_text(const NmRowLog *log, size_t row, char *out,
+                           size_t cap)
+{
+    if (!log || row >= log->n_rows || !out || cap == 0)
+        return 0;
+    const NmRowLogRow *r = &log->row[row];
+    size_t o = 0;
+    for (size_t i = 0; i < r->n_runs; i++) {
+        const NmRowRun *run = &r->run[i];
+        if (run->len == 0)
+            continue; /* a bare attr: no text of its own */
+        size_t n = run->len < NM_ROW_LOG_TEXT ? run->len : NM_ROW_LOG_TEXT;
+        for (size_t k = 0; k < n && o + 1 < cap; k++)
+            out[o++] = run->text[k];
+    }
+    out[o] = '\0';
+    return o;
+}
+
+int nm_row_log_find(const NmRowLog *log, const char *needle)
+{
+    if (!log || !needle)
+        return -1;
+    char row[4096];
+    for (size_t i = 0; i < log->n_rows; i++) {
+        nm_row_log_row_text(log, i, row, sizeof(row));
+        if (strstr(row, needle))
+            return (int)i;
+    }
+    return -1;
+}
+
+int nm_row_log_has_attr(const NmRowLog *log, size_t row, TuiAttr attr)
+{
+    if (!log || row >= log->n_rows)
+        return 0;
+    const NmRowLogRow *r = &log->row[row];
+    for (size_t i = 0; i < r->n_runs; i++)
+        if (nm_attr_equal(r->run[i].attr, attr))
+            return 1;
+    return 0;
 }
 
 void nm_markdown_render_block(const TuiBlock *blk, const char *text,
@@ -1106,6 +1266,9 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
 {
     if (!blk || !sink)
         return;
+    const NmMarkdownRenderState *rs = user_data;
+    NmRowOut o = { sink, rs ? rs->log : NULL, nm_attr_plain(), 0 };
+    NmRowOut *out = &o;
     TuiAttr base = stream_base_attr(blk);
     NmColorDepth depth = render_depth(user_data);
     switch (blk->kind) {
@@ -1113,13 +1276,13 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
     {
         Table t;
         if (table_parse(text, len, &t))
-            table_render(&t, width, 0, sink, base, depth);
+            table_render(&t, width, 0, out, base, depth);
         else
-            emit_lines(text, len, sink, base, 1, depth);
+            emit_lines(text, len, out, base, 1, depth);
         break;
     }
     case TUI_BLOCK_QUOTE:
-        emit_quote_lines(text, len, sink, base, depth);
+        emit_quote_lines(text, len, out, base, depth);
         break;
     case TUI_BLOCK_HEADING:
     {
@@ -1133,9 +1296,9 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
                         base, heading_attr(heading_level(text + start,
                                                          i - start),
                                            depth));
-                    emit_heading_line(text + start, i - start, sink, ha, depth);
+                    emit_heading_line(text + start, i - start, out, ha, depth);
                 } else {
-                    end_row(sink, base);
+                    end_row(out, base);
                 }
                 start = i + 1;
             }
@@ -1149,10 +1312,10 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
         for (size_t i = 0; i <= len; i++) {
             if (i == len || text[i] == '\n') {
                 if (i > start)
-                    emit_list_line(text + start, i - start, sink, base,
+                    emit_list_line(text + start, i - start, out, base,
                                    marker, depth);
                 else
-                    end_row(sink, base);
+                    end_row(out, base);
                 start = i + 1;
             }
         }
@@ -1165,10 +1328,10 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
         for (size_t i = 0; i <= len; i++) {
             if (i == len || text[i] == '\n') {
                 if (i > start)
-                    emit_fence_line(text + start, i - start, sink, base, hl,
+                    emit_fence_line(text + start, i - start, out, base, hl,
                                     depth);
                 else
-                    end_row(sink, base);
+                    end_row(out, base);
                 start = i + 1;
             }
         }
@@ -1178,10 +1341,10 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
     case TUI_BLOCK_FENCE_PLAIN:
     case TUI_BLOCK_RAW:
     default:
-        emit_lines(text, len, sink, base, 1, depth);
+        emit_lines(text, len, out, base, 1, depth);
         break;
     case TUI_BLOCK_IMAGE:
-        render_image_marker(blk, text, len, width, sink, user_data);
+        render_image_marker(blk, text, len, width, out, user_data);
         break;
     }
 }
@@ -1192,16 +1355,19 @@ void nm_markdown_render_live(const TuiBlock *live, const char *text,
 {
     if (!live || !sink)
         return;
+    const NmMarkdownRenderState *rs = user_data;
+    NmRowOut o = { sink, rs ? rs->log : NULL, nm_attr_plain(), 0 };
+    NmRowOut *out = &o;
     /* Only block-granular kinds have a LIVE block; line/byte kinds are
      * painted by nacre itself. Table and IMAGE are the two. */
     if (live->kind == TUI_BLOCK_IMAGE) {
-        render_image_placeholder(live, text, len, sink);
+        render_image_placeholder(live, text, len, out);
         return;
     }
     if (live->kind != TUI_BLOCK_TABLE)
         return;
     Table t;
     if (table_parse(text, len, &t))
-        table_render(&t, width, rows_cap, sink, stream_base_attr(live),
+        table_render(&t, width, rows_cap, out, stream_base_attr(live),
                      render_depth(user_data));
 }

@@ -403,6 +403,22 @@ static inline TuiAttr nm_attr_plain(void)
     return a;
 }
 
+/* Are two attrs the same DECLARATION? Field-wise, with TUI_COLOR_NONE
+ * (what nm_attr_plain's zeroed struct means) equal to itself: this is
+ * the comparison a test makes when the subject is the attribute the
+ * renderer named, not the SGR it became. */
+static inline int nm_attr_equal(TuiAttr a, TuiAttr b)
+{
+    return a.bold == b.bold && a.dim == b.dim && a.italic == b.italic &&
+           a.underline == b.underline && a.strikethrough == b.strikethrough &&
+           a.fg.type == b.fg.type &&
+           (a.fg.type == TUI_COLOR_NONE ||
+            memcmp(&a.fg.v, &b.fg.v, sizeof(a.fg.v)) == 0) &&
+           a.bg.type == b.bg.type &&
+           (a.bg.type == TUI_COLOR_NONE ||
+            memcmp(&a.bg.v, &b.bg.v, sizeof(a.bg.v)) == 0);
+}
+
 /* One row attribute with a foreground. The TuiColor carries the TIER
  * (see nm_color_pick), so a renderer never has to know which of the
  * spec's two tables the terminal can show; TUI_COLOR_NONE — what

@@ -38,7 +38,8 @@
 #include <nacre/runtime.h>
 
 #include "agent.h"
-#include "colors.h" /* NmColorDepth — the tier the app resolves */
+#include "colors.h"          /* NmColorDepth — the tier the app resolves */
+#include "markdown_render.h" /* NmMarkdownRenderState (the row log) */
 #include "provider.h"
 #include "tools.h"
 #include "transport.h"
@@ -214,5 +215,12 @@ TuiTranscript *nm_chat_app_transcript(NmChatApp *app);
 /* Bytes currently buffered in the streaming tail (live-region
  * content, not yet complete lines). Test/introspection seam. */
 size_t nm_chat_app_tail_len(const NmChatApp *app);
+
+/* The markdown renderer's state — and through it the row LOG, the record
+ * of what the renderer asked nacre to draw. A test switches `log` on to
+ * assert the DECLARATION ("the reasoning row carries dim") instead of
+ * reading back the SGR nacre produced for it, which is nacre's guarantee
+ * and nacre's tests. Borrowed; NULL-safe. */
+NmMarkdownRenderState *nm_chat_app_render_state(NmChatApp *app);
 
 #endif // NM_CHAT_APP_H

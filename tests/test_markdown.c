@@ -1556,6 +1556,128 @@ static void test_live_table_on_reasoning_carries_dim(void)
     h_free(h);
 }
 
+/* ------------------------------------------------------------------ */
+/* The row log: what the renderer ASKED for                            */
+/* ------------------------------------------------------------------ */
+
+/* A logging harness: the same renderer pair, with the state's row log
+ * switched on. Nothing about the painting changes — the log is written
+ * on the way past — so the bytes and the calls can be compared. */
+static NmRowLog g_log;
+
+static H *h_new_render_log(size_t n_streams)
+{
+    H *h = calloc(1, sizeof(*h));
+    if (!h)
+        return NULL;
+    h->text = malloc(OUT_CAP);
+    h->out = tmpfile();
+
+    static NmMarkdown ms[2];
+    static NmMarkdownRenderState rs;
+    nm_markdown_render_state_init(&rs);
+    rs.depth = NM_COLOR_16;
+    memset(&g_log, 0, sizeof(g_log));
+    rs.log = &g_log;
+    static const TuiStreamSpec streams[2] = { { "content", NULL },
+                                              { "reasoning", NULL } };
+    static const TuiClassifier *classifiers[2];
+    for (size_t i = 0; i < n_streams; i++) {
+        nm_markdown_init(&ms[i]);
+        classifiers[i] = nm_markdown_classifier(&ms[i]);
+    }
+    TuiTranscriptConfig cfg = {
+        .render_block = nm_markdown_render_block,
+        .render_live = nm_markdown_render_live,
+        .streams = streams,
+        .classifiers = classifiers,
+        .n_streams = n_streams,
+        .user_data = &rs,
+    };
+    h->t = tui_transcript_create(&cfg);
+    if (!h->text || !h->out || !h->t) {
+        if (h->t)
+            tui_transcript_free(h->t);
+        if (h->out)
+            fclose(h->out);
+        free(h->text);
+        free(h);
+        return NULL;
+    }
+    TuiRuntimeConfig rcfg = { .raw_mode = 0, .output = h->out };
+    h->rt = tui_runtime_create((TuiComponent *)tui_transcript_component(h->t),
+                               h->t, &rcfg);
+    if (!h->rt) {
+        tui_transcript_free(h->t);
+        fclose(h->out);
+        free(h->text);
+        free(h);
+        return NULL;
+    }
+    tui_runtime_set_transcript(h->rt, h->t);
+    tui_runtime_send(h->rt, tui_msg_window_size(60, 10));
+    return h;
+}
+
+/* Reasoning is DIM because the renderer asks for nm_attr_dim() — that is
+ * the assertion. The SGR it becomes is nacre's guarantee (nacre's own
+ * test_markdown_render holds it), so nothing here reads a byte back.
+ * The contrast proves the log is not simply "everything is dim": the
+ * same round on the content stream asks for no such attr. */
+static void test_row_log_records_the_reasoning_dim(void)
+{
+    H *h = h_new_render_log(2);
+    ASSERT_NOT_NULL(h);
+    nm_row_log_reset(&g_log);
+    h_send(h, tui_msg_stream_delta(1, "weighing options\n\n", 18));
+    h_flush(h);
+    int at = nm_row_log_find(&g_log, "weighing options");
+    ASSERT_TRUE(at >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)at, nm_attr_dim()));
+    h_free(h);
+
+    /* The same text on the CONTENT stream: no dim anywhere on the row. */
+    H *h2 = h_new_render_log(2);
+    ASSERT_NOT_NULL(h2);
+    nm_row_log_reset(&g_log);
+    h_send(h2, tui_msg_stream_delta(0, "weighing options\n\n", 18));
+    h_flush(h2);
+    at = nm_row_log_find(&g_log, "weighing options");
+    ASSERT_TRUE(at >= 0);
+    ASSERT_FALSE(nm_row_log_has_attr(&g_log, (size_t)at, nm_attr_dim()));
+    h_free(h2);
+}
+
+/* A fence body's tokens are asked for under their ROLE: the keyword run
+ * carries nm_attr_hl_keyword's attr, the number run nm_attr_hl_number's,
+ * in the tier the state pinned. Again: the roles are the assertion; the
+ * palette indices they become are nacre's business. */
+static void test_row_log_records_token_roles(void)
+{
+    H *h = h_new_render_log(1);
+    ASSERT_NOT_NULL(h);
+    nm_row_log_reset(&g_log);
+    h_send(h, tui_msg_stream_delta(0, "```c\n", 5));
+    h_send(h, tui_msg_stream_delta(0, "int x = 42;\n", 12));
+    h_send(h, tui_msg_stream_delta(0, "```\n", 4));
+    h_flush(h);
+
+    int kw = nm_row_log_find(&g_log, "int");
+    ASSERT_TRUE(kw >= 0);
+    /* The keyword run is its own run, so the row carries the role
+     * without the whole line being painted that way. */
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)kw,
+                                    nm_attr_hl_keyword(NM_COLOR_16)));
+    int num = nm_row_log_find(&g_log, "42");
+    ASSERT_TRUE(num >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)num,
+                                    nm_attr_hl_number(NM_COLOR_16)));
+    /* ...and the two roles are distinct, so neither check is vacuous. */
+    ASSERT_FALSE(nm_attr_equal(nm_attr_hl_keyword(NM_COLOR_16),
+                               nm_attr_hl_number(NM_COLOR_16)));
+    h_free(h);
+}
+
 static void test_table_header_bold_and_borders_comment(void)
 {
     const char *out = NULL;
@@ -1787,6 +1909,8 @@ int main(void)
     RUN_TEST(test_list_marker_keeps_separating_space);
     RUN_TEST(test_nested_inline_spans_compose);
     RUN_TEST(test_live_table_on_reasoning_carries_dim);
+    RUN_TEST(test_row_log_records_the_reasoning_dim);
+    RUN_TEST(test_row_log_records_token_roles);
     RUN_TEST(test_table_header_bold_and_borders_comment);
     RUN_TEST(test_fence_body_tokens_are_highlighted);
     RUN_TEST(test_fence_block_comment_spans_committed_lines);

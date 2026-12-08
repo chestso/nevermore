@@ -377,6 +377,12 @@ static void pin_color_env(int truecolor)
     }
 }
 
+/* What the renderer asked nacre to draw, for the harness that is live
+ * (see nm_chat_app_render_state). Fixed storage: a test asserts on the
+ * render its own action produced, so it resets first and the log holds
+ * one turn's worth of rows with room to spare. */
+static NmRowLog g_row_log;
+
 /* Create the app + runtime pair wired like main.c does it. Provider
  * defaults to "ollama:local" (static catalog + openai_client wire). */
 static AppHarness *harness_new_full(const char *provider, const char *model,
@@ -423,6 +429,15 @@ static AppHarness *harness_new_full(const char *provider, const char *model,
         return NULL;
     }
     nm_chat_app_set_runtime(h->app, h->rt);
+
+    /* Record what the renderer ASKS nacre to draw (see row_log). The
+     * cost is one pointer test per call; the point is that an assertion
+     * can be about our call rather than about the SGR nacre made of it. */
+    NmMarkdownRenderState *rs = nm_chat_app_render_state(h->app);
+    if (rs) {
+        nm_row_log_reset(&g_row_log);
+        rs->log = &g_row_log;
+    }
     if (base_url)
         nm_chat_app_set_endpoint(h->app, base_url, NULL);
 
@@ -534,7 +549,7 @@ static void harness_wire(AppHarness *h, const char *bytes)
  * test that needs a capability says so by feeding them — nacre's
  * decoder turns them into the profile (its test_terminal_profile owns
  * that grammar), and what the app concludes from the profile is read
- * read from the app's own view() (see app_view). */
+ * from the app's own view() (see app_view). */
 #define TERM_REPLY_ALL "\033_Gi=31;OK\033\\\033[?25u\033[?1;2;4c"
 
 /* What a terminal that speaks only the kitty graphics protocol answers:
@@ -564,7 +579,7 @@ static void harness_probe(AppHarness *h, const char *reply)
 /* Ask the app for the view it would paint right now — the component's
  * own view(), the same function nacre calls. This is the declaration
  * itself, not a byte-scan of what nacre made of it: nothing here reads
- * the terminal's output or the runtime's state. */
+ * the runtime's record or the terminal's output. */
 static TuiView app_view(AppHarness *h, DynamicBuffer *scratch)
 {
     dynamic_buffer_clear(scratch);
@@ -1141,6 +1156,18 @@ static const char *render_frame(AppHarness *h)
     return must((void *)tui_runtime_render(h->rt));
 }
 
+/* Forget the recorded rows, so the next assertion is about the next
+ * render. A caller first checks row_log_ok(): a truncated log would turn
+ * "no such row" into a silent pass. */
+static NmRowLog *row_log_reset(void)
+{
+    nm_row_log_reset(&g_row_log);
+    return &g_row_log;
+}
+
+/* Did the whole render fit? Checked before trusting a "not found". */
+static int row_log_ok(void) { return g_row_log.overflow == 0; }
+
 static char *span_bytes(TuiColor color, const char *text)
 {
     TuiStyle s = tui_style_foreground(tui_style_new(), color);
@@ -1376,6 +1403,40 @@ static int frame_row_follows(const char *frame, const char *above,
     int ok = a >= 0 && b == a + 1;
     frame_rows_free(&f);
     return ok;
+}
+
+/* Does an SGR parameter list in [from, to) carry `param`? The SUBJECT is
+ * the attribute, not its spelling: nacre's row-attr encoder composes a
+ * leading reset (`ESC[0;2m` for dim) while its style renderer does not
+ * (`ESC[2m`), and both mean "dim". Reading the parameter list is what
+ * lets an assertion say "the reasoning row DIMS" without re-implementing
+ * either encoder, and without the substring false-positive a bare ";2"
+ * needle gives on every truecolor sequence. */
+static int sgr_param_in(const char *from, const char *to, int param)
+{
+    for (const char *p = from; (p = strstr(p, "\033[")) != NULL && p < to;
+         p += 2) {
+        const char *q = p + 2;
+        long v = 0;
+        int have = 0;
+        while (*q && *q != 'm') {
+            if (*q == ';') {
+                if (have && v == param)
+                    return 1;
+                v = 0;
+                have = 0;
+            } else if (*q >= '0' && *q <= '9') {
+                v = v * 10 + (*q - '0');
+                have = 1;
+            } else {
+                break; /* not a plain SGR */
+            }
+            q++;
+        }
+        if (*q == 'm' && have && v == param)
+            return 1;
+    }
+    return 0;
 }
 
 /* Does any SGR sequence in `s` set a BACKGROUND? The background spellings
@@ -2268,14 +2329,13 @@ static const GaugeCase gauge_cases[] = {
                                       .tier = 2 },
                                     { 0 } } },
 
-    /* The output marker's colour is the TIER's business, and the two
-     * rows below are the same canned round on both: a 16-color terminal
-     * gets the spec's ANSI palette INDEX (a `36` SGR, never a 24-bit
-     * sequence — the whole reason the tier exists) and a truecolor one
-     * the spec's Cyan hex. The two are the same colour under Dracula's
-     * own palette (the spec's AnsiCyan is #8BE9FD, Cyan's own value),
-     * which is what makes the 16-color rendering an EXACT one rather
-     * than a nearest-neighbour guess at a hex. */
+    /* The output marker's colour resolves in the TIER, and the two rows
+     * below are the same canned round on both terminals: a 16-color one
+     * must carry no 24-bit sequence at all, a truecolor one must. That
+     * is the app's decision (the tier it resolved). WHICH colour the
+     * marker carries is the gauge's, asserted a few lines up by
+     * gauge_bytes, which derives the span from nm_color_gauge_output()
+     * — so no palette index or hex is spelled here. */
     { .provider = "openrouter",
       .model = "openai/gpt-oss-120b",
       .n_rounds = 1,
@@ -2286,8 +2346,7 @@ static const GaugeCase gauge_cases[] = {
                                              "5 ",
                                       .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
                                               "50.0% ",
-                                      .frame_has = "\033[36m",
-                                      .absent = "\033[38;2;139;233;253m" },
+                                      .absent = "38;2;" },
                                     { 0 } } },
     { .provider = "openrouter",
       .model = "openai/gpt-oss-120b",
@@ -2300,7 +2359,7 @@ static const GaugeCase gauge_cases[] = {
                                              "5 ",
                                       .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
                                               "50.0% ",
-                                      .frame_has = "\033[38;2;139;233;253m" },
+                                      .frame_has = "38;2;" },
                                     { 0 } } },
 };
 
@@ -3974,6 +4033,7 @@ static void test_reasoning_prints_before_answer(void)
 
     AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
+    row_log_reset();
     harness_submit(h, "think");
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
@@ -3985,14 +4045,21 @@ static void test_reasoning_prints_before_answer(void)
     const char *reason = strstr(out, "weighing options");
     const char *answer = strstr(out, "the answer");
     ASSERT_TRUE(reason < answer);
-    /* Reasoning is dim (exact composed sequence; a bare ";2" needle
-     * false-positives on every truecolor sequence). */
-    const char *dim = strstr(out, "\x1b[0;2m");
-    ASSERT_NOT_NULL(dim);
-    ASSERT_TRUE(dim < reason);
-    /* The answer itself carries no dim. */
-    const char *answer_dim = strstr(answer, "\x1b[0;2m");
-    ASSERT_TRUE(answer_dim == NULL || answer_dim > answer + 12);
+    /* Reasoning is DIM. The subject is the ASK — the app asked for
+     * nm_attr_dim() on that row — read from the renderer's row log. What
+     * nacre paints for dim is nacre's guarantee (its own test_markdown
+     * holds it), so nothing here reads the SGR back. */
+    ASSERT_TRUE(row_log_ok());
+    int dim_row = nm_row_log_find(&g_row_log, "weighing options");
+    ASSERT_TRUE(dim_row >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)dim_row,
+                                    nm_attr_dim()));
+    /* The answer's row is not: the dim is the stream's, not the app's
+     * whole output. */
+    int plain_row = nm_row_log_find(&g_row_log, "the answer");
+    ASSERT_TRUE(plain_row >= 0);
+    ASSERT_FALSE(nm_row_log_has_attr(&g_row_log, (size_t)plain_row,
+                                     nm_attr_dim()));
     /* No staircasing. */
     for (const char *p = out; *p; p++)
         ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
@@ -4064,16 +4131,27 @@ static void test_separator_between_reasoning_and_answer(void)
 
     AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
 
+    row_log_reset();
     harness_submit(h, "why");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
-    /* Reasoning, one blank, answer, one blank — never doubled. The
-     * reasoning row is dim, so its SGR reset precedes the terminator
-     * (D8); the answer row is plain. */
-    ASSERT_TRUE(strstr(out, "weighing options\x1b[0m\r\n\r\n") != NULL);
+    /* Reasoning, one blank, answer, one blank — never doubled. */
     ASSERT_TRUE(strstr(out, "final words\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "final words\r\n\r\n\r\n") == NULL);
+
+    /* D8: the dim is restored BEFORE the row ends, so it cannot bleed
+     * into the next row or the input. That is an order of our own calls,
+     * so the row log answers it directly — no SGR is read, in either
+     * direction. */
+    ASSERT_TRUE(row_log_ok());
+    int dim = nm_row_log_find(&g_row_log, "weighing options");
+    ASSERT_TRUE(dim >= 0);
+    const NmRowLogRow *row = &g_row_log.row[dim];
+    ASSERT_TRUE(row->n_runs > 0);
+    const NmRowRun *last = &row->run[row->n_runs - 1];
+    ASSERT_TRUE(last->len == 0); /* the reset carries no text */
+    ASSERT_TRUE(nm_attr_equal(last->attr, nm_attr_plain()));
 }
 
 static void test_separator_collapses_trailing_blank_lines(void)
@@ -5526,6 +5604,7 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
+    row_log_reset();
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "```c\n", NULL, 0, NULL);
     tui_runtime_flush(h->rt);
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "int x = 42;\n", NULL, 0, NULL);
@@ -5533,11 +5612,19 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "```\n", NULL, 0, NULL);
     tui_runtime_flush(h->rt);
 
-    const char *out = harness_read(h);
-    /* keyword Pink #FF79C6 = 255;121;198 */
-    ASSERT_TRUE(strstr(out, "\x1b[0;38;2;255;121;198mint") != NULL);
-    /* number Orange #FFB86C = 255;184;108 */
-    ASSERT_TRUE(strstr(out, "\x1b[0;38;2;255;184;108m42") != NULL);
+    harness_read(h); /* drain, so the next read is the 16-color turn's */
+    /* The token's style is the ROLE the renderer declares (keyword Pink,
+     * number Orange), resolved in the truecolor tier the harness pinned;
+     * the sequence nacre emits for it is nacre's to spell. */
+    ASSERT_TRUE(row_log_ok());
+    int kw = nm_row_log_find(&g_row_log, "int");
+    ASSERT_TRUE(kw >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)kw,
+                                    nm_attr_hl_keyword(NM_COLOR_RGB)));
+    int num = nm_row_log_find(&g_row_log, "42");
+    ASSERT_TRUE(num >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)num,
+                                    nm_attr_hl_number(NM_COLOR_RGB)));
 
     harness_free(h);
 
@@ -5548,6 +5635,7 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     tui_runtime_drain(h16->rt);
     tui_runtime_flush(h16->rt);
 
+    row_log_reset();
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "```c\n", NULL, 0, NULL);
     tui_runtime_flush(h16->rt);
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "int x = 42;\n", NULL, 0, NULL);
@@ -5555,12 +5643,23 @@ static void test_fence_body_tokens_highlighted_through_app(void)
     nm_chat_app_on_delta(NM_STREAM_CONTENT, "```\n", NULL, 0, NULL);
     tui_runtime_flush(h16->rt);
 
-    out = harness_read(h16);
-    /* keyword Pink -> AnsiMagenta (5) -> SGR 35 */
-    ASSERT_TRUE(strstr(out, "\x1b[0;35mint") != NULL);
-    /* number Orange -> AnsiBrightYellow (11) -> SGR 93 */
-    ASSERT_TRUE(strstr(out, "\x1b[0;93m42") != NULL);
-    ASSERT_TRUE(strstr(out, "38;2;") == NULL);
+    harness_read(h16);
+    /* The same roles in the 16-color tier: the app resolved the tier, so
+     * the colours it ASKED for are the palette's — an ANSI16 TuiColor,
+     * never an RGB one. That is our decision, and it is what makes "a
+     * 16-color terminal never sees 24-bit" true without asserting it
+     * about nacre's encoder. */
+    ASSERT_TRUE(row_log_ok());
+    kw = nm_row_log_find(&g_row_log, "int");
+    ASSERT_TRUE(kw >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)kw,
+                                    nm_attr_hl_keyword(NM_COLOR_16)));
+    num = nm_row_log_find(&g_row_log, "42");
+    ASSERT_TRUE(num >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)num,
+                                    nm_attr_hl_number(NM_COLOR_16)));
+    ASSERT_TRUE(nm_attr_hl_keyword(NM_COLOR_16).fg.type == TUI_COLOR_ANSI16);
+    ASSERT_TRUE(nm_attr_hl_number(NM_COLOR_16).fg.type == TUI_COLOR_ANSI16);
 }
 
 /* Phase-sequential reasoning then content: both commit, in that order,
@@ -7762,7 +7861,15 @@ static void test_img_pending_dropped_on_provider_switch(void)
 }
 
 /* Count the kitty APC transmissions in the harness output (one per
- * rendered image). */
+ * rendered image).
+ *
+ * The spelling scanned here is NACRE's (its image encoder), and it is
+ * the one piece of this file's byte-reading that has no declaration-side
+ * seam yet: nacre's test_stream.c pins the exact APC/OSC/DCS spelling
+ * once, so what these counts add is "how many images reached the
+ * terminal" — the app's decision. The row-sink capture (nacre's TODO,
+ * streaming-transcript section) will report a TuiImageSpec per image and
+ * retire this scan. */
 static size_t count_image_apc(const char *out)
 {
     size_t n = 0;
@@ -9419,24 +9526,36 @@ static const char *mfx_build(void)
     return g_mfx;
 }
 
-/* The bytes the prompt painted with the underline style: the run after
- * the first underline SGR that starts at the '@', up to the next SGR.
- * Returns 0 when no mention is underlined. */
+/* The text the prompt painted with the MENTION style: the run after the
+ * first SGR that both underlines (parameter 4) and opens the '@', up to
+ * the next SGR. Returns 0 when no mention is underlined.
+ *
+ * The subject is the style the app declares (mention_style:
+ * tui_style_underline), read from its parameter list — how nacre
+ * composes that into bytes (a bare `ESC[4m` today, a reset-prefixed one
+ * tomorrow) is nacre's business. */
 static int mention_underline_run(const char *frame, char *out, size_t cap)
 {
-    const char *at = strstr(frame, "\x1b[4m@");
-    if (!at)
-        return 0;
-    at += 4;
-    const char *end = strstr(at, "\x1b[");
-    if (!end)
-        return 0;
-    size_t n = (size_t)(end - at);
-    if (n >= cap)
-        n = cap - 1;
-    memcpy(out, at, n);
-    out[n] = '\0';
-    return 1;
+    for (const char *p = frame; (p = strstr(p, "\033[")) != NULL; p += 2) {
+        const char *e = p + 2;
+        while (*e && *e != 'm')
+            e++;
+        if (*e != 'm' || e[1] != '@')
+            continue;
+        if (!sgr_param_in(p, e + 1, 4)) /* underline */
+            continue;
+        const char *at = e + 1;
+        const char *end = strstr(at, "\033[");
+        if (!end)
+            return 0;
+        size_t n = (size_t)(end - at);
+        if (n >= cap)
+            n = cap - 1;
+        memcpy(out, at, n);
+        out[n] = '\0';
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -9643,7 +9762,7 @@ static const MentionCase mention_cases[] = {
     /* A resolved mention is underlined; one that does not resolve is
      * not, and the picker says so instead of vanishing. */
     { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" },
-                                      { M_FRAME, "\x1b[4m@" },
+                                      { M_UNDERLINE, "@%s/alpha.c" },
                                       { M_NO_FRAME, "pick" },
                                       { M_INPUT, "see @%s/alpha.c" },
                                       { M_INT, NULL },
@@ -9862,7 +9981,12 @@ static void test_mention_submit_sends_a_note(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_UP, 0, 0));
     tui_runtime_flush(h->rt);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), text);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "\x1b[4m@") != NULL);
+    /* The first resolved mention carries the style; the recalled line
+     * may hold several, so the run is one of its tokens. */
+    char run[256];
+    ASSERT_TRUE(mention_underline_run(tui_runtime_render(h->rt), run, sizeof(run)));
+    ASSERT_TRUE(run[0] == '@');
+    ASSERT_NOT_NULL(strstr(text, run));
     ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
 }
 
