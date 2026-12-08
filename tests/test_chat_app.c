@@ -482,6 +482,22 @@ static AppHarness *harness_new_rgb(const char *provider, const char *model,
     return harness_must(harness_new_full(provider, model, base_url, 1));
 }
 
+/* The scripted pump and the app that talks to it are one conversation:
+ * start the rounds a test scripted and build the harness on the pump's
+ * port. The caller keeps `sc` -- it is the wire evidence (greq(sc.ts))
+ * and the port, until chat_server_stop frees both. A pump that cannot
+ * bind ends the run: nothing after it can say anything, the same rule
+ * harness_must applies to a harness that cannot be built. */
+static AppHarness *script_harness(struct ServerScript *sc, const char *provider,
+                                  const char *model)
+{
+    if (!chat_server_start(sc)) {
+        fprintf(stderr, "  FATAL: the canned server did not start\n");
+        exit(1);
+    }
+    return harness_new_port(provider, model, sc->port);
+}
+
 /* Type a string into the textinput (plain chars); each key is sent
  * through the runtime like the event loop would, flushing after
  * (the stdin-ready branch flushes each iteration). */
@@ -1154,13 +1170,6 @@ static char *gauge_bytes(TuiColor tier, const char *counts, const char *out,
     return row;
 }
 
-/* The same, on the row at rest (the gauge's tier is Comment). */
-static char *gauge_bytes_rest(const char *counts, const char *out,
-                              const char *rate, NmColorDepth depth)
-{
-    return gauge_bytes(nm_color_gauge(depth), counts, out, rate, depth);
-}
-
 /* The harness's identity for a provider/model pair: the ONE spelling the
  * status row's right block and the startup banner share. */
 #define IDENT(p, m) p " \xc2\xb7 " m
@@ -1352,9 +1361,7 @@ static void test_submit_echoes_and_prints_answer(void)
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"Hello world\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hi there");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
@@ -1399,9 +1406,7 @@ static void test_delta_line_continuation_is_preserved(void)
         "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "continue");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -1429,9 +1434,7 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
      * STREAMING state with an empty tail ("thinking"). */
     sc.sse[0] = "";
     sc.stall_at_end = 1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hello");
     /* One step: this round never sends a payload, so the payload-wait
@@ -1616,9 +1619,7 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     script_init(&sc, 1);
     sc.sse[0] = "";
     sc.stall_at_end = 1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hello");
     harness_single_step(h);
@@ -1672,9 +1673,7 @@ static void test_spinner_clears_when_round_completes(void)
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hi");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
@@ -1737,9 +1736,7 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
         "data: {\"choices\":[{\"delta\":{\"content\":\"streaming tail "
         "without newline yet\"}}]}\n\n";
     sc.stall_at_end = 1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
     /* The startup preflight note (a keyed provider with no key) is a
      * committed unit from BEFORE the stream: baseline it. */
     unsigned committed0 =
@@ -3526,9 +3523,7 @@ static void test_busy_input_gathers_type_ahead(void)
     script_init(&sc, 1);
     sc.sse[0] = ""; /* stalling round: STREAMING with no payload */
     sc.stall_at_end = 1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "first");
     harness_single_step(h);
@@ -3568,9 +3563,7 @@ static void test_cancel_midstream_returns_to_idle(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "stall please");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
@@ -3600,9 +3593,7 @@ static void test_escape_cancels_the_streaming_turn(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes, so we can interrupt */
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "stall please");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
@@ -3723,9 +3714,7 @@ static void test_tick_fires_stream_inactivity_timeout(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = ""; /* stalls: no bytes at all */
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* A short budget for a fast test: the store's `timeout` key, which
      * the live agent resolves at the point of use (no setter to push). */
@@ -4346,9 +4335,7 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "run it");
 
@@ -4417,9 +4404,7 @@ static void test_cancel_during_tool_closes_the_block(void)
         "{\"name\":\"run_command\",\"arguments\":"
         "\"{\\\"cmd\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "run it");
 
@@ -4469,9 +4454,7 @@ static void test_escape_cancels_the_running_tool(void)
         "{\"name\":\"run_command\",\"arguments\":"
         "\"{\\\"cmd\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "run it");
 
@@ -4550,9 +4533,7 @@ static void test_search_tool_yields_to_the_loop(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "find it");
 
@@ -4603,9 +4584,7 @@ static void test_search_tool_cancels_in_flight(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = sse;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "find it");
 
@@ -4652,9 +4631,7 @@ static void test_tool_round_prints_panels(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"edited the file\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "change quick to slow");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -4935,9 +4912,7 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"read both\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "read both files");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -5210,9 +5185,7 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     /* One delta per step (rendezvous), so the mid-stream loop below
      * sees the partial tail grow instead of the whole round at once. */
     sc.paced = 1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* Force the geometry: narrow enough that the partial tail and the
      * completed line both wrap. */
@@ -5387,9 +5360,7 @@ static void test_submit_echoes_once(void)
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "unique-user-line");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -5417,9 +5388,7 @@ static void test_submit_does_not_finalize_status_line(void)
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "unique-user-line");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -7133,9 +7102,7 @@ static void test_interest_dedupes_active_exec_job(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"job up\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "start it");
 
@@ -7483,9 +7450,7 @@ static void test_exec_command_spinner_tier(void)
         "{\"name\":\"exec_command\",\"arguments\":"
         "\"{\\\"cmd\\\":\\\"sleep 30\\\",\\\"yield_time_ms\\\":5000}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
     nm_proc_reset(); /* this test owns the registry */
 
     harness_submit(h, "start the server");
@@ -7666,9 +7631,7 @@ static void test_img_submit_sends_parts_and_echoes(void)
     sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"a test "
                 "image\"}}]}\n\n"
                 "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     const char *path = chat_png_fixture("chat-img-send.png");
     chat_img_cmd(h, path);
@@ -7773,9 +7736,7 @@ static void test_img_attach_shows_the_image_when_supported(void)
     sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"a test "
                 "image\"}}]}\n\n"
                 "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* The terminal answered the kitty query: images are supported. */
     h->rt->probe_state = 3;
@@ -7868,9 +7829,7 @@ static void tool_image_run(const ToolImageCase *c)
     script_init(&sc, 2);
     sc.sse[0] = sse0;
     sc.sse[1] = sse1;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port(c->provider, c->model, sc.port);
+    AppHarness *h = script_harness(&sc, c->provider, c->model);
     if (c->resolve) {
         h->rt->probe_state = 3;
         h->rt->profile.resolved = 1;
@@ -8018,9 +7977,7 @@ static void test_recv_image_renders_through_image_block(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"now blue\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* A graphics terminal: the image renders (kitty APC). Resolve the
      * probe by hand (the tmpfile terminal never answers it). */
@@ -8076,9 +8033,7 @@ static void test_recv_image_marker_on_dumb_terminal(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = sse0;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* Resolved, no graphics. */
     h->rt->probe_state = 3;
@@ -8139,9 +8094,7 @@ static void test_image_save_writes_the_received_image(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = sse0;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* A terminal without graphics: the caption is the image's only
      * name — exactly the case /image save exists for. */
@@ -8216,9 +8169,7 @@ static void test_session_inspects_and_saves(void)
         "think\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\"hi there\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hello agent");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -8707,9 +8658,7 @@ static void test_recv_image_after_text_opens_its_own_block(void)
     struct ServerScript sc;
     script_init(&sc, 1);
     sc.sse[0] = sse0;
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     h->rt->probe_state = 3;
     h->rt->profile.resolved = 1; /* no graphics: the marker is the record */
@@ -9022,9 +8971,7 @@ static void test_load_skill_round_shows_the_body(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "use the reader skill");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -9229,9 +9176,7 @@ static void test_served_notice_prints_and_the_key_gates_it(void)
         "data: {\"choices\":[{\"delta\":{\"content\":\"again\"}}],"
         "\"provider\":\"Azure\",\"service_tier\":\"flex\"}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("openrouter", "openai/gpt-4o-mini", sc.port);
+    AppHarness *h = script_harness(&sc, "openrouter", "openai/gpt-4o-mini");
     NmConfig *cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
 
@@ -9619,9 +9564,7 @@ static void test_mention_submit_sends_a_note(void)
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     char text[1600], head[800], tail[800];
     snprintf(head, sizeof(head),
@@ -9755,9 +9698,7 @@ static void test_shell_line_waits_for_a_running_turn(void)
         "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"content\":\" two\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     harness_submit(h, "hi");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
@@ -9836,9 +9777,7 @@ static void test_shell_exchange_never_reaches_the_wire(void)
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"second answer\"}}]}\n\n"
         "data: [DONE]\n\n";
-    ASSERT_TRUE(chat_server_start(&sc) != NULL);
-
-    AppHarness *h = harness_new_port("ollama:local", "test-model", sc.port);
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
     harness_submit(h, "one");
     ASSERT_EQ(harness_drive(h, 500), 0);
     harness_submit(h, "two");

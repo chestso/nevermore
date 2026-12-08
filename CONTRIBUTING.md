@@ -125,6 +125,16 @@ plain `if`/`return 1`. Exit code 77 marks a missing prerequisite (skip).
   what it loads (the config shadow) fails exact-content asserts. Under Wine the
   PID repeats. **Remove a fixture before writing it** (as `pin_paths` /
   `pin_cfg_paths` do).
+- **Two runs of one binary cannot share `/tmp`.** Some fixtures are FIXED paths
+  (`FIXTURE_PATH`, `SEARCH_FIXTURE_PATH`), not scratch-dir ones, so a second
+  concurrent run of `test_chat_app` rewrites the first's file and both fail in
+  the tool tests with bytes from the other run (`test_tool_round_prints_panels`
+  reads another test's content; `test_search_tool_yields_to_the_loop` loses its
+  needle). A matrix that runs the binary on several trees at once gives each
+  worker its own `/tmp`: `unshare -Ur -m`, then `mount -t tmpfs tmpfs /tmp`,
+  with the trees and any sweep state reached through a bind mount taken
+  BEFORE the swap. Serial runs, and parallel runs of different binaries, are
+  unaffected.
 - **Restore store keys before asserting,** because a failed assert leaks the
   value into later tests.
 - **Catalog caches are process-global** and a failed fetch poisons them, so
