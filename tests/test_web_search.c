@@ -614,8 +614,12 @@ static void test_web_search_deadline_ms_seam(void)
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argc;
+    /* Where THIS binary lives: the worker helper is beside it (see
+     * test_set_prog_path). */
+    test_set_prog_path(argc > 0 ? argv[0] : NULL);
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN); /* writes to closed sockets: EPIPE, not a signal */
 #endif

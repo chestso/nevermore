@@ -22,12 +22,69 @@
 #define TEST_HELPERS_UNUSED
 #endif
 
-/* The worker helper built next to this test binary. Absolute (from the
- * test's startup cwd) because app tests chdir to their scratch dir before
- * spawning a tool. Automake runs tests with cwd = build/tests. */
+/* The test binary's own directory, resolved ABSOLUTE at startup (see
+ * test_set_prog_path). The worker helper is built NEXT TO the binary,
+ * not next to whatever cwd it was launched from — a hand run from
+ * build/ or the repo root must still find it. */
+static TEST_HELPERS_UNUSED char test_prog_dir[4096];
+
+/* Capture where THIS binary lives, from argv[0] — the one string that
+ * tracks the binary instead of the launch. Call it first thing in
+ * main(), before any chdir: a relative argv[0] ("./test_x",
+ * "tests/test_x") is resolved against the startup cwd there, and the
+ * app tests chdir to scratch before their first tool. A slashless
+ * argv[0] (PATH invocation — never how the suite is run) means the
+ * cwd, and a leading-separator one ("/test_x", a binary in the root)
+ * is not a directory prefix at all; both fall back to the cwd. */
+static TEST_HELPERS_UNUSED void test_set_prog_path(const char *argv0)
+{
+    if (!argv0 || !*argv0)
+        return;
+    const char *sep = NULL;
+    for (const char *p = argv0; *p; p++)
+        if (*p == '/' || *p == '\\')
+            sep = p;
+    const char *dir = ".";
+    size_t dlen = 1;
+    if (sep && sep > argv0) {
+        dir = argv0;
+        dlen = (size_t)(sep - argv0);
+    }
+    int absolute = dir[0] == '/' || dir[0] == '\\';
+#ifdef _WIN32
+    absolute = absolute ||
+               (dlen >= 2 && dir[1] == ':' &&
+                ((dir[0] >= 'A' && dir[0] <= 'Z') ||
+                 (dir[0] >= 'a' && dir[0] <= 'z')));
+#endif
+    if (absolute) {
+        snprintf(test_prog_dir, sizeof(test_prog_dir), "%.*s", (int)dlen,
+                 dir);
+        return;
+    }
+    if (!test_getcwd(test_prog_dir, (int)sizeof(test_prog_dir)))
+        return;
+    if (dlen == 1 && dir[0] == '.') /* "./x": the startup cwd is it */
+        return;
+    size_t n = strlen(test_prog_dir);
+    if (n + 1 >= sizeof(test_prog_dir))
+        return;
+    const char *slash =
+        (test_prog_dir[n - 1] == '/' || test_prog_dir[n - 1] == '\\')
+            ? ""
+            : "/";
+    snprintf(test_prog_dir + n, sizeof(test_prog_dir) - n, "%s%.*s",
+             slash, (int)dlen, dir);
+}
+
+/* The worker helper built next to this test binary: resolved from the
+ * binary's own location when test_set_prog_path captured it, and from
+ * the startup cwd otherwise (every binary that never calls it).
+ * Absolute either way, because app tests chdir to their scratch dir
+ * before spawning a tool. */
 static TEST_HELPERS_UNUSED int test_worker_path(char *out, size_t cap)
 {
-    if (!out || cap < 32 || !test_getcwd(out, (int)cap))
+    if (!out || cap < 32)
         return -1;
     const char *name =
 #ifdef _WIN32
@@ -35,6 +92,10 @@ static TEST_HELPERS_UNUSED int test_worker_path(char *out, size_t cap)
 #else
         "/test_tool_worker";
 #endif
+    if (test_prog_dir[0])
+        snprintf(out, cap, "%s", test_prog_dir);
+    else if (!test_getcwd(out, (int)cap))
+        return -1;
     size_t n = strlen(out);
     if (n + strlen(name) + 1 > cap)
         return -1;

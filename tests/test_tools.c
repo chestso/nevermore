@@ -107,8 +107,9 @@ static char *scratch_in(const char *dir, const char *name)
     return p;
 }
 
-/* The worker-backed tools spawn the helper built next to this binary.
- * Automake runs tests with the build/tests directory as cwd. */
+/* The worker-backed tools spawn the helper built next to this binary;
+ * test_set_prog_path (main) captured the binary's own directory, so
+ * the launch cwd does not matter. */
 static void set_worker_env(void)
 {
     char path[4096];
@@ -5513,8 +5514,12 @@ static void test_schema_json_hooked_tools_last(void)
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argc;
+    /* Where THIS binary lives: the worker helper is beside it (see
+     * test_set_prog_path). */
+    test_set_prog_path(argc > 0 ? argv[0] : NULL);
     printf("test_tools:\n");
     set_worker_env();
     g_cfg = nm_config_new();

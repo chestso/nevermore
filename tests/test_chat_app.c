@@ -10207,8 +10207,12 @@ static void test_shell_exchange_never_reaches_the_wire(void)
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argc;
+    /* Where THIS binary lives: the worker helper is beside it, and the
+     * app tests chdir to scratch before their first tool. */
+    test_set_prog_path(argc > 0 ? argv[0] : NULL);
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN); /* writes to closed sockets: EPIPE, not a signal */
 #endif
@@ -10217,7 +10221,7 @@ int main(void)
         return 1;
     }
     /* Worker-backed tools spawn the helper built next to this binary.
-     * Absolute: the app tests chdir to scratch before their first tool. */
+     * Absolute: test_set_prog_path resolved the directory above. */
     {
         char wpath[4096];
         if (test_worker_path(wpath, sizeof(wpath)) == 0)
