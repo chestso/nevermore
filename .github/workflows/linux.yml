@@ -210,14 +210,15 @@ jobs:
           # pure function of it, and render_mode alone decides the screen
           # buffer (`alt_screen` is DELETED — an inline frame exits the
           # alternate buffer, and a frame that declares nothing gets it).
-          # v0.14.1 is the pin's reason: the inline plan owns the frame's
-          # row-0 carriage return, so textinput and statusline open their
-          # rows with EL alone — and the composer stopped writing that
-          # carriage return itself. Emitted bytes are unchanged (the CR
-          # changed owner, not value), so an older nacre is a frame with
-          # no column-0 anchor rather than a crash; configure's floor
-          # names it.
-          ref: v0.14.1
+          # v0.15.0 is the pin's reason: tui_runtime_last_view() reports
+          # what the app DECLARED on the last painted frame, and
+          # tui_runtime_probe_settle() lets a host end the capability
+          # probe with the replies it fed itself (probe_timeout_ms
+          # negative arms no deadline). The test suite asserts its own
+          # policy through those instead of grepping the escape bytes
+          # nacre emits for it; an older nacre fails to compile, which is
+          # the intended signal — configure's floor names it.
+          ref: v0.15.0
           path: nacre
           fetch-depth: 0
 
@@ -351,7 +352,7 @@ jobs:
           # nacre.pc is a hard error, so a tarball job cannot skip the
           # dependency it does not compile. The tag is the one the linux
           # build job's note explains.
-          ref: v0.14.1
+          ref: v0.15.0
           path: nacre
           fetch-depth: 0
 

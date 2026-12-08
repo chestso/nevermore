@@ -408,6 +408,13 @@ static AppHarness *harness_new_full(const char *provider, const char *model,
     TuiRuntimeConfig cfg = {
         .raw_mode = 0,
         .output = h->out,
+        /* The probe arms no deadline (nacre's negative value): the
+         * tmpfile terminal answers nothing on its own, and a test must
+         * not resolve a verdict it is about to feed — nor spend 250 ms
+         * of wall clock on one. harness_probe feeds the reply and then
+         * settles; a harness that never probes is settled by whatever
+         * asks for a verdict (the commit gate's ensure). */
+        .probe_timeout_ms = -1,
     };
     h->rt = tui_runtime_create(
         (TuiComponent *)nm_chat_app_component(h->app), h->app, &cfg);
@@ -508,23 +515,78 @@ static void harness_type(AppHarness *h, const char *s)
     }
 }
 
-/* Feed raw terminal bytes through the input parser and into the runtime,
- * the way the event loop's read does — the wire is the parser's input,
- * so a test about an ENCODING (a kitty CSI u key) starts here. */
+/* Feed raw terminal bytes the way the event loop's read does: through
+ * the RUNTIME's own parser. The parser matters, not just the bytes — a
+ * capability reply is parked there and only there, because that is the
+ * parser the probe claimed replies on; a local one would parse the
+ * reply as unknown input and drop it, which is the difference between
+ * "the terminal answered" and "the terminal was silent". */
 static void harness_wire(AppHarness *h, const char *bytes)
 {
-    TuiInputParser *p = tui_input_parser_create();
-    if (!p)
-        return;
-    TuiMsg msgs[8];
-    int n = tui_input_parser_parse(p, (const unsigned char *)bytes,
-                                   strlen(bytes), msgs, 8);
-    for (int i = 0; i < n; i++) {
-        tui_runtime_send(h->rt, msgs[i]);
-        tui_runtime_flush(h->rt);
-    }
-    tui_input_parser_free(p);
+    tui_runtime_process_input(h->rt, (const unsigned char *)bytes,
+                              strlen(bytes));
+    tui_runtime_flush(h->rt);
 }
+
+/* What a terminal that speaks everything this app can use answers the
+ * startup probe with: the kitty graphics ack, the keyboard-flags reply
+ * (1 | 8 | 16 = 25) and a DA1. These are the TERMINAL's bytes, so a
+ * test that needs a capability says so by feeding them — nacre's
+ * decoder turns them into the profile (its test_terminal_profile owns
+ * that grammar), and what the app concludes from the profile is read
+ * read from the app's own view() (see app_view). */
+#define TERM_REPLY_ALL "\033_Gi=31;OK\033\\\033[?25u\033[?1;2;4c"
+
+/* What a terminal that speaks only the kitty graphics protocol answers:
+ * the graphics ack, with no keyboard-flags reply beside it (so the
+ * keyboard tier stays legacy and the image tier is granted). */
+#define TERM_REPLY_KITTY "\033_Gi=31;OK\033\\"
+
+/* Settle the startup probe the way a terminal settles it: the reply
+ * arrives as INPUT, and the host then ends the probe — nacre arms no
+ * deadline under a negative probe_timeout_ms, so nothing can resolve it
+ * before the answer lands. The final flush paints the frame the app
+ * declares FROM the verdict: one flush's view() runs before that
+ * flush's own probe work, so a declaration can never follow the reply
+ * it is derived from within the same frame.
+ *
+ * A NULL reply is a terminal that answered nothing (the profile then
+ * holds the environment hints alone, exactly as a silent terminal's
+ * verdict does). */
+static void harness_probe(AppHarness *h, const char *reply)
+{
+    if (reply)
+        harness_wire(h, reply);
+    tui_runtime_probe_settle(h->rt);
+    tui_runtime_flush(h->rt);
+}
+
+/* Ask the app for the view it would paint right now — the component's
+ * own view(), the same function nacre calls. This is the declaration
+ * itself, not a byte-scan of what nacre made of it: nothing here reads
+ * the terminal's output or the runtime's state. */
+static TuiView app_view(AppHarness *h, DynamicBuffer *scratch)
+{
+    dynamic_buffer_clear(scratch);
+    return nm_chat_app_component(h->app)
+        ->view((const TuiModel *)h->app, scratch);
+}
+
+/* The keyboard tier the app declares. */
+static TuiKeyboardEnhancements kbd_declared(AppHarness *h)
+{
+    DynamicBuffer *b = dynamic_buffer_create(4096);
+    if (!b)
+        return TUI_KBD_NONE;
+    TuiView v = app_view(h, b);
+    dynamic_buffer_destroy(b);
+    return v.kbd_enhancements;
+}
+
+/* The full declarable tier — chat_app's own spelling of it, repeated
+ * here so an assertion reads as the declaration, not as a bit soup. */
+#define KBD_FULL \
+    (TUI_KBD_KITTY | TUI_KBD_KITTY_ALL_KEYS | TUI_KBD_KITTY_TEXT)
 
 /* ---------------------------------------------------------------- */
 /* Config write-back harness                                         */
@@ -2359,40 +2421,30 @@ static void test_tall_paste_is_capped_to_the_screen(void)
     ASSERT_TRUE(strstr(frame, "line 00") == NULL);
 }
 
-static void test_kbd_tier_follows_the_terminal(void)
+/* `auto` follows the terminal's own answer. What is asserted is the
+ * tier the app DECLARED — the push/pop bytes a declaration becomes are
+ * the runtime's, pinned once in nacre's test_runtime (push ahead of the
+ * content, pop at stop); a test here that grepped for them would be a
+ * change detector on nacre's encoder, and would fail for the right
+ * reason in the wrong suite. The reply rides the real decoder, so the
+ * chain under test is wire -> profile -> policy -> declaration. */
+static void test_kbd_auto_follows_the_terminal(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    /* Started like the real loop (tui_runtime_run), so the stop path
-     * that pops the flags is live. */
-    tui_runtime_start(h->rt);
 
-    /* The probe has not resolved: no push. (The tmpfile terminal never
-     * answers; the real loop's deadline is what resolves it.) */
-    tui_runtime_flush(h->rt);
-    const char *frame = harness_read(h);
-    ASSERT_TRUE(strstr(frame, "\033[?u") != NULL);   /* asked */
-    ASSERT_TRUE(strstr(frame, "\033[>25u") == NULL); /* nothing declared */
+    /* Nothing declared before the terminal has answered: a terminal
+     * sends the legacy encodings until we push. */
+    ASSERT_EQ(kbd_declared(h), TUI_KBD_NONE);
 
-    /* The terminal answers: it speaks the protocol, so the full tier is
-     * declared (1 | 8 | 16 = 25). */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
-    tui_runtime_flush(h->rt);
-    frame = harness_read(h);
-    ASSERT_TRUE(strstr(frame, "\033[>25u") != NULL);
-
-    /* And the flags are popped at stop, so the shell does not inherit
-     * them. */
-    tui_runtime_stop(h->rt);
-    frame = harness_read(h);
-    ASSERT_TRUE(strstr(frame, "\033[<u") != NULL);
+    /* It speaks the protocol: the full tier (1 | 8 | 16). */
+    harness_probe(h, TERM_REPLY_ALL);
+    ASSERT_EQ(kbd_declared(h), KBD_FULL);
 }
 
 /* `kbd = off` is the escape hatch and it wins over the terminal's
  * answer: a terminal whose implementation misbehaves gets the legacy
- * encodings, never the push. `kbd = on` is the other override — declare
- * it without waiting for a probe that a late-answering terminal never
+ * encodings anyway. `kbd = on` is the other override — declare it
+ * without waiting for an answer that a late-answering terminal never
  * gives. */
 static void test_kbd_mode_overrides_the_probe(void)
 {
@@ -2401,112 +2453,59 @@ static void test_kbd_mode_overrides_the_probe(void)
     ASSERT_NOT_NULL(cfg);
     ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_KBD, "off"), 0);
 
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
-    tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") == NULL);
-
+    /* `on` needs no answer at all: while the probe is still unresolved
+     * (a late-answering terminal never gives one) the user's override
+     * is declared anyway. */
     ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_KBD, "on"), 0);
     tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") != NULL);
+    ASSERT_EQ(kbd_declared(h), KBD_FULL);
+
+    /* ...and off wins over a terminal that grants the protocol. */
+    ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_KBD, "off"), 0);
+    harness_probe(h, TERM_REPLY_ALL);
+    ASSERT_EQ(kbd_declared(h), TUI_KBD_NONE);
+
+    /* auto is the third answer: follow what the terminal said — which
+     * by now it has. */
+    ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_KBD, "auto"), 0);
+    tui_runtime_flush(h->rt);
+    ASSERT_EQ(kbd_declared(h), KBD_FULL);
 
     nm_config_free(cfg);
 }
 
-/* Shift+Enter is the newline key once the full tier is declared — the
- * terminal sends it as CSI 13;2u, which the parser turns into ENTER +
- * SHIFT — and a capital that arrives with its reported text (CSI
- * 97;2;65u) lands as the capital. */
-static void test_kbd_full_tier_gives_shift_enter(void)
+/* Under the full tier the terminal reports the modifier keys
+ * THEMSELVES (flag 8), so a Shift press arrives as a key event with no
+ * character of its own. The app's Enter gate is what makes Shift+Enter
+ * a newline instead of a submit — that gate is nevermore's, and this is
+ * its assertion; that `CSI 57441;2u` decodes to nothing (the PUA
+ * codepoint that once typed an invisible character) is the parser's,
+ * pinned in nacre's test_input_parser. */
+static void test_shift_enter_is_a_newline_under_the_full_tier(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
-    tui_runtime_flush(h->rt); /* declares the tier */
-    /* The tier this test is about: flags 1|8|16 pushed (8 is what makes
-     * Shift+Enter tellable from Enter). */
-    ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") != NULL);
+    harness_probe(h, TERM_REPLY_ALL);
+    ASSERT_EQ(kbd_declared(h), KBD_FULL);
 
     harness_type(h, "one");
-    /* Shift+Enter: a newline, not a submit. */
+    /* Shift+Enter: a newline at the cursor, not a submit. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, TUI_MOD_SHIFT));
+    tui_runtime_flush(h->rt);
     harness_type(h, "two");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "one\ntwo");
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 
     /* A text key that carries its text (the terminal's associated
-     * text) inserts what the key produced. */
+     * text) inserts what the key produced — the capital arrives once,
+     * never preceded by its codepoint as a character of its own. */
     TuiMsg cap = tui_msg_key(TUI_KEY_NONE, 'A', TUI_MOD_SHIFT);
     cap.data.key.text[0] = 'A';
     cap.data.key.text_len = 1;
     tui_runtime_send(h->rt, cap);
+    tui_runtime_flush(h->rt);
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
                   "one\ntwoA");
-}
-
-/* A lock modifier is not a modifier — it is keyboard STATE, and the
- * report-all flag makes the terminal put it on EVERY key event. The
- * user's own box has Num Lock on, so their kitty sends `CSI 97;133u`
- * for Ctrl+A and `CSI 13;130u` for Shift+Enter (128 = num_lock): a
- * decoder that knows only the values 2..8 reads those as NO modifiers,
- * which is "Ctrl+Shift does nothing" and "Shift+Enter submits". The
- * modifiers must survive the lock bits. */
-static void test_kbd_wire_lock_modifiers_keep_the_modifiers(void)
-{
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
-    tui_runtime_flush(h->rt); /* declares the tier */
-    ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") != NULL);
-
-    harness_type(h, "xy");
-    /* Shift+Enter with Num Lock on: a newline at the cursor, not a
-     * submit. */
-    harness_wire(h, "\033[13;130u");
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "xy\n");
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
-
-    /* Ctrl+A with Num Lock on: cursor to the start of the line, NOT a
-     * typed 'a' — so the next character lands before "ab". */
-    harness_type(h, "ab");
-    harness_wire(h, "\033[97;133u");
-    harness_type(h, "z");
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "xy\nzab");
-}
-
-/* The declared tier's own traffic, fed as the WIRE BYTES the terminal
- * sends. Flag 8 reports the modifier keys THEMSELVES (a Shift press is
- * CSI 57441;2u) — a functional key, not text — and flag 16 reports a
- * text key's text beside its unshifted code. Both halves matter: the
- * Shift press must reach the input as NOTHING — before this the PUA
- * codepoint went in as text, so every capital arrived preceded by an
- * invisible character — and the capital must arrive exactly once. */
-static void test_kbd_wire_shift_press_types_nothing(void)
-{
-    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
-    tui_runtime_flush(h->rt); /* declares the tier */
-    ASSERT_TRUE(strstr(harness_read(h), "\033[>25u") != NULL);
-
-    harness_wire(h, "\033[57441;2u");   /* left shift down */
-    harness_wire(h, "\033[72;2;72u");   /* H: key code 72, text "H" */
-    harness_wire(h, "\033[57441;2:3u"); /* left shift up (a release) */
-    harness_wire(h, "\033[105;1;105u"); /* i */
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "Hi");
-
-    /* And a grapheme arrives whole: 'e' + COMBINING ACUTE is ONE key
-     * event carrying both codepoints in its text field. */
-    harness_wire(h, "\033[101;1;101:769u");
-    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
-                  "Hie\xcc\x81");
 }
 
 /* /config reports the terminal's ANSWER for `auto`: the store value
@@ -2525,9 +2524,7 @@ static void test_config_reports_the_kbd_tier(void)
     size_t seen = strlen(out);
 
     /* The terminal answers: the same row now reports the protocol. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kbd_protocol = 1;
+    harness_probe(h, TERM_REPLY_ALL);
     harness_submit(h, "/config");
     out = harness_read(h);
     ASSERT_TRUE(strstr(out + seen, "terminal: kitty protocol") != NULL);
@@ -3535,37 +3532,36 @@ static void test_status_row_cursor_lands_on_the_input_row(void)
     harness_type(h, "one");
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, TUI_MOD_SHIFT));
     harness_type(h, "two");
-    /* Up: the cursor leaves the second input row for the first. */
+    /* Up: the cursor leaves the second input row for the first, at the
+     * end of "one". */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_UP, 0, 0));
     tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
-    /* The cursor placement is the runtime's, not the frame buffer's: the
-     * repaint brackets the frame with hide/show-cursor, so read the raw
-     * output. */
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    /* The placement is the runtime's, not the frame buffer's: the frame
-     * is not bracketed by a hide/show pair (cursor visibility is
-     * reconciled edge to edge, so a frame on a visible cursor emits no
-     * visibility byte), so anchor on the LAST cursor-forward of a
-     * visible-cursor frame — the placement's own column move. */
-    const char *fwd = NULL;
-    for (const char *p = strstr(out, "\x1b["); p;
-         p = strstr(p + 2, "\x1b[")) {
-        const char *q = p + 2;
-        while (*q >= '0' && *q <= '9')
-            q++;
-        if (q > p + 2 && *q == 'C')
-            fwd = p;
-    }
-    ASSERT_NOT_NULL(fwd);
-    /* ...and the move that opens it is exactly ONE row up: two would
-     * mean the chrome row was counted twice; zero would mean the cursor
-     * was declared on the chrome row (which is what forgetting the
-     * offset would do). */
-    ASSERT_TRUE(fwd - out >= 5);
-    ASSERT_TRUE(memcmp(fwd - 5, "\x1b[1A\r", 5) == 0);
+    /* The placement is what WE declare, read from our own view(): the
+     * frame's rows are the status row, then the input's two; TuiCursor
+     * is 1-BASED (nacre subtracts one to get the frame's content row),
+     * so the first input row is row 2 and the "❯ " prompt (2 columns)
+     * puts the end of "one" at column 3 + 2 + 1 = 6.
+     *
+     * Counting the chrome row is the bug this pins: the textinput
+     * reports its own rows with the prompt on the first, and a composer
+     * that forgets to add the status row declares the cursor one row
+     * too high. The old assertion read the escape bytes for it (up N,
+     * forward M) and never had to do the arithmetic. */
+    DynamicBuffer *b = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(b);
+    TuiView v = app_view(h, b);
+    dynamic_buffer_destroy(b);
+    ASSERT_TRUE(v.cursor.visible);
+    ASSERT_EQ(v.cursor.row, 2);
+    ASSERT_EQ(v.cursor.col, 6);
+
+    /* And the message it needs to say: the cursor is on the row that
+     * holds the FIRST line, not the last — the second input row is the
+     * one below it. */
+    const char *frame = render_frame(h);
+    ASSERT_TRUE(frame_row_follows(frame, "one", "two"));
 }
 
 /* While a turn is in flight the input row is still there and still
@@ -5662,9 +5658,7 @@ static void test_image_followed_by_a_blank_still_parses(void)
     harness_submit(h, "draw something");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    tui_runtime_flush(h->rt);
+    harness_probe(h, NULL);
 
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "Before it.") != NULL);
@@ -5758,9 +5752,7 @@ static void test_image_data_uri_degrades_to_marker(void)
      * tick would resolve it at the 250 ms deadline — do the verdict
      * by hand and flush once more, which is exactly what that tick
      * does (the held image batch then commits as the marker). */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    tui_runtime_flush(h->rt);
+    harness_probe(h, NULL);
 
     const char *out = harness_read(h);
     /* the marker: alt, format, dims, reason */
@@ -6629,7 +6621,11 @@ static void test_config_reports_the_color_tier(void)
 
     /* The same store on a TRUECOLOR terminal: the row follows the
      * answer — the construction-time hint first, then the probe's own
-     * fact once it has resolved (the row must not move when it does). */
+     * verdict once it has resolved (the row must not move when it
+     * does). Truecolor is ONE hint with one source (COLORTERM / a
+     * -direct TERM), so a terminal settles the probe with no reply and
+     * the row still reads truecolor: the tier is the env's, and the
+     * probe report is the same answer. */
     h = harness_new_rgb("ollama:local", "test-model", NULL);
     cfg = cfg_for(h);
     ASSERT_NOT_NULL(cfg);
@@ -6640,9 +6636,7 @@ static void test_config_reports_the_color_tier(void)
     ASSERT_TRUE(strstr(row, "terminal: truecolor") != NULL);
     free(row);
     seen = strlen(out);
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.truecolor = 1;
+    harness_probe(h, NULL);
     harness_submit(h, "/config");
     out = harness_read(h);
     row = config_row_line(out + seen, "  color ");
@@ -7708,9 +7702,7 @@ static void test_img_submit_sends_parts_and_echoes(void)
      * loop's tick does), so the held image batch commits as its
      * marker. The marker carries the alt, the format and the dims —
      * and never the payload. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    tui_runtime_flush(h->rt);
+    harness_probe(h, NULL);
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "chat-img-send.png") != NULL);
     ASSERT_TRUE(strstr(out, "PNG 64x32") != NULL);
@@ -7794,9 +7786,7 @@ static void test_img_attach_shows_the_image_when_supported(void)
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* The terminal answered the kitty query: images are supported. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 1;
+    harness_probe(h, TERM_REPLY_KITTY);
 
     const char *path = chat_png_fixture("chat-img-attach.png");
     chat_img_cmd(h, path);
@@ -7885,12 +7875,12 @@ static void tool_image_run(const ToolImageCase *c)
     sc.sse[0] = sse0;
     sc.sse[1] = sse1;
     AppHarness *h = script_harness(&sc, c->provider, c->model);
-    if (c->resolve) {
-        h->rt->probe_state = 3;
-        h->rt->profile.resolved = 1;
-        h->rt->profile.kitty_graphics = c->kitty;
-        h->rt->profile.iterm2_images = 0;
-    }
+    /* The terminal's answer, when the case is about a resolved profile:
+     * the kitty ack for a graphics terminal, nothing at all for one that
+     * said nothing (an unresolved probe is the app's "no decision yet"
+     * state and is exercised by its own case). */
+    if (c->resolve)
+        harness_probe(h, c->kitty ? TERM_REPLY_KITTY : NULL);
 
     harness_submit(h, "look at this");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -8034,11 +8024,9 @@ static void test_recv_image_renders_through_image_block(void)
         "data: [DONE]\n\n";
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
-    /* A graphics terminal: the image renders (kitty APC). Resolve the
-     * probe by hand (the tmpfile terminal never answers it). */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 1;
+    /* A graphics terminal: the image renders (kitty APC). The reply
+     * the harness feeds is the terminal's own ack. */
+    harness_probe(h, TERM_REPLY_KITTY);
 
     harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -8090,11 +8078,8 @@ static void test_recv_image_marker_on_dumb_terminal(void)
     sc.sse[0] = sse0;
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
-    /* Resolved, no graphics. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 0;
-    h->rt->profile.iterm2_images = 0;
+    /* Resolved, no graphics: the terminal answered nothing. */
+    harness_probe(h, NULL);
 
     harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -8152,11 +8137,9 @@ static void test_image_save_writes_the_received_image(void)
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
     /* A terminal without graphics: the caption is the image's only
-     * name — exactly the case /image save exists for. */
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1;
-    h->rt->profile.kitty_graphics = 0;
-    h->rt->profile.iterm2_images = 0;
+     * name — exactly the case /image save exists for. The harness
+     * settles the probe with an empty verdict. */
+    harness_probe(h, NULL);
 
     harness_submit(h, "draw one");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -8813,8 +8796,9 @@ static void test_recv_image_after_text_opens_its_own_block(void)
     sc.sse[0] = sse0;
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
-    h->rt->probe_state = 3;
-    h->rt->profile.resolved = 1; /* no graphics: the marker is the record */
+    /* The terminal answers nothing, so no graphics: the marker is the
+     * record. */
+    harness_probe(h, NULL);
 
     harness_submit(h, "draw");
     ASSERT_EQ(harness_drive(h, 500), 0);
@@ -10187,10 +10171,8 @@ int main(void)
     RUN_TEST(test_multiline_input_continuation_aligns_under_prompt);
     RUN_TEST(test_long_prompt_soft_wraps_at_the_terminal_width);
     RUN_TEST(test_tall_paste_is_capped_to_the_screen);
-    RUN_TEST(test_kbd_tier_follows_the_terminal);
-    RUN_TEST(test_kbd_full_tier_gives_shift_enter);
-    RUN_TEST(test_kbd_wire_shift_press_types_nothing);
-    RUN_TEST(test_kbd_wire_lock_modifiers_keep_the_modifiers);
+    RUN_TEST(test_kbd_auto_follows_the_terminal);
+    RUN_TEST(test_shift_enter_is_a_newline_under_the_full_tier);
     RUN_TEST(test_kbd_mode_overrides_the_probe);
     RUN_TEST(test_config_reports_the_kbd_tier);
     RUN_TEST(test_status_row_carries_the_effort);
