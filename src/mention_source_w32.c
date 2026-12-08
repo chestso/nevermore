@@ -82,8 +82,8 @@ int nm_mention_os_read_dir(const char *abs, NmMentionRaw **out, size_t *n,
     if (!abs)
         return 0;
 
-    /* The search pattern is the directory plus "/*"; FindFirstFileW
-     * takes '/' in a path as readily as '\\'. */
+    /* The search pattern is the directory, a '/', then a '*';
+     * FindFirstFileW takes '/' in a path as readily as '\\'. */
     size_t al = strlen(abs);
     char *pattern = malloc(al + 3);
     if (!pattern)
