@@ -28,7 +28,6 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -2087,41 +2086,58 @@ static const GaugeCase gauge_cases[] = {
      * no server must not pick up a previous case's pump.) */
     { .provider = "ollama:local",
       .model = "test-model",
-      .steps = (const GaugeStep[]){
-          { .counts = "-/- ", .context = g_ctx_unknown }, { 0 } } },
+      .steps =
+          (const GaugeStep[]){ { .counts = "-/- ", .context = g_ctx_unknown },
+                               { 0 } } },
 
     /* A usage-carrying round fills the gauge from the provider's numbers
      * — used from the wire, limit from the catalog, cached from the
      * prompt_tokens_details breakdown — and the ↓ and ⚡ markers each
      * carry their own field. No write count on this shape: the line is
      * absent rather than printed as zero. */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_usage, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "12.4k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                   "5 ",
-                                                                                                                                   .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                           "65.3% ",
-                                                                                                                                   .context = g_ctx_usage,
-                                                                                                                                   .context_absent = "session cache write" },
-                                                                                                                                 { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 1,
+      .sse = g_sse_usage,
+      .steps = (const GaugeStep[]){ { .prompt = "hi",
+                                      .counts = "12.4k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "5 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "65.3% ",
+                                      .context = g_ctx_usage,
+                                      .context_absent = "session cache write" },
+                                    { 0 } } },
 
     /* The ⚡ rate is CUMULATIVE over the session, not a per-round number:
      * round 1 reports no cache fact at all (the gauge shows the counts
      * alone, never a fabricated 0 %), then two read-reporting rounds move
      * the rate to the session's own read/base. A reported 0 counts as a
      * miss (its input in the base), so round 3's read is 9088 / 21322. */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 3, .sse = g_sse_rate, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "8.9k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                  "153 ",
-                                                                                                                                  .absent = "\xe2\x9a\xa1\xef\xb8\x8e",
-                                                                                                                                  .context = g_ctx_rate_1 },
-                                                                                                                                { .prompt = "two", .counts = "11.3k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                   "317 ",
-                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                          "80.3% " },
-                                                                                                                                { .prompt = "three", .counts = "10k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                   "417 ",
-                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                          "42.6% ",
-                                                                                                                                  .context = g_ctx_rate_3 },
-                                                                                                                                { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 3,
+      .sse = g_sse_rate,
+      .steps = (const GaugeStep[]){ { .prompt = "one",
+                                      .counts = "8.9k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "153 ",
+                                      .absent = "\xe2\x9a\xa1\xef\xb8\x8e",
+                                      .context = g_ctx_rate_1 },
+                                    { .prompt = "two",
+                                      .counts = "11.3k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "317 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "80.3% " },
+                                    { .prompt = "three",
+                                      .counts = "10k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "417 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "42.6% ",
+                                      .context = g_ctx_rate_3 },
+                                    { 0 } } },
 
     /* The ↓ field appears only once a round has REPORTED output — and a
      * reported 0 is a report, not an unknown, so it prints "↓0". The
@@ -2129,15 +2145,23 @@ static const GaugeCase gauge_cases[] = {
      * reports a read but no output, so the ⚡ is there while the ↓ is
      * not, which is what makes them a pair of conditions rather than
      * one. */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_output, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "1k/131k ", .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                                                                   "50.0% ",
-                                                                                                                                    .absent = "\xe2\x86\x93" },
-                                                                                                                                  { .prompt = "two", .counts = "2k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                  "0 ",
-                                                                                                                                    .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                            "50.0% ",
-                                                                                                                                    .context = g_ctx_output_2 },
-                                                                                                                                  { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 2,
+      .sse = g_sse_output,
+      .steps = (const GaugeStep[]){ { .prompt = "one",
+                                      .counts = "1k/131k ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "50.0% ",
+                                      .absent = "\xe2\x86\x93" },
+                                    { .prompt = "two",
+                                      .counts = "2k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "0 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "50.0% ",
+                                      .context = g_ctx_output_2 },
+                                    { 0 } } },
 
     /* The gauge's buffers hold the WORST its fields can print, not the
      * worst seen in practice: a field is written WHOLE or not at all, so
@@ -2147,24 +2171,40 @@ static const GaugeCase gauge_cases[] = {
      * used count this far over the catalog's window (the tier's
      * arithmetic is a double, so it does not overflow where a long
      * multiply would). */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_worst, .needs_64bit_long = 1, .steps = (const GaugeStep[]){ { .prompt = "one" }, { .prompt = "two", .counts = "4611686018427.3M/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                                                                           "4611686018427.3M ",
-                                                                                                                                                                               .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                                                                       "461168601842738790400.0% ",
-                                                                                                                                                                               .tier = 2 },
-                                                                                                                                                        { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 2,
+      .sse = g_sse_worst,
+      .needs_64bit_long = 1,
+      .steps = (const GaugeStep[]){ { .prompt = "one" },
+                                    { .prompt = "two",
+                                      .counts = "4611686018427.3M/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "4611686018427.3M ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "461168601842738790400.0% ",
+                                      .tier = 2 },
+                                    { 0 } } },
 
     /* The gauge's tier tracks how full the window is: Orange past ~85 %
      * (115k of 131072) of a KNOWN limit, Red past ~95 % (126k). The
      * window is the catalog's, so the tiers are exercised through the
      * real path, not a pushed fixture. */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 2, .sse = g_sse_warn, .steps = (const GaugeStep[]){ { .prompt = "one", .counts = "115k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                  "1 ",
-                                                                                                                                  .tier = 1 },
-                                                                                                                                { .prompt = "two", .counts = "126k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                  "2 ",
-                                                                                                                                  .tier = 2 },
-                                                                                                                                { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 2,
+      .sse = g_sse_warn,
+      .steps = (const GaugeStep[]){ { .prompt = "one",
+                                      .counts = "115k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "1 ",
+                                      .tier = 1 },
+                                    { .prompt = "two",
+                                      .counts = "126k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "2 ",
+                                      .tier = 2 },
+                                    { 0 } } },
 
     /* The output marker's colour is the TIER's business, and the two
      * rows below are the same canned round on both: a 16-color terminal
@@ -2174,19 +2214,32 @@ static const GaugeCase gauge_cases[] = {
      * own palette (the spec's AnsiCyan is #8BE9FD, Cyan's own value),
      * which is what makes the 16-color rendering an EXACT one rather
      * than a nearest-neighbour guess at a hex. */
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_tier, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "1k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                               "5 ",
-                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                          "50.0% ",
-                                                                                                                                  .frame_has = "\033[36m",
-                                                                                                                                  .absent = "\033[38;2;139;233;253m" },
-                                                                                                                                { 0 } } },
-    { .provider = "openrouter", .model = "openai/gpt-oss-120b", .n_rounds = 1, .sse = g_sse_tier, .truecolor = 1, .steps = (const GaugeStep[]){ { .prompt = "hi", .counts = "1k/131k ", .out = "\xe2\x86\x93"
-                                                                                                                                                                                               "5 ",
-                                                                                                                                                  .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                                                                                                                                          "50.0% ",
-                                                                                                                                                  .frame_has = "\033[38;2;139;233;253m" },
-                                                                                                                                                { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 1,
+      .sse = g_sse_tier,
+      .steps = (const GaugeStep[]){ { .prompt = "hi",
+                                      .counts = "1k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "5 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "50.0% ",
+                                      .frame_has = "\033[36m",
+                                      .absent = "\033[38;2;139;233;253m" },
+                                    { 0 } } },
+    { .provider = "openrouter",
+      .model = "openai/gpt-oss-120b",
+      .n_rounds = 1,
+      .sse = g_sse_tier,
+      .truecolor = 1,
+      .steps = (const GaugeStep[]){ { .prompt = "hi",
+                                      .counts = "1k/131k ",
+                                      .out = "\xe2\x86\x93"
+                                             "5 ",
+                                      .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
+                                              "50.0% ",
+                                      .frame_has = "\033[38;2;139;233;253m" },
+                                    { 0 } } },
 };
 
 static void test_context_gauge(void)
@@ -2621,7 +2674,8 @@ static void test_config_shows_and_sets_the_effort(void)
     nm_config_free(cfg);
 }
 
-/* A bracketed paste lands in the input as TEXT: every line ending a * terminal sends for the same copied text (CR, CRLF, LF) is one
+/* A bracketed paste lands in the input as TEXT: every line ending a
+ * terminal sends for the same copied text (CR, CRLF, LF) is one
  * newline, and no part of the payload submits. A terminal without
  * bracketed paste delivers the same bytes as Enter presses — which is
  * exactly the submit this must not be. */
@@ -4052,9 +4106,10 @@ static void test_separator_collapses_trailing_blank_lines(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    const char *out = harness_read(h); /* The fence body committed, followed by exactly ONE blank row: the
-                                        * two trailing blank lines the model emitted are collapsed, never
-                                        * stacked onto the separator. */
+    /* The fence body committed, followed by exactly ONE blank row: the
+     * two trailing blank lines the model emitted are collapsed, never
+     * stacked onto the separator. */
+    const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "```\r\ncode\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "code\r\n\r\n\r\n") == NULL);
 }
@@ -8310,68 +8365,150 @@ typedef struct
 static const PickerCase picker_cases[] = {
     /* The arg form sets an exact catalog id; a second submit does not
      * wedge. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "gemma4:31b", .model_after = "gemma4:31b", .transcript = { "gemma4:31b" } },
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi-k3", .model_after = "kimi-k3" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "gemma4:31b",
+      .model_after = "gemma4:31b",
+      .transcript = { "gemma4:31b" } },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "kimi-k3",
+      .model_after = "kimi-k3" },
 
     /* Bare /model opens the picker with the ACTIVE model first and
      * pre-selected: Enter composes it (never applies it) and submit
      * re-applies it; Escape on a later /model leaves the model alone. */
-    { .provider = "ollama:cloud", .model = "gemma4:31b", .present = { "gemma4:31b", "beam" }, .compose = "/model gemma4:31b", .applied = "gemma4:31b" },
-    { .provider = "ollama:cloud", .model = "gemma4:31b", .present = { "gemma4:31b", "beam" }, .escape = 1 },
+    { .provider = "ollama:cloud",
+      .model = "gemma4:31b",
+      .present = { "gemma4:31b", "beam" },
+      .compose = "/model gemma4:31b",
+      .applied = "gemma4:31b" },
+    { .provider = "ollama:cloud",
+      .model = "gemma4:31b",
+      .present = { "gemma4:31b", "beam" },
+      .escape = 1 },
 
     /* Down to the next entry (the generated catalog's first row),
      * Enter composes and submit commits. */
-    { .provider = "ollama:cloud", .model = "gemma4:31b", .compose_down = 1, .compose = "/model beam", .applied = "beam", .transcript = { "beam" } },
+    { .provider = "ollama:cloud",
+      .model = "gemma4:31b",
+      .compose_down = 1,
+      .compose = "/model beam",
+      .applied = "beam",
+      .transcript = { "beam" } },
 
     /* /model with a query that is not an exact id opens the popup
      * PRE-FILTERED; Escape dismisses it and the model is untouched. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "gpt-oss:120", .present = { "gpt-oss:120b", "\"gpt-oss:120\"" }, .absent = { "gemma4:31b" }, .escape = 1 },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "gpt-oss:120",
+      .present = { "gpt-oss:120b", "\"gpt-oss:120\"" },
+      .absent = { "gemma4:31b" },
+      .escape = 1 },
 
     /* The first match composes, then submit commits it. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi", .compose = "/model kimi-k2.6", .applied = "kimi-k2.6", .transcript = { "kimi-k2.6" } },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "kimi",
+      .compose = "/model kimi-k2.6",
+      .applied = "kimi-k2.6",
+      .transcript = { "kimi-k2.6" } },
 
     /* No match: no popup, a note instead, and the model is untouched.
      * The status row's identity block carries the active id, so the
      * absence is asserted on the POPUP region. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "zzz-no-such-model", .popup_absent = { "gpt-oss" }, .note = "no models" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "zzz-no-such-model",
+      .popup_absent = { "gpt-oss" },
+      .note = "no models" },
 
     /* /provider with no arg opens the registry popup; Enter COMPOSES
      * "/provider <name>" and only submit commits (switching rebuilds
      * the agent and wipes the session, so a modal apply is a
      * fat-finger session killer). The ACTIVE provider is first. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .present = { "ollama:cloud", "ollama:local", "openrouter", "opencode:zen" }, .compose = "/provider ollama:cloud", .applied_provider = "ollama:cloud" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .present = { "ollama:cloud", "ollama:local", "openrouter",
+                   "opencode:zen" },
+      .compose = "/provider ollama:cloud",
+      .applied_provider = "ollama:cloud" },
 
     /* Down to the second entry: the composed name is whatever the
      * registry listed, and submit commits exactly that name. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .compose_down = 1, .compose_prefix = "/provider ", .apply_compose_provider = 1 },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .compose_down = 1,
+      .compose_prefix = "/provider ",
+      .apply_compose_provider = 1 },
 
     /* openr is an unknown provider NAME but a valid query: the popup
      * pre-filters the registry, and Enter composes openrouter. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "openr", .present = { "openrouter", "\"openr\"" }, .compose = "/provider openrouter", .applied_provider = "openrouter" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .query = "openr",
+      .present = { "openrouter", "\"openr\"" },
+      .compose = "/provider openrouter",
+      .applied_provider = "openrouter" },
 
     /* Not in the catalog: it is a QUERY, so the picker opens with no
      * match and prints a note; in the catalog, it sets. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "zzz-no-such", .note = "no models match 'zzz-no-such'" },
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "kimi-k3", .model_after = "kimi-k3" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "zzz-no-such",
+      .note = "no models match 'zzz-no-such'" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "kimi-k3",
+      .model_after = "kimi-k3" },
 
     /* The exact-set escape hatch: "! " sets any id without catalog
      * validation (a local daemon may run private models). */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .query = "! my-private-finetune", .model_after = "my-private-finetune", .transcript = { "my-private-finetune" } },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .query = "! my-private-finetune",
+      .model_after = "my-private-finetune",
+      .transcript = { "my-private-finetune" } },
 
     /* The arg form switches the provider; a bare /provider opens the
      * same picker, and a query that matches nothing prints a note
      * without switching anything. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "ollama:local", .provider_after = "ollama:local", .transcript = { "ollama:local" } },
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .present = { "ollama:cloud", "openrouter" }, .escape = 1 },
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/provider", .query = "nope", .note = "no providers match 'nope'" },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .query = "ollama:local",
+      .provider_after = "ollama:local",
+      .transcript = { "ollama:local" } },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .present = { "ollama:cloud", "openrouter" },
+      .escape = 1 },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/provider",
+      .query = "nope",
+      .note = "no providers match 'nope'" },
 
     /* /help lists every command by name. */
-    { .provider = "ollama:cloud", .model = "gpt-oss:20b", .cmd = "/help", .transcript = { "/model", "/provider", "/config", "/context", "/credits", "/image", "/session", "/ps", "/kill", "/quit" } },
+    { .provider = "ollama:cloud",
+      .model = "gpt-oss:20b",
+      .cmd = "/help",
+      .transcript = { "/model", "/provider", "/config", "/context", "/credits",
+                      "/image", "/session", "/ps", "/kill", "/quit" } },
 
     /* The metadata column: the active image generator claims all three
      * badges; Down+Enter composes the next row's BARE id (the meta is
      * a separate column, never the value). */
-    { .model = "google/gemini-3-pro-image", .query = "", .present = { "👀", "🖼️", "🔧️", "131k" }, .compose = "/model aion-labs/aion-2.0", .applied = "aion-labs/aion-2.0", .compose_down = 1 },
+    { .model = "google/gemini-3-pro-image",
+      .query = "",
+      .present = { "👀", "🖼️", "🔧️", "131k" },
+      .compose = "/model aion-labs/aion-2.0",
+      .applied = "aion-labs/aion-2.0",
+      .compose_down = 1 },
 
     /* cap:image lists the image generators; the active vision model is
      * absent from the LIST (the identity block still names it). */
@@ -8390,16 +8527,23 @@ static const PickerCase picker_cases[] = {
 
     /* A catalog with no tool claim answers with its own note, never a
      * silent empty modal. */
-    { .provider = "ollama:cloud", .model = "gemma4:31b", .query = "cap:tools", .note = "no tool-capable models" },
+    { .provider = "ollama:cloud",
+      .model = "gemma4:31b",
+      .query = "cap:tools",
+      .note = "no tool-capable models" },
 
     /* The provider-level tool rule badges every row: openrouter's
      * one-row static catalog and opencode's models.dev table. */
     { .model = "openai/gpt-oss-120b", .present = { "🔧️" } },
-    { .provider = "opencode:go", .model = "deepseek-v4.1-flash", .present = { "🔧️" } },
+    { .provider = "opencode:go",
+      .model = "deepseek-v4.1-flash",
+      .present = { "🔧️" } },
 
     /* cap:vision keeps the active vision model and drops the image
      * generator. */
-    { .query = "cap:vision", .present = { PICKER_ACTIVE }, .absent = { "google/gemini-3.1-flash-lite-image" } },
+    { .query = "cap:vision",
+      .present = { PICKER_ACTIVE },
+      .absent = { "google/gemini-3.1-flash-lite-image" } },
 
     /* An unknown capability is refused with the vocabulary, never a
      * silent id query. */
@@ -8413,12 +8557,19 @@ static const PickerCase picker_cases[] = {
 
     /* Grammar v2: `tag:NAME` filters by the entry's tags (the tag is
      * stored lowercase); Enter composes the bare id. */
-    { .query = "tag:VISION", .present = { PICKER_ACTIVE }, .absent = { "google/gemini-3.1-flash-lite-image", "meta-llama/llama-3.3-70b-instruct" }, .compose = "/model ~openai/gpt-astra-latest" },
+    { .query = "tag:VISION",
+      .present = { PICKER_ACTIVE },
+      .absent = { "google/gemini-3.1-flash-lite-image",
+                  "meta-llama/llama-3.3-70b-instruct" },
+      .compose = "/model ~openai/gpt-astra-latest" },
 
     /* `ctx:<op>N` bounds the context window (k/M suffix): >1M keeps
      * only the 1050000-ctx model; the 131072 one is under the bound and
      * the -1 (unknown) one never satisfies it. */
-    { .query = "ctx:>1M", .present = { PICKER_ACTIVE }, .absent = { "meta-llama/llama-3.3-70b-instruct", "google/gemini-3.1-flash-lite-image" } },
+    { .query = "ctx:>1M",
+      .present = { PICKER_ACTIVE },
+      .absent = { "meta-llama/llama-3.3-70b-instruct",
+                  "google/gemini-3.1-flash-lite-image" } },
 
     /* Repeated ctx: tokens intersect — >64k <1M is a range, so only the
      * 131072 model lands; the active model is out of the range (absent
@@ -8431,7 +8582,9 @@ static const PickerCase picker_cases[] = {
     /* Tokens combine — a tag, a ctx bound and free text AND together;
      * adding cap:image (which the one model does not claim) empties the
      * view with the generic note. */
-    { .query = "tag:vision ctx:>128k", .present = { PICKER_ACTIVE }, .absent = { "meta-llama/llama-3.3-70b-instruct" } },
+    { .query = "tag:vision ctx:>128k",
+      .present = { PICKER_ACTIVE },
+      .absent = { "meta-llama/llama-3.3-70b-instruct" } },
     { .query = "tag:vision cap:image ctx:>2000000",
       .note = "no models match the filter" },
 
@@ -9349,72 +9502,187 @@ static const MentionCase mention_cases[] = {
     /* Typing `@` at a token boundary opens the picker on the workdir,
      * and every further byte narrows it — the whole browse mode, with
      * its one-line key hint. */
-    { .steps = (const MentionStep[]){
-          { M_TEXT, "see @%s/al" }, { M_FRAME, "alpha.c" }, { M_NO_FRAME, "beta.txt" }, { M_FRAME, "pick" }, { M_FRAME, "esc keep as typed" }, { M_NO_FRAME, "no matches" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" },
+                                      { M_FRAME, "alpha.c" },
+                                      { M_NO_FRAME, "beta.txt" },
+                                      { M_FRAME, "pick" },
+                                      { M_FRAME, "esc keep as typed" },
+                                      { M_NO_FRAME, "no matches" },
+                                      { M_END, NULL } } },
 
     /* Enter ACCEPTS a file; it never submits: the token becomes the
      * path, one space follows, the picker closes, the turn stays IDLE. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" }, { M_FRAME, "alpha.c" }, { M_ENTER, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_IDLE, NULL }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" },
+                                      { M_FRAME, "alpha.c" },
+                                      { M_ENTER, NULL },
+                                      { M_INPUT, "read @%s/alpha.c " },
+                                      { M_IDLE, NULL },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_END, NULL } } },
 
     /* A directory is a drill-down, not an exit: the token keeps growing
      * inside the same (quoted) mention, and a pick inside the quote
      * closes it. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "look @\"%s/my dir" }, { M_FRAME, "my dir/" }, { M_ENTER, NULL }, { M_INPUT, "look @\"%s/my dir/" }, { M_FRAME, "a b.txt" }, { M_FRAME, "pick" }, { M_ENTER, NULL }, { M_INPUT, "look @\"%s/my dir/a b.txt\" " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps =
+          (const MentionStep[]){ { M_TEXT, "look @\"%s/my dir" },
+                                 { M_FRAME, "my dir/" },
+                                 { M_ENTER, NULL },
+                                 { M_INPUT, "look @\"%s/my dir/" },
+                                 { M_FRAME, "a b.txt" },
+                                 { M_FRAME, "pick" },
+                                 { M_ENTER, NULL },
+                                 { M_INPUT, "look @\"%s/my dir/a b.txt\" " },
+                                 { M_NO_FRAME, "pick" },
+                                 { M_END, NULL } } },
 
     /* Esc means "I will type it myself": the text survives, movement
      * does not reopen the picker, and Tab is the explicit way back in. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" }, { M_FRAME, "pick" }, { M_ESC, NULL }, { M_NO_FRAME, "pick" }, { M_INPUT, "see @%s/al" }, { M_HOME, NULL }, { M_END_KEY, NULL }, { M_NO_FRAME, "pick" }, { M_TAB, NULL }, { M_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" },
+                                      { M_FRAME, "pick" },
+                                      { M_ESC, NULL },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_INPUT, "see @%s/al" },
+                                      { M_HOME, NULL },
+                                      { M_END_KEY, NULL },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_TAB, NULL },
+                                      { M_FRAME, "pick" },
+                                      { M_END, NULL } } },
 
     /* The picker shares the app's ONE popup with the command list: the
      * mention footer must not survive into it. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" }, { M_FRAME, "esc keep as typed" }, { M_ESC, NULL }, { M_INT, NULL }, { M_TEXT, "/" }, { M_TAB, NULL }, { M_FRAME, "commands" }, { M_NO_FRAME, "esc keep as typed" }, { M_NO_FRAME, "no matches" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/al" },
+                                      { M_FRAME, "esc keep as typed" },
+                                      { M_ESC, NULL },
+                                      { M_INT, NULL },
+                                      { M_TEXT, "/" },
+                                      { M_TAB, NULL },
+                                      { M_FRAME, "commands" },
+                                      { M_NO_FRAME, "esc keep as typed" },
+                                      { M_NO_FRAME, "no matches" },
+                                      { M_END, NULL } } },
 
     /* Tab on a COMPLETE mention re-enters the directory with the file
      * itself selected; Enter re-confirms it (the same text, one space
      * added). */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_TAB, NULL }, { M_FRAME, "pick" }, { M_FRAME, "beta.txt" }, { M_ENTER, NULL }, { M_INPUT, "see @%s/alpha.c " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_TAB, NULL },
+                                      { M_FRAME, "pick" },
+                                      { M_FRAME, "beta.txt" },
+                                      { M_ENTER, NULL },
+                                      { M_INPUT, "see @%s/alpha.c " },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_END, NULL } } },
 
     /* An EDIT revives a dismissed token; merely looking at it does
      * not. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/a" }, { M_FRAME, "pick" }, { M_ESC, NULL }, { M_NO_FRAME, "pick" }, { M_TEXT, "l" }, { M_FRAME, "alpha.c" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/a" },
+                                      { M_FRAME, "pick" },
+                                      { M_ESC, NULL },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_TEXT, "l" },
+                                      { M_FRAME, "alpha.c" },
+                                      { M_END, NULL } } },
 
     /* A full stop after a path is prose: the underline stops before it,
      * the exact-file close has already shut the picker, and the tail
      * offers nothing more — so it closes quietly. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c." }, { M_UNDERLINE, "@%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_NO_FRAME, "no matches" }, { M_INPUT, "see @%s/alpha.c." }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c." },
+                                      { M_UNDERLINE, "@%s/alpha.c" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_NO_FRAME, "no matches" },
+                                      { M_INPUT, "see @%s/alpha.c." },
+                                      { M_END, NULL } } },
 
     /* The dot is still a completion byte while the cursor sits in it:
      * `@.` lists the hidden names, and `.h` completes one. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." }, { M_FRAME, ".hidden" }, { M_UNDERLINE, "@%s/" }, { M_SUBMIT, "h" }, { M_INPUT, "see @%s/.hidden " }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." },
+                                      { M_FRAME, ".hidden" },
+                                      { M_UNDERLINE, "@%s/" },
+                                      { M_SUBMIT, "h" },
+                                      { M_INPUT, "see @%s/.hidden " },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_END, NULL } } },
 
     /* A tail with no candidate is prose, not a failed path: no "no
      * matches" row, no picker, and the path stays underlined. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/dots/" }, { M_FRAME, "no matches" }, { M_TEXT, "." }, { M_NO_FRAME, "no matches" }, { M_NO_FRAME, "pick" }, { M_UNDERLINE, "@%s/dots/" }, { M_INPUT, "see @%s/dots/." }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/dots/" },
+                                      { M_FRAME, "no matches" },
+                                      { M_TEXT, "." },
+                                      { M_NO_FRAME, "no matches" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_UNDERLINE, "@%s/dots/" },
+                                      { M_INPUT, "see @%s/dots/." },
+                                      { M_END, NULL } } },
 
     /* Accepting from a tail replaces the path only: the prose
      * punctuation survives and no space is added before it. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." }, { M_FRAME, ".hidden" }, { M_ENTER, NULL }, { M_INPUT, "see @%s/.hidden." }, { M_NO_FRAME, "pick" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/." },
+                                      { M_FRAME, ".hidden" },
+                                      { M_ENTER, NULL },
+                                      { M_INPUT, "see @%s/.hidden." },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_END, NULL } } },
 
     /* The auto space is a removable suffix: punctuation eats it in ONE
      * edit, so one Undo puts the space back. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" }, { M_FRAME, "alpha.c" }, { M_ENTER, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_TEXT, "," }, { M_INPUT, "read @%s/alpha.c," }, { M_UNDO, NULL }, { M_INPUT, "read @%s/alpha.c " }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "read @%s/al" },
+                                      { M_FRAME, "alpha.c" },
+                                      { M_ENTER, NULL },
+                                      { M_INPUT, "read @%s/alpha.c " },
+                                      { M_TEXT, "," },
+                                      { M_INPUT, "read @%s/alpha.c," },
+                                      { M_UNDO, NULL },
+                                      { M_INPUT, "read @%s/alpha.c " },
+                                      { M_END, NULL } } },
 
     /* Any other key, or a cursor move, keeps the space. */
-    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" }, { M_TEXT, "x" }, { M_INPUT, "read @%s/alpha.c x" }, { M_INT, NULL }, { M_SUBMIT, "read @%s/al" }, { M_HOME, NULL }, { M_END_KEY, NULL }, { M_TEXT, "," }, { M_INPUT, "read @%s/alpha.c ," }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" },
+                                      { M_TEXT, "x" },
+                                      { M_INPUT, "read @%s/alpha.c x" },
+                                      { M_INT, NULL },
+                                      { M_SUBMIT, "read @%s/al" },
+                                      { M_HOME, NULL },
+                                      { M_END_KEY, NULL },
+                                      { M_TEXT, "," },
+                                      { M_INPUT, "read @%s/alpha.c ," },
+                                      { M_END, NULL } } },
 
     /* Accepting a file is one edit: one Undo takes the label back to
      * the token the user typed. */
-    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" }, { M_UNDO, NULL }, { M_INPUT, "read @%s/al" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_SUBMIT, "read @%s/al" },
+                                      { M_UNDO, NULL },
+                                      { M_INPUT, "read @%s/al" },
+                                      { M_END, NULL } } },
 
     /* A resolved mention is underlined; one that does not resolve is
      * not, and the picker says so instead of vanishing. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_FRAME, "\x1b[4m@" }, { M_NO_FRAME, "pick" }, { M_INPUT, "see @%s/alpha.c" }, { M_INT, NULL }, { M_TEXT, "see @%s/nothing.c" }, { M_NO_UNDERLINE, NULL }, { M_FRAME, "no matches" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" },
+                                      { M_FRAME, "\x1b[4m@" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_INPUT, "see @%s/alpha.c" },
+                                      { M_INT, NULL },
+                                      { M_TEXT, "see @%s/nothing.c" },
+                                      { M_NO_UNDERLINE, NULL },
+                                      { M_FRAME, "no matches" },
+                                      { M_END, NULL } } },
 
     /* A `/`-line is a command, never a prompt: no mentions on it. */
-    { .steps = (const MentionStep[]){ { M_TEXT, "/model @%s/al" }, { M_NO_FRAME, "pick" }, { M_NO_FRAME, "no matches" }, { M_NO_UNDERLINE, NULL }, { M_INPUT, "/model @%s/al" }, { M_END, NULL } } },
+    { .steps = (const MentionStep[]){ { M_TEXT, "/model @%s/al" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_NO_FRAME, "no matches" },
+                                      { M_NO_UNDERLINE, NULL },
+                                      { M_INPUT, "/model @%s/al" },
+                                      { M_END, NULL } } },
 
     /* The `mentions` key turns the whole feature off: `@` is text. */
-    { .mentions_off = 1, .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" }, { M_NO_FRAME, "pick" }, { M_NO_UNDERLINE, NULL }, { M_INPUT, "see @%s/alpha.c" }, { M_END, NULL } } },
+    { .mentions_off = 1,
+      .steps = (const MentionStep[]){ { M_TEXT, "see @%s/alpha.c" },
+                                      { M_NO_FRAME, "pick" },
+                                      { M_NO_UNDERLINE, NULL },
+                                      { M_INPUT, "see @%s/alpha.c" },
+                                      { M_END, NULL } } },
 };
 
 /* Format a step's text with the fixture directory. */
