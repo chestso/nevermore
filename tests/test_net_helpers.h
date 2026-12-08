@@ -118,6 +118,14 @@ static int test_bind_last_localhost_addr(int *port)
     return fd;
 }
 
+/* The scratch cwd is a pid formatting, never a user path:
+ * "/tmp/nm-test-cwd-2147483647" is 28 bytes, and Windows' spelling
+ * under C:/Users/Public is 36. This is both the room the two helpers
+ * below keep and the bound a caller appends a leaf to — so a
+ * "%s/leaf" snprintf into a buffer sized from it is provably a fit
+ * instead of a 511-byte maybe (-Wformat-truncation). */
+#define TEST_SCRATCH_DIR_MAX 64
+
 /* Pin the process cwd to a scratch directory (per-pid temp dir).
  *
  * Why: agents discover AGENTS.md from the working directory. A test
@@ -133,7 +141,7 @@ static int test_bind_last_localhost_addr(int *port)
 static int test_chdir_to_scratch(void) TEST_NET_HELPERS_UNUSED;
 static int test_chdir_to_scratch(void)
 {
-    static char dir[512];
+    static char dir[TEST_SCRATCH_DIR_MAX];
 #ifdef _WIN32
     snprintf(dir, sizeof(dir), "C:/Users/Public/nm-test-cwd-%d",
              (int)getpid());
@@ -152,7 +160,7 @@ static int test_chdir_to_scratch(void)
 static const char *test_scratch_dir(void) TEST_NET_HELPERS_UNUSED;
 static const char *test_scratch_dir(void)
 {
-    static char dir[512];
+    static char dir[TEST_SCRATCH_DIR_MAX];
 #ifdef _WIN32
     snprintf(dir, sizeof(dir), "C:/Users/Public/nm-test-cwd-%d",
              (int)getpid());
