@@ -698,9 +698,8 @@ append-only and the agent is its only writer, so there is deliberately no
 non-const accessor. A mid-turn save is fine: appends land at round boundaries,
 so the file is the session as of the last completed round.
 
-**The saved file is markdown whose structure is the session's, and it is also
-loadable** (`nm_session_load` is still a post-1.0 stub; save is an inspection
-surface):
+**The saved file is markdown whose structure is the session's, and it loads back**
+(`nm_session_load(path, reason, cap)` — refuse-don't-degrade):
 
 - `user` and `assistant` bodies are prose, written live, including the round's
   reasoning trace under its own `### reasoning` label (then `### content`).
@@ -709,21 +708,29 @@ surface):
   without rewriting anything.
 - A body is arbitrary bytes, so no delimiter may decide structure. A
   `<!-- meta: … -->` line per message carries the role, the tool facts, and
-  every body's **exact byte count**; a reader consumes that many bytes and never
-  scans inside a body.
+  every body's **exact byte count**; the loader consumes that many bytes and
+  never scans inside a body.
 - That guarantee covers bodies only. The `## <role> (tool) id=…` heading is the
   one uncounted line, and its tool name and call id are wire strings, so control
   bytes are escaped to visible `\xNN` (a `\n` would split the heading and forge
-  a meta line). Readers take tool facts from meta and require the meta comment
-  to be the first line after the heading.
+  a meta line). The loader requires the meta comment to be the first line after
+  the heading LF and takes the tool facts from meta, never the display-only
+  heading.
 - Relayed wire JSON rides optional comment lines beside the body, never in meta
   and never counted: `<!-- tool_calls: … -->` and
   `<!-- reasoning_details: … -->`. The same writer escapes `-->` as `--\u003e`
   (the same JSON value), and the format version does not move for an optional
   line.
-- Images are declared in meta but not written (a data URL is megabytes), so a
-  loader must refuse such a file rather than rebuild a session whose request
+- Images are declared in meta but not written (a data URL is megabytes), so the
+  loader refuses such a file rather than rebuild a session whose request
   prefix differs.
+- The build mapping is the append doors themselves (message 0 through
+  `nm_session_set_system`), so a loaded session re-saves byte-identically and
+  its request prefix is the saved chat's own. Every refusal names its class in
+  the attach family's register (`"unreadable"`, `"empty file"`,
+  `"not a nevermore session"`, `"unknown format"`, `"truncated"`,
+  `"malformed structure"`, `"declares images"`, `"no memory"`), and no file is
+  ever half-loaded: the load either returns a whole session or nothing.
 
 ### Context (`src/context.c`)
 

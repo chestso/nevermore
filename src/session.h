@@ -311,7 +311,30 @@ const NmSessionMessage *nm_session_get(const NmSession *s, size_t i);
  * paths, and until then a loader must refuse a save that declares them
  * rather than rebuild a different session. */
 int nm_session_save(const NmSession *s, const char *path);
-NmSession *nm_session_load(const char *path);
+
+/* Load a saved session back: the whole file read BINARY (the save
+ * writes LF on purpose), and a load that REFUSES rather than degrades —
+ * never a half-built session. The structure is the meta line's
+ * DECLARED COUNTS (never a delimiter a body can contain), and the
+ * shape rules are the writer's own grammar, enforced: the meta comment
+ * is the first line after the heading LF (the heading is display-only
+ * and its tool facts are never read), a labeled section carries its
+ * trace part first, no part exists without bytes, a system section
+ * leads the file, and an assistant section carries either content or
+ * tool_calls — the both-together shape only the images flavor
+ * produces, and images are refused. The build mapping is the append
+ * doors themselves (message 0 through nm_session_set_system), so a
+ * loaded session re-saves byte-identically and its request prefix is
+ * the saved chat's own; NULL and "" need no care because the save
+ * records only what a request can see. A message declaring images is
+ * refused whole-file (the bytes are not in the file); a zero-message
+ * file is legal and loads an empty session. `reason` carries the
+ * refusal vocabulary on failure (the attach family's register:
+ * "unreadable", "empty file", "not a nevermore session", "unknown
+ * format", "truncated", "malformed structure", "declares images", "no
+ * memory") and "" on success; it may be NULL when nobody will read
+ * it. */
+NmSession *nm_session_load(const char *path, char *reason, size_t reason_cap);
 
 #ifdef __cplusplus
 }

@@ -1083,17 +1083,636 @@ int nm_session_save(const NmSession *s, const char *path)
     return 0;
 }
 
-NmSession *nm_session_load(const char *path)
+/* ---------------------------------------------------------------- */
+/* The load (the save's reader half)                                 */
+/* ---------------------------------------------------------------- */
+
+/* The loadable-session contract. The save is the session, and the
+ * loader rebuilds it through the same append doors that built the
+ * original, so a loaded chat's request prefix is the saved chat's own
+ * (the provider's cache key) and a re-save is byte-identical. Three
+ * rules make that true, and each one is enforced below:
+ *
+ *   1. No delimiter a BODY can contain may decide the structure. The
+ *      meta line's DECLARED COUNTS are the structure: a body is
+ *      consumed by its count, never scanned, so a body holding `## `,
+ *      `### content`, a meta line or an unbalanced fence is inert
+ *      bytes. The `--\u003e` escape and the heading's `\xNN` escape
+ *      are the writer's devices for the two UNCOUNTED channels (the
+ *      comment lines and the heading), and the reader holds the
+ *      writer to them: the meta comment is the FIRST line after the
+ *      heading LF, and the tool facts come from meta, never the
+ *      display-only heading.
+ *   2. The loader refuses rather than degrades. Any mismatch — a
+ *      wrong label, a short body, a fence that does not close, bytes
+ *      past the declared message count, a role or part shape the
+ *      append doors never produce — fails the WHOLE load, and the
+ *      refusal names its class in the attach family's register.
+ *   3. The build mapping is the writer's own inverse. Message 0 is
+ *      the system prompt (nm_session_set_system, "" when the section
+ *      carries no part, so an empty prompt round trips); a tool
+ *      message goes through nm_session_append_tool_result with its
+ *      facts from meta; an assistant with tool_calls through
+ *      nm_session_append_tool_call, else nm_session_append_reasoning.
+ *      NULL and "" are the same bytes in a request, so the mapping
+ *      never needs to care which one the original had — the save
+ *      records only what a request can see, and the re-save agrees.
+ *
+ * Images are the one thing the file DECLARES instead of carries (a
+ * data URL is megabytes), so a message declaring them is refused
+ * whole-file: a load that dropped the parts would rebuild a session
+ * whose request prefix differs from the chat that was saved. */
+
+/* The reader's refusal slot: one vocabulary word, set at the moment
+ * of refusal, never a byte offset — the file is a document a person
+ * can open, and the reason says why it is not a session. */
+static void load_reason(char *reason, size_t cap, const char *msg)
 {
-    /* The load half, not built yet: read each meta line, consume exactly
-     * the counted bodies, refuse on any mismatch, on a format it does not
-     * know, or on a message declaring images (the bytes are not in the
-     * file). Two obligations it must keep from the format's own rules:
-     * the meta comment is the FIRST line after the heading LF (anything
-     * between them is a structural error — that is what the heading's
-     * escape makes checkable), and every tool fact comes from meta, never
-     * from the heading, which is display-only. test_session.c's reader is
-     * its prototype; save is the inspection surface today. */
-    (void)path;
+    if (reason && cap)
+        snprintf(reason, cap, "%s", msg);
+}
+
+/* The reader state: the whole file in memory (read once, BINARY) and
+ * a cursor into it, plus the caller's refusal slot. */
+typedef struct
+{
+    const char *p, *end;
+    char *reason;
+    size_t reason_cap;
+} Rd;
+
+static void rd_refuse(Rd *r, const char *msg)
+{
+    load_reason(r->reason, r->reason_cap, msg);
+}
+
+/* One parsed message: exactly the fields the append doors take. Every
+ * field is heap-owned by the struct; a refusal frees them all, so a
+ * half-built message never reaches the session. */
+typedef struct
+{
+    NmRole role;
+    char *tool_name;
+    char *tool_call_id;
+    char *reasoning;
+    char *content;
+    char *tool_calls;
+    char *reasoning_details;
+} RdMsg;
+
+static void rd_msg_free(RdMsg *m)
+{
+    free(m->tool_name);
+    free(m->tool_call_id);
+    free(m->reasoning);
+    free(m->content);
+    free(m->tool_calls);
+    free(m->reasoning_details);
+    memset(m, 0, sizeof(*m));
+}
+
+/* Does the cursor sit on this literal? (A peek: nothing is consumed.) */
+static int rd_at(const Rd *r, const char *lit)
+{
+    size_t n = strlen(lit);
+    return (size_t)(r->end - r->p) >= n && memcmp(r->p, lit, n) == 0;
+}
+
+/* Consume a literal. A file that ends INSIDE the literal was cut (the
+ * bytes present are its true prefix): "truncated". Bytes that differ
+ * are the caller's `wrong`. */
+static int rd_lit(Rd *r, const char *lit, const char *wrong)
+{
+    size_t n = strlen(lit);
+    size_t left = (size_t)(r->end - r->p);
+    if (left < n) {
+        rd_refuse(r, memcmp(r->p, lit, left) == 0 ? "truncated" : wrong);
+        return -1;
+    }
+    if (memcmp(r->p, lit, n) != 0) {
+        rd_refuse(r, wrong);
+        return -1;
+    }
+    r->p += n;
+    return 0;
+}
+
+/* One line, without its LF. Every structural line the save writes ends
+ * with one, so a line the file ends inside was cut, not forged. */
+static int rd_line(Rd *r, const char **line, size_t *len)
+{
+    const char *nl = memchr(r->p, '\n', (size_t)(r->end - r->p));
+    if (!nl) {
+        rd_refuse(r, "truncated");
+        return -1;
+    }
+    *line = r->p;
+    *len = (size_t)(nl - r->p);
+    r->p = nl + 1;
+    return 0;
+}
+
+/* One `<!-- <name>: <json> -->` comment line — the caller has already
+ * consumed the introducing literal, so the cursor sits on the JSON.
+ * The writer escapes every `-->` inside a payload as `--\u003e`, so
+ * the FIRST terminator is the comment's own: a payload cannot end it
+ * early. Returns the parsed value; the caller frees it. */
+static NmJson *rd_comment(Rd *r)
+{
+    const char *term = NULL;
+    for (const char *q = r->p; q + 4 <= r->end; q++) {
+        if (memcmp(q, " -->", 4) == 0) {
+            term = q;
+            break;
+        }
+    }
+    if (!term) {
+        rd_refuse(r, "truncated");
+        return NULL;
+    }
+    const char *jerr = NULL;
+    NmJson *j = nm_json_parse(r->p, (size_t)(term - r->p), &jerr);
+    if (!j) {
+        rd_refuse(r, "malformed structure");
+        return NULL;
+    }
+    r->p = term + 4;
+    if (rd_lit(r, "\n", "malformed structure") != 0) {
+        nm_json_free(j);
+        return NULL;
+    }
+    return j;
+}
+
+/* One part's introduction: the single LF that opens it, then — for a
+ * traced message — the label line and its blank. The label is the
+ * READER's marker, so the loader verifies it names the part meta
+ * declared; a body containing a line that looks like one is inside
+ * the counted bytes and is never read as an introduction. */
+static int rd_part_intro(Rd *r, int labeled, const char *name)
+{
+    if (labeled) {
+        if (rd_lit(r, "\n### ", "malformed structure") != 0)
+            return -1;
+        const char *line;
+        size_t len;
+        if (rd_line(r, &line, &len) != 0)
+            return -1;
+        if (len != strlen(name) || memcmp(line, name, len) != 0) {
+            rd_refuse(r, "malformed structure");
+            return -1;
+        }
+        return rd_lit(r, "\n", "malformed structure");
+    }
+    return rd_lit(r, "\n", "malformed structure");
+}
+
+/* One body, taken by its DECLARED COUNT — the whole loadability claim.
+ * A relayed body rides a fence, and the fence is the writer's own
+ * property, checked here: a run of ticks with the `text` info string,
+ * closed by a run of the same length, so a body carrying backticks
+ * still reads back and no body can close its own block early. */
+static char *rd_body(Rd *r, int fenced, size_t count)
+{
+    size_t ticks = 0;
+    if (fenced) {
+        while (r->p + ticks < r->end && r->p[ticks] == '`')
+            ticks++;
+        if (ticks < 3) {
+            rd_refuse(r, r->p + ticks == r->end ? "truncated"
+                                                : "malformed structure");
+            return NULL;
+        }
+        r->p += ticks;
+        if (rd_lit(r, "text\n", "malformed structure") != 0)
+            return NULL;
+    }
+    if ((size_t)(r->end - r->p) < count) {
+        rd_refuse(r, "truncated");
+        return NULL;
+    }
+    char *body = malloc(count + 1);
+    if (!body) {
+        rd_refuse(r, "no memory");
+        return NULL;
+    }
+    memcpy(body, r->p, count);
+    body[count] = '\0';
+    r->p += count;
+    /* The writer adds one LF when the body does not end with one; the
+     * count is what tells the body's own trailing newline from the
+     * syntactic one. */
+    if (body[count - 1] != '\n' &&
+        rd_lit(r, "\n", "malformed structure") != 0) {
+        free(body);
+        return NULL;
+    }
+    if (fenced) {
+        for (size_t k = 0; k < ticks; k++) {
+            if ((size_t)(r->end - r->p) <= k) {
+                rd_refuse(r, "truncated");
+                free(body);
+                return NULL;
+            }
+            if (r->p[k] != '`') {
+                rd_refuse(r, "malformed structure");
+                free(body);
+                return NULL;
+            }
+        }
+        r->p += ticks;
+        if (rd_lit(r, "\n", "malformed structure") != 0) {
+            free(body);
+            return NULL;
+        }
+    }
+    return body;
+}
+
+/* One message: the heading (consumed whole — display only, its tool
+ * facts never read), the meta comment (the FIRST line after the
+ * heading LF: anything between the two is a structural error, which
+ * is what the heading's escape makes enforceable), the parts by
+ * count, then the optional relayed-JSON comments in the writer's
+ * order. On refusal the message's own fields are freed here; on
+ * success the caller owns them and frees them once the append doors
+ * have copied what they need. */
+static int rd_message(Rd *r, size_t idx, RdMsg *m)
+{
+    NmJson *meta = NULL;
+    int rc = -1;
+    memset(m, 0, sizeof(*m));
+    const char *line;
+    size_t len;
+
+    if (rd_lit(r, "\n## ", "malformed structure") != 0)
+        return -1;
+    if (rd_line(r, &line, &len) != 0)
+        return -1;
+    if (rd_lit(r, "<!-- meta: ", "malformed structure") != 0)
+        return -1;
+    meta = rd_comment(r);
+    if (!meta)
+        return -1;
+    if (nm_json_type(meta) != NM_JSON_OBJECT) {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+
+    /* A message declaring images is refused: the bytes are not in the
+     * file (a data URL is megabytes, and the save is an inspection
+     * surface), so a load that dropped them would rebuild a session
+     * whose request prefix differs from the chat that was saved. */
+    if (nm_json_get(meta, "images") != NULL) {
+        rd_refuse(r, "declares images");
+        goto fail;
+    }
+
+    NmJson *jrole = nm_json_get(meta, "role");
+    NmJson *jparts = nm_json_get(meta, "parts");
+    const char *role = nm_json_str(jrole);
+    if (!role || !jparts || nm_json_type(jparts) != NM_JSON_ARRAY) {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+    NmRole rrole;
+    if (strcmp(role, "system") == 0)
+        rrole = NM_ROLE_SYSTEM;
+    else if (strcmp(role, "user") == 0)
+        rrole = NM_ROLE_USER;
+    else if (strcmp(role, "assistant") == 0)
+        rrole = NM_ROLE_ASSISTANT;
+    else if (strcmp(role, "tool") == 0)
+        rrole = NM_ROLE_TOOL;
+    else {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+    /* Message 0 is the system prompt by contract (the one door is
+     * nm_session_set_system), so a system section anywhere else has
+     * no build mapping. */
+    if (rrole == NM_ROLE_SYSTEM && idx != 0) {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+    /* The tool facts are the TOOL role's (the writer takes them from
+     * a tool message alone); on any other role they are a shape the
+     * build mapping cannot carry. */
+    NmJson *jtn = nm_json_get(meta, "tool_name");
+    NmJson *jti = nm_json_get(meta, "tool_call_id");
+    const char *tn = jtn ? nm_json_str(jtn) : NULL;
+    const char *ti = jti ? nm_json_str(jti) : NULL;
+    if ((jtn && !tn) || (jti && !ti) ||
+        ((jtn || jti) && rrole != NM_ROLE_TOOL)) {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+
+    /* Every pair first: [name, count], a positive whole count the
+     * file can hold, a name the writer can spell. A zero-count part
+     * is a lie (a part exists iff it has bytes). */
+    size_t nparts = nm_json_len(jparts);
+    for (size_t k = 0; k < nparts; k++) {
+        NmJson *pair = nm_json_at(jparts, k);
+        NmJson *jname = pair ? nm_json_at(pair, 0) : NULL;
+        NmJson *jcount = pair ? nm_json_at(pair, 1) : NULL;
+        if (!pair || nm_json_type(pair) != NM_JSON_ARRAY ||
+            nm_json_len(pair) != 2 || !jname ||
+            nm_json_type(jname) != NM_JSON_STRING || !jcount ||
+            nm_json_type(jcount) != NM_JSON_NUMBER) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        const char *name = nm_json_str(jname);
+        if (strcmp(name, "reasoning") != 0 &&
+            strcmp(name, "content") != 0) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        double dcount = nm_json_num(jcount);
+        if (dcount < 1.0) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        if (dcount > (double)(size_t)(r->end - r->p)) {
+            rd_refuse(r, "truncated");
+            goto fail;
+        }
+        if (dcount != (double)(size_t)dcount) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+    }
+
+    /* The labeled equivalence: a message carrying a trace labels
+     * every part and its trace part comes FIRST, and the converse
+     * holds too — a `reasoning` part is always labeled — so either
+     * side alone is a shape the writer never made (and a body the
+     * re-save would write differently, which is what refuses it).
+     * Around it, the writer's own per-role shapes: system, user and
+     * tool sections are never labeled and carry at most one body. */
+    int labeled = 0;
+    if (nparts > 0) {
+        labeled = rd_at(r, "\n### ");
+        const char *name0 =
+            nm_json_str(nm_json_at(nm_json_at(jparts, 0), 0));
+        int trace_first = strcmp(name0, "reasoning") == 0;
+        if (labeled != trace_first ||
+            (rrole != NM_ROLE_ASSISTANT && labeled) ||
+            (rrole != NM_ROLE_ASSISTANT && nparts > 1) ||
+            (labeled && nparts > 2) || (!labeled && nparts > 1)) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        if (labeled && nparts == 2) {
+            const char *name1 =
+                nm_json_str(nm_json_at(nm_json_at(jparts, 1), 0));
+            if (strcmp(name1, "content") != 0) {
+                rd_refuse(r, "malformed structure");
+                goto fail;
+            }
+        }
+    }
+
+    /* The bodies, in speech order (the meta's order is the file's). */
+    int fenced = (rrole == NM_ROLE_SYSTEM || rrole == NM_ROLE_TOOL);
+    for (size_t k = 0; k < nparts; k++) {
+        NmJson *pair = nm_json_at(jparts, k);
+        const char *name = nm_json_str(nm_json_at(pair, 0));
+        size_t count = (size_t)nm_json_num(nm_json_at(pair, 1));
+        if (rd_part_intro(r, labeled, name) != 0)
+            goto fail;
+        char *body = rd_body(r, fenced, count);
+        if (!body)
+            goto fail;
+        if (strcmp(name, "reasoning") == 0)
+            m->reasoning = body;
+        else
+            m->content = body;
+    }
+
+    /* The relayed wire JSON, in the writer's order, each at most once.
+     * Both are the assistant's alone; anywhere else they are a shape
+     * the doors cannot carry. */
+    if (rd_at(r, "\n<!-- tool_calls: ")) {
+        if (rrole != NM_ROLE_ASSISTANT) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        if (rd_lit(r, "\n<!-- tool_calls: ", "malformed structure") != 0)
+            goto fail;
+        NmJson *tc = rd_comment(r);
+        if (!tc)
+            goto fail;
+        m->tool_calls = nm_json_dump(tc);
+        nm_json_free(tc);
+        if (!m->tool_calls) {
+            rd_refuse(r, "no memory");
+            goto fail;
+        }
+    }
+    if (rd_at(r, "\n<!-- reasoning_details: ")) {
+        if (rrole != NM_ROLE_ASSISTANT) {
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        if (rd_lit(r, "\n<!-- reasoning_details: ",
+                   "malformed structure") != 0)
+            goto fail;
+        NmJson *rd = rd_comment(r);
+        if (!rd)
+            goto fail;
+        m->reasoning_details = nm_json_dump(rd);
+        nm_json_free(rd);
+        if (!m->reasoning_details) {
+            rd_refuse(r, "no memory");
+            goto fail;
+        }
+    }
+    /* An assistant section carrying content AND tool_calls is the one
+     * shape only the images flavor produces (the round's images ride
+     * the message-level array beside the calls), and images are
+     * refused — the mapping (nm_session_append_tool_call, which
+     * carries no content) would drop the content and the re-save
+     * would differ. */
+    if (m->content && m->tool_calls) {
+        rd_refuse(r, "malformed structure");
+        goto fail;
+    }
+
+    m->role = rrole;
+    if (tn) {
+        m->tool_name = strdup(tn);
+        if (!m->tool_name) {
+            rd_refuse(r, "no memory");
+            goto fail;
+        }
+    }
+    if (ti) {
+        m->tool_call_id = strdup(ti);
+        if (!m->tool_call_id) {
+            rd_refuse(r, "no memory");
+            goto fail;
+        }
+    }
+    rc = 0;
+out:
+    nm_json_free(meta);
+    return rc;
+fail:
+    rd_msg_free(m);
+    goto out;
+}
+
+NmSession *nm_session_load(const char *path, char *reason, size_t reason_cap)
+{
+    load_reason(reason, reason_cap, "");
+    if (!path || !*path) {
+        load_reason(reason, reason_cap, "unreadable");
+        return NULL;
+    }
+    /* BINARY, the whole file at once: the save writes LF on purpose,
+     * and a reader that streamed would have to reconcile partial
+     * reads with counts that span them. One read, one buffer, one
+     * cursor — a refusal is a fact about the bytes, not about I/O. */
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        load_reason(reason, reason_cap, "unreadable");
+        return NULL;
+    }
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    for (;;) {
+        if (len == cap) {
+            size_t ncap = cap ? cap * 2 : 4096;
+            char *nb = realloc(buf, ncap);
+            if (!nb) {
+                free(buf);
+                fclose(f);
+                load_reason(reason, reason_cap, "no memory");
+                return NULL;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        size_t n = fread(buf + len, 1, cap - len, f);
+        if (n == 0)
+            break;
+        len += n;
+    }
+    int io_bad = ferror(f);
+    fclose(f);
+    if (io_bad) {
+        free(buf);
+        load_reason(reason, reason_cap, "unreadable");
+        return NULL;
+    }
+    if (len == 0) {
+        free(buf);
+        load_reason(reason, reason_cap, "empty file");
+        return NULL;
+    }
+    /* strtol reads through the buffer, so terminate it; the read loop
+     * leaves room (it only fread's into space it has). */
+    buf[len] = '\0';
+
+    Rd r = { buf, buf + len, reason, reason_cap };
+    NmSession *s = nm_session_new(NULL);
+    if (!s) {
+        free(buf);
+        load_reason(reason, reason_cap, "no memory");
+        return NULL;
+    }
+
+    /* The header: the file's own declaration. */
+    if (rd_lit(&r, "<!-- nevermore session: ",
+               "not a nevermore session") != 0)
+        goto fail;
+    if (r.p == r.end || *r.p < '0' || *r.p > '9') {
+        rd_refuse(&r, "not a nevermore session");
+        goto fail;
+    }
+    char *endp = NULL;
+    long count = strtol(r.p, &endp, 10);
+    r.p = endp;
+    if (rd_lit(&r, " messages -->\n", "not a nevermore session") != 0)
+        goto fail;
+    /* The format line is the one version channel. A file whose second
+     * line is not the format comment is a format this loader does not
+     * speak — format 2 carried no meta at all. */
+    if (rd_lit(&r, "<!-- nevermore session-format: ",
+               "unknown format") != 0)
+        goto fail;
+    if (r.p == r.end || *r.p < '0' || *r.p > '9') {
+        rd_refuse(&r, "unknown format");
+        goto fail;
+    }
+    {
+        char *fend = NULL;
+        long fmt = strtol(r.p, &fend, 10);
+        r.p = fend;
+        if (fmt != 3) {
+            rd_refuse(&r, "unknown format");
+            goto fail;
+        }
+    }
+    if (rd_lit(&r, " -->\n", "unknown format") != 0)
+        goto fail;
+
+    /* The messages, by the header's count. The loop's two ends are the
+     * two count refusals: bytes past the declared count are structure
+     * the file did not declare, and an EOF before it is a cut. */
+    {
+        size_t idx = 0;
+        for (;;) {
+            if (r.p == r.end)
+                break;
+            if ((long)idx == count) {
+                rd_refuse(&r, "malformed structure");
+                goto fail;
+            }
+            RdMsg m;
+            if (rd_message(&r, idx, &m) != 0)
+                goto fail;
+            /* The build mapping (rule 3 above): the append doors
+             * themselves, so the loaded session is one the doors
+             * could have built. */
+            int ok;
+            if (m.role == NM_ROLE_SYSTEM)
+                ok = nm_session_set_system(
+                         s, m.content ? m.content : "") == 0;
+            else if (m.role == NM_ROLE_TOOL)
+                ok = nm_session_append_tool_result(s, m.tool_call_id,
+                                                   m.tool_name,
+                                                   m.content) != NULL;
+            else if (m.role == NM_ROLE_ASSISTANT && m.tool_calls)
+                ok = nm_session_append_tool_call(s, m.tool_calls,
+                                                 m.reasoning,
+                                                 m.reasoning_details) !=
+                     NULL;
+            else if (m.role == NM_ROLE_ASSISTANT)
+                ok = nm_session_append_reasoning(s, m.reasoning,
+                                                 m.reasoning_details,
+                                                 m.content) != NULL;
+            else
+                ok = nm_session_append(s, NM_ROLE_USER, m.content) !=
+                     NULL;
+            rd_msg_free(&m);
+            if (!ok) {
+                rd_refuse(&r, "no memory");
+                goto fail;
+            }
+            idx++;
+        }
+        if ((long)idx != count) {
+            rd_refuse(&r, "truncated");
+            goto fail;
+        }
+    }
+    free(buf);
+    return s;
+fail:
+    free(buf);
+    nm_session_free(s); /* never a half-built session */
     return NULL;
 }
