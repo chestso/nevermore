@@ -8397,7 +8397,154 @@ static void test_session_inspects_and_saves(void)
     /* An unknown subcommand is refused by name, never guessed at. */
     harness_submit(h, "/session bogus");
     ASSERT_TRUE(strstr(harness_read(h),
-                       "session: expected nothing, 'list', or 'save [path]'") != NULL);
+                       "session: expected nothing, 'list', 'save [path]', "
+                       "or 'load [path]'") != NULL);
+}
+
+/* /session load — the save's other half, through the app. The saved
+ * chat arrives as ONE interactive event: the boundary and the notice
+ * naming the file and the count, never a projection of the loaded
+ * conversation (no submit echoes, no answer streams — those
+ * interactions never ran in this process). The honest visibility is
+ * /session list, one keystroke away; the loaded messages themselves
+ * ride the next request, which is the real-stack prefix proof. */
+static void test_session_load_replaces_the_chat(void)
+{
+    /* A saved chat, built directly (the file, not the live wire): a
+     * prompt of its own and one exchange. */
+    NmSession *saved = nm_session_new("the saved chat's prompt");
+    nm_session_append(saved, NM_ROLE_USER, "the saved question");
+    nm_session_append(saved, NM_ROLE_ASSISTANT, "the saved answer");
+    char path[300];
+    snprintf(path, sizeof(path), "%s/nm-chat-load.md", test_scratch_dir());
+    ASSERT_EQ(nm_session_save(saved, path), 0);
+    nm_session_free(saved);
+
+    /* A live chat first: one turn, so the chat being replaced is
+     * real, and a second round for the turn after the load. */
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"live answer\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"kept going\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "live question");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h), "live answer") != NULL);
+
+    /* The load: adopted, and the notice is the boundary's whole
+     * record — what arrived, how much, where to look. */
+    char cmd[340];
+    snprintf(cmd, sizeof(cmd), "/session load %s", path);
+    harness_submit(h, cmd);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "loaded session ← ") != NULL);
+    ASSERT_TRUE(strstr(out, "3 messages") != NULL);
+    ASSERT_TRUE(strstr(out, "/session list shows it") != NULL);
+
+    /* NO PROJECTION: the loaded conversation never appears as rows —
+     * not its question, not its answer, not even its prompt. */
+    ASSERT_TRUE(strstr(out, "the saved question") == NULL);
+    ASSERT_TRUE(strstr(out, "the saved answer") == NULL);
+    ASSERT_TRUE(strstr(out, "the saved chat's prompt") == NULL);
+
+    /* The session IS the loaded one now, and /session list — the
+     * honest visibility, never auto-run — prints its shape: facts,
+     * never bodies. */
+    const NmSession *sess = nm_agent_session(nm_chat_app_agent(h->app));
+    ASSERT_EQ(nm_session_len(sess), 3u);
+    harness_submit(h, "/session list");
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "  #0   system") != NULL);
+    ASSERT_TRUE(strstr(out, "  #1   user") != NULL);
+    ASSERT_TRUE(strstr(out, "  #2   assistant") != NULL);
+    ASSERT_TRUE(strstr(out, "the saved question") == NULL);
+
+    /* The real-stack prefix proof: the next turn's request carries
+     * every loaded message — the loaded prompt, the loaded exchange —
+     * byte for byte, before the new user message. */
+    harness_submit(h, "continue");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_TRUE(strstr(greq(sc.ts), "the saved chat's prompt") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "the saved question") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "the saved answer") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "continue") != NULL);
+    /* The replaced chat's rows never ride the wire either. */
+    ASSERT_TRUE(strstr(greq(sc.ts), "live question") == NULL);
+
+    remove(path);
+}
+
+/* While a turn is in flight, Enter is the silent type-ahead no-op: the
+ * load line waits in the input and NOTHING swaps — no notice, the live
+ * session stands. The cancel ends the turn, and the buffered line
+ * submits then. */
+static void test_session_load_waits_for_the_turn(void)
+{
+    NmSession *saved = nm_session_new("the loaded prompt");
+    nm_session_append(saved, NM_ROLE_USER, "a question");
+    char path[300];
+    snprintf(path, sizeof(path), "%s/nm-chat-busy.md", test_scratch_dir());
+    ASSERT_EQ(nm_session_save(saved, path), 0);
+    nm_session_free(saved);
+
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] = ""; /* stalls: no bytes, so the turn stays in flight */
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    harness_submit(h, "stall please");
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    const NmSession *live = nm_agent_session(nm_chat_app_agent(h->app));
+    ASSERT_EQ(nm_session_len(live), 2u); /* the prompt + this turn */
+
+    /* Typed during the turn: Enter is the no-op, the line stays. */
+    char cmd[340];
+    snprintf(cmd, sizeof(cmd), "/session load %s", path);
+    harness_submit(h, cmd);
+    ASSERT_TRUE(strstr(harness_read(h), "loaded session ← ") == NULL);
+    ASSERT_EQ(nm_agent_session(nm_chat_app_agent(h->app)), live);
+
+    /* The cancel ends the turn; the buffered line submits now. */
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    harness_enter(h);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "loaded session ← ") != NULL);
+    ASSERT_TRUE(strstr(out, "2 messages") != NULL);
+    ASSERT_EQ(nm_session_len(nm_agent_session(nm_chat_app_agent(h->app))), 2u);
+
+    remove(path);
+}
+
+/* A file that is not a session is refused with the loader's own
+ * reason, and the live chat is untouched. */
+static void test_session_load_refuses_garbage(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char path[300];
+    snprintf(path, sizeof(path), "%s/nm-chat-garbage.md", test_scratch_dir());
+    FILE *f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("just some markdown, not a session\n", f);
+    fclose(f);
+    char cmd[340];
+    snprintf(cmd, sizeof(cmd), "/session load %s", path);
+    harness_submit(h, cmd);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "cannot load") != NULL);
+    ASSERT_TRUE(strstr(out, "not a nevermore session") != NULL);
+    ASSERT_TRUE(strstr(out, "loaded session ← ") == NULL);
+    /* Nothing was written and nothing was adopted. */
+    remove(path);
+    harness_submit(h, "/session");
+    ASSERT_TRUE(strstr(harness_read(h),
+                       "session: nothing yet — no turn has run") != NULL);
 }
 
 /* Nothing has been said yet: the commands say so rather than invent a
@@ -10400,6 +10547,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_image_save_writes_the_received_image);
     RUN_TEST(test_image_save_without_images);
     RUN_TEST(test_session_inspects_and_saves);
+    RUN_TEST(test_session_load_replaces_the_chat);
+    RUN_TEST(test_session_load_waits_for_the_turn);
+    RUN_TEST(test_session_load_refuses_garbage);
     RUN_TEST(test_session_commands_without_a_turn);
     RUN_TEST(test_model_picker_table);
     RUN_TEST(test_model_picker_sees_past_the_old_row_cap);

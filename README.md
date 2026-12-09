@@ -188,8 +188,9 @@ conversation — and the switch is `shell_mode off`.
   it and hollow `✧` when it is the model's default
 - `/context`: the exact token breakdown (last round, session totals, cache read
   rate)
-- `/session`, `/session list`, `/session save [path]`: inspect or save the
-  session as markdown
+- `/session`, `/session list`, `/session save [path]`, `/session load [path]`:
+  inspect the session, write it as markdown, or replace the chat with a saved
+  one
 - `/image [<path>|-<n>|list|save [n] [path]]`: attach, drop, list or save images
 - `/ps`, `/kill <id>`: list or stop background jobs
 - `/skills`: list discovered skills and any validation findings
@@ -480,12 +481,19 @@ images itself.
 /session              # shape: messages by role, size, images
 /session list         # every message, numbered
 /session save [path]  # markdown, default nevermore-session.md
+/session load [path]  # replace the chat with a saved one
 ```
 
 Message 0 is the assembled system prompt. The saved file is markdown (prose as
 written, system prompt and tool results in fenced blocks) with a `<!-- meta -->`
 line per message carrying exact body byte counts. Images are not written; use
-`/image save`. Loading a saved session back is not implemented yet.
+`/image save`.
+
+`/session load` swaps the whole chat for a saved one: the transcript starts over
+with the load itself recorded (the loaded conversation is never replayed as
+rows), the next request carries every loaded message, and a file that declares
+images — or any file that is not a session — is refused with the reason, leaving
+the live chat untouched. It is refused while a turn or a shell command runs.
 
 ## Long-running commands
 

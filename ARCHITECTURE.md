@@ -694,9 +694,17 @@ marker in `content`.
 
 **The UI reads the session through one const door**, `nm_agent_session(a)`,
 which backs `/session`, `/session list` and `/session save`. The session is
-append-only and the agent is its only writer, so there is deliberately no
-non-const accessor. A mid-turn save is fine: appends land at round boundaries,
-so the file is the session as of the last completed round.
+append-only and the agent is its only writer, so the one non-const door is a
+whole-session SWAP — `nm_agent_adopt_session(a, s)`, which backs
+`/session load`: refused while a turn is in flight, and on success the agent
+owns the loaded session, kills the `<env>` git stage, closes the capability
+clause's gate (a loaded message 0 is final; re-deriving it would change the
+prefix the loaded chat already paid for) and resets what a fresh agent starts
+empty. A mid-turn save is fine: appends land at round boundaries, so the file
+is the session as of the last completed round. The load is ONE interactive
+event — the transcript boundary plus the notice; the loaded conversation is
+never projected into rows (a recording does not re-enact), and `/session list`
+is the visibility.
 
 **The saved file is markdown whose structure is the session's, and it loads back**
 (`nm_session_load(path, reason, cap)` — refuse-don't-degrade):

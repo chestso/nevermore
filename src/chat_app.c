@@ -2845,6 +2845,9 @@ static void print_help(NmChatApp *app)
                   "  /session list      every message, numbered\n"
                   "  /session save [p]  write the session as markdown\n"
                   "                     (default: nevermore-session.md)\n"
+                  "  /session load [p]  replace the chat with a saved one\n"
+                  "                     (same default; the transcript\n"
+                  "                     starts over with the load)\n"
                   "  /ps                process jobs run by exec_command\n"
                   "  /kill <id>         stop one (group-kill)\n"
                   "  /quit              leave (Ctrl+C twice works too)\n"
@@ -5002,6 +5005,75 @@ static void session_save(NmChatApp *app, const char *arg)
              nm_session_len(s));
 }
 
+/* /session load [path]: replace the live chat with a saved session.
+ * The same path rule as the save (verbatim, trailing blanks trimmed,
+ * bare = the deterministic default). The load happens into a
+ * TEMPORARY session and is ADOPTED only on success, so a refused file
+ * leaves the live chat untouched; a turn or shell command in flight
+ * refuses outright (the in-flight request was composed from the old
+ * session, and no state swaps while anything is live).
+ *
+ * NO PROJECTION — the load is ONE interactive event. The boundary
+ * clears the transcript and the notice names the file and the count;
+ * the loaded messages are never replayed as rows. A recording records
+ * what happened HERE, and a restored conversation did not happen here:
+ * its rows would mime submit echoes and answer streams for
+ * interactions that never ran in this process. The honest visibility
+ * is one keystroke away (/session list, never auto-run), and the
+ * loaded chat's own wire prefix is the session's, byte-stable from the
+ * first request. */
+static void session_load(NmChatApp *app, const char *arg)
+{
+    if (app_busy(app)) {
+        sys_role(app, NM_SGR_ERROR, "session: a turn or command is "
+                                    "running — load after it finishes");
+        return;
+    }
+    char path[1024];
+    const char *p = arg;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    trim_path(p, path, sizeof(path));
+    if (!*path)
+        snprintf(path, sizeof(path), "%s", session_default_path);
+    char reason[64];
+    NmSession *s = nm_session_load(path, reason, sizeof(reason));
+    if (!s) {
+        sys_role(app, NM_SGR_ERROR, "session: cannot load %s — %s", path,
+                 *reason ? reason : "unreadable");
+        return;
+    }
+    if (nm_agent_adopt_session(app->agent, s) != 0) {
+        /* Unreachable past the app_busy refusal; kept so the seam owns
+         * its own failure, not the caller's ordering. */
+        nm_session_free(s);
+        sys_role(app, NM_SGR_ERROR, "session: a turn is in flight — load "
+                                    "after it finishes");
+        return;
+    }
+    /* The new chat's boundary: the /provider reset minus the parts
+     * that stand (provider, model, catalog state). The pending
+     * attachments index the OLD store and die with it, reported like a
+     * provider switch's — an id into a dead store is worse than a lost
+     * attachment; the hold-backs and the owed separator reset with the
+     * transcript. */
+    size_t dropped = app->n_pending;
+    pending_clear(app);
+    app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
+    send_msg(app, tui_msg_transcript_clear());
+    hold_discard(app, NM_STREAM_ID_CONTENT);
+    hold_discard(app, NM_STREAM_ID_REASONING);
+    app->pending_sep = 0;
+    app->reasoning_open = 0;
+    sys_line(app, "loaded session ← %s (%zu messages) — /session list "
+                  "shows it",
+             path, nm_session_len(nm_agent_session(app->agent)));
+    if (dropped)
+        sys_line(app, "image: %zu pending attachment%s dropped with the "
+                      "session",
+                 dropped, dropped == 1 ? "" : "s");
+}
+
 static void session_command(NmChatApp *app, const char *arg)
 {
     const char *p = arg;
@@ -5021,8 +5093,13 @@ static void session_command(NmChatApp *app, const char *arg)
         session_save(app, p + 4);
         return;
     }
-    sys_role(app, NM_SGR_ERROR, "session: expected nothing, 'list', or "
-                                "'save [path]'");
+    if (strncmp(p, "load", 4) == 0 &&
+        (p[4] == '\0' || p[4] == ' ' || p[4] == '\t')) {
+        session_load(app, p + 4);
+        return;
+    }
+    sys_role(app, NM_SGR_ERROR, "session: expected nothing, 'list', "
+                                "'save [path]', or 'load [path]'");
 }
 
 static void run_command(NmChatApp *app, const char *text, TuiCmd **cmd_out)
