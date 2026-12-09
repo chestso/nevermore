@@ -1356,9 +1356,30 @@ the row sink never downsamples.
 ## The chat transcript protocol
 
 Read before touching `chat_app`. The inline chat renders in the primary terminal
-buffer, and the terminal itself **is** the output history. chat_app does not
-own transcript mechanics: it owns a nacre `TuiTranscript` and posts stream
-messages; nacre is the only caller of `tui_runtime_transcript_write`.
+buffer. **Three stores hold history, one owner each**: the terminal owns the
+committed bytes (the output history the user scrolls), nacre owns the streaming
+state (zero history in inline mode — the alt-screen canvas is the only history
+it may ever hold, material only), and nevermore owns two records — the
+**session** (`session.h`, the wire conversation, which rides every request) and
+the **transcript** (`transcript.h`, the recording of everything that happens
+interactively: submissions, agent runs, system lines, tool panels, images,
+notices, `!` shell output). chat_app does not own transcript mechanics: it
+owns a nacre `TuiTranscript` and posts stream messages; nacre is the only
+caller of `tui_runtime_transcript_write`.
+
+The record is fed at the funnels, in the same breath as their posts (the
+append rule, `transcript.h`): nacre freezes units in post order, so the
+record's order is the screen's order — a commit-time append would invert it.
+It never rides the wire: a local-only event (a slash reply, a notice, `!`
+output) writes the record and never the session, so the next request is
+byte-identical to one made without it. Entries are declarations (kind, role,
+source text), never composed SGR bytes — the one exception is `!` shell
+output, recorded verbatim because a terminal's own bytes are the record. The
+image entry references its source by hash + length and never copies the
+payload; the commit pass's measure seam completes its display spec (the
+transport and cells, or the degradation reason). A transcript clear resets
+the record — a fresh chat's transcript is fresh, and a restored chat's
+records the LOAD itself, never a projection of what was loaded.
 
 - **Streams.** `content` (0, the assistant answer), `reasoning` (1, CoT), and
   nacre's system stream `-1` for every non-agent writer (tool panels, command

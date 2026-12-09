@@ -1,9 +1,9 @@
 /* sysout.c - the system line on a caller's carrier (see sysout.h).
  *
- * Small by design: the whole module is the composition cap, the
- * empty-line rule, and the notice's ordering contract. Everything that
- * is a CARRIER — where the bytes go and what ends a line — belongs to
- * the sink, so this file does not know nacre exists. */
+ * Small by design: the whole module is the notice's composition cap,
+ * the empty-line rule, and the notice's ordering contract. Everything
+ * that is a CARRIER — where the bytes go and what ends a line —
+ * belongs to the sink, so this file does not know nacre exists. */
 
 #include <stdio.h>
 #include <string.h>
@@ -40,17 +40,6 @@ void nm_sysout_blank(NmSysOut *out)
         out->emit(out->userdata, "", 0);
 }
 
-void nm_sysout_vline(NmSysOut *out, const char *fmt, va_list ap)
-{
-    if (!out || !out->emit || !fmt)
-        return;
-    char buf[NM_SYSOUT_LINE_MAX];
-    size_t len = sysout_compose(buf, sizeof(buf), fmt, ap);
-    if (!len)
-        return; /* a half-line is not a line: emit nothing, no phantom row */
-    out->emit(out->userdata, buf, len);
-}
-
 void nm_sysout_vnotice(NmSysOut *out, const char *fmt, va_list ap)
 {
     if (!out || !out->emit || !fmt)
@@ -81,12 +70,9 @@ void nm_sysout_notice(NmSysOut *out, const char *fmt, ...)
     va_end(ap);
 }
 
-void nm_sysout_text(NmSysOut *out, const char *s)
+void nm_sysout_str(NmSysOut *out, const char *bytes, size_t len)
 {
-    if (!out || !out->emit || !s || !*s)
+    if (!out || !out->emit || !bytes || !len)
         return;
-    out->emit(out->userdata, s, strlen(s));
-    /* One final terminator so the next writer starts on a fresh line
-     * (the body's own newlines are the carrier's to normalize). */
-    nm_sysout_blank(out);
+    out->emit(out->userdata, bytes, len);
 }

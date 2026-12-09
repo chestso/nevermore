@@ -435,6 +435,25 @@ static int image_prepare_sixel(NmImageSlot *s, const TuiTerminalProfile *p)
     return 0;
 }
 
+/* The record's IMAGE entries are completed HERE — the one place the
+ * display verdict is decided (the renderers never touch the record:
+ * transcript.h's append rule). Completion, not append: the entry has
+ * existed since its post; this fills its spec — the transport and
+ * cells the terminal will actually take, or the reason it degrades
+ * (transport -1, which is what the slot holds at every failure exit).
+ * A source that matches no pending entry — a model-authored
+ * "![...](...)" line, which is RUN text, not an event — completes
+ * nothing. */
+static void record_image_spec(NmMarkdownRenderState *rs, const char *src,
+                              size_t src_len, const NmImageSlot *s)
+{
+    if (!rs || !rs->rec || !src || !src_len || !s)
+        return;
+    nm_transcript_image_spec(rs->rec, nm_transcript_url_hash(src, src_len),
+                             src_len, s->transport, s->disp_cols,
+                             s->disp_rows, s->reason);
+}
+
 int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
                      const TuiTerminalProfile *profile, int *out_rows,
                      void *user_data)
@@ -470,10 +489,14 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
     if (s->w <= 0 || s->h <= 0) {
         if (s->reason[0] == '\0')
             slot_reason(s, "undecodable source");
+        record_image_spec(rs, text + ref.src_off, ref.src_len, s);
         return 0;
     }
-    if (s->reason[0] != '\0')
-        return 0; /* the load itself failed; the reason is the marker's */
+    if (s->reason[0] != '\0') {
+        /* the load itself failed; the reason is the marker's */
+        record_image_spec(rs, text + ref.src_off, ref.src_len, s);
+        return 0;
+    }
     /* no size gate: a load that reached here holds the payload, and the
      * wire cap already bounded it */
 
@@ -483,6 +506,7 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
     pick_tier(profile, s->format, &tier);
     if (tier.transport < 0) {
         slot_reason(s, tier.reason);
+        record_image_spec(rs, text + ref.src_off, ref.src_len, s);
         return 0;
     }
     s->transport = tier.transport;
@@ -491,10 +515,15 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
     compute_display(s, rs, profile);
 
     if (tier.transport == (int)TUI_IMAGE_SIXEL) {
-        if (image_prepare_sixel(s, profile) != 0)
-            return 0; /* the reason the prep set is the marker's */
+        if (image_prepare_sixel(s, profile) != 0) {
+            /* the reason the prep set is the marker's */
+            record_image_spec(rs, text + ref.src_off, ref.src_len, s);
+            return 0;
+        }
     } else if (image_prepare_png(s, profile) != 0) {
-        return 0; /* kitty and iTerm2 both carry the derived PNG */
+        /* kitty and iTerm2 both carry the derived PNG */
+        record_image_spec(rs, text + ref.src_off, ref.src_len, s);
+        return 0;
     }
 
     if (out_rows) {
@@ -509,6 +538,8 @@ int nm_image_measure(const TuiBlock *blk, const char *text, size_t len,
         *out_rows =
             s->disp_rows + (nm_markdown_trailing_blank(text, len) ? 1 : 0);
     }
+    /* The rendered verdict: transport, cells, no reason. */
+    record_image_spec(rs, text + ref.src_off, ref.src_len, s);
     return 1;
 }
 

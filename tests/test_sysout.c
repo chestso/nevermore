@@ -2,11 +2,11 @@
  * the injection point, so nothing here is a terminal, a pipe or nacre).
  *
  * What this pins, in the order the design cares:
- *   - a line is the COMPOSED BYTES and nothing else: no terminator, no
- *     framing — the carrier owns its newline (CRLF in the transcript,
- *     LF on stderr), which is the only reason one implementation can
- *     serve both entry paths;
- *   - a line that composes to zero bytes emits NOTHING: no phantom
+ *   - a plain line is the ALREADY-COMPOSED bytes and nothing else: no
+ *     terminator, no framing, no second scan — the carrier owns its
+ *     newline (CRLF in the transcript, LF on stderr), which is the only
+ *     reason one implementation can serve both entry paths;
+ *   - a line that is empty is NO line: len 0 emits nothing — no phantom
  *     blank row where a notice was meant to be;
  *   - the blank row is a bare emit of length 0 — the separator every
  *     block ends with;
@@ -15,11 +15,11 @@
  *     reason to exist (split across the TUI and ask mode, it drifts —
  *     the Prism notice kept its closing row in one carrier and lost it
  *     in the other);
+ *   - the notice's cap: an over-long composition is CLIPPED at
+ *     NM_SYSOUT_LINE_MAX-1, the tail lost and nothing else — never a
+ *     wrap, never an overrun;
  *   - a carrier with no live runs (ask mode: close_run NULL) still gets
- *     the paired row;
- *   - the cap: an over-long line is CLIPPED at NM_SYSOUT_LINE_MAX-1, the
- *     tail lost and nothing else — never a wrap, never an overrun;
- *   - a multi-line body is the bytes as written, then the row.
+ *     the paired row.
  */
 
 #include <stdarg.h>
@@ -30,15 +30,14 @@
 #include "sysout.h"
 #include "test_helpers.h"
 
-/* The line writer is the v-form, so a printf-style call needs a local
- * va_start wrapper — exactly what chat_app's sys_line is (a va_list may
- * not be passed to a variadic function). Building it here is also the
- * test's own proof that the wrapper shape works. */
-static void line(NmSysOut *o, const char *fmt, ...)
+/* The notice writer is the v-form, so a printf-style call needs a local
+ * va_start wrapper. Building it here is also the test's own proof that
+ * the wrapper shape works. */
+static void notice(NmSysOut *o, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    nm_sysout_vline(o, fmt, ap);
+    nm_sysout_vnotice(o, fmt, ap);
     va_end(ap);
 }
 
@@ -126,7 +125,8 @@ static void test_line_is_the_composed_bytes(void)
 {
     sink_arm();
     NmSysOut o = sink_out();
-    line(&o, "prism: routed to %s (Qwen3.8-Flash)", "qwen3.8-flash");
+    const char *line = "prism: routed to qwen3.8-flash (Qwen3.8-Flash)";
+    nm_sysout_str(&o, line, strlen(line));
     ASSERT_EQ(g_sink.n, 1);
     ASSERT_EQ(g_sink.dropped, 0);
     ASSERT_STR_EQ(g_sink.line[0],
@@ -144,11 +144,11 @@ static void test_an_empty_line_emits_nothing(void)
 {
     sink_arm();
     NmSysOut o = sink_out();
-    line(&o, "%s", "");
+    nm_sysout_str(&o, "", 0);
     ASSERT_EQ(g_sink.n, 0);
     /* Not even a row: a half-line is not a line. */
     ASSERT_EQ(g_sink.order_n, 0);
-    nm_sysout_notice(&o, "%s", "");
+    notice(&o, "%s", "");
     ASSERT_EQ(g_sink.n, 0);
     ASSERT_EQ(g_sink.closes, 0);
 }
@@ -196,12 +196,15 @@ static void test_the_cap_clips_the_tail(void)
     sink_arm();
     NmSysOut o = sink_out();
     /* Far past the cap, and a format that would print a number after it:
-     * the tail is what is lost, never the head, and nothing overruns. */
+     * the tail is what is lost, never the head, and nothing overruns.
+     * The cap is the NOTICE family's (the plain line arrives
+     * pre-composed, so its cap is the caller's — chat_app's sys_decl,
+     * at the same constant). */
     char fill[NM_SYSOUT_LINE_MAX * 3];
     memset(fill, 'x', sizeof(fill) - 1);
     fill[sizeof(fill) - 1] = '\0';
-    line(&o, "%s%d", fill, 42);
-    ASSERT_EQ(g_sink.n, 1);
+    notice(&o, "%s%d", fill, 42);
+    ASSERT_EQ(g_sink.n, 2); /* the line, then the closing blank */
     ASSERT_EQ(g_sink.len[0], (size_t)NM_SYSOUT_LINE_MAX - 1);
     ASSERT_EQ(g_sink.line[0][0], 'x');
     ASSERT_EQ(g_sink.line[0][NM_SYSOUT_LINE_MAX - 2], 'x');
@@ -210,31 +213,12 @@ static void test_the_cap_clips_the_tail(void)
     ASSERT_NULL(strchr(g_sink.line[0], '4'));
 }
 
-static void test_text_is_the_body_then_a_row(void)
-{
-    sink_arm();
-    NmSysOut o = sink_out();
-    nm_sysout_text(&o, "usage: nevermore ask PROMPT\n  -p PROVIDER\n");
-    ASSERT_EQ(g_sink.n, 2);
-    ASSERT_STR_EQ(g_sink.line[0], "usage: nevermore ask PROMPT\n  -p PROVIDER\n");
-    ASSERT_EQ(g_sink.len[1], (size_t)0);
-    ASSERT_STR_EQ(g_sink.order, "lb");
-    /* An empty body prints nothing at all (the app's own guard, kept in
-     * the carrier so both entry paths share it). */
-    sink_arm();
-    nm_sysout_text(&o, "");
-    ASSERT_EQ(g_sink.n, 0);
-    nm_sysout_text(&o, NULL);
-    ASSERT_EQ(g_sink.n, 0);
-}
-
 static void test_a_carrier_that_cannot_print_is_harmless(void)
 {
     sink_arm();
     NmSysOut none = { NULL, NULL, NULL };
-    line(&none, "%s", "nothing");
-    nm_sysout_notice(&none, "%s", "nothing");
-    nm_sysout_text(&none, "nothing");
+    nm_sysout_str(&none, "nothing", 7);
+    notice(&none, "%s", "nothing");
     nm_sysout_blank(&none);
     nm_sysout_close_run(&none);
     ASSERT_EQ(g_sink.n, 0);
@@ -250,7 +234,6 @@ int main(void)
     RUN_TEST(test_notice_is_close_print_close);
     RUN_TEST(test_notice_without_a_live_run_still_closes_its_block);
     RUN_TEST(test_the_cap_clips_the_tail);
-    RUN_TEST(test_text_is_the_body_then_a_row);
     RUN_TEST(test_a_carrier_that_cannot_print_is_harmless);
     TEST_SUMMARY();
 }

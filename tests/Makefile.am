@@ -35,6 +35,7 @@ check_PROGRAMS = \
     test_mention \
     test_mention_source \
     test_sysout \
+    test_transcript \
     test_credit \
     test_shell_ui \
     test_chat_app \
@@ -396,7 +397,8 @@ test_history_LDADD = $(NACRE_LIBS)
 # too.
 test_markdown_SOURCES = test_markdown.c ../src/markdown.c \
     ../src/markdown_render.c ../src/highlight.c ../src/image.c \
-    ../src/image_bytes.c ../src/image_codec.c ../src/size.c
+    ../src/image_bytes.c ../src/image_codec.c ../src/size.c \
+    ../src/transcript.c
 test_markdown_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
 test_markdown_LDADD = $(NACRE_LIBS)
 
@@ -406,7 +408,8 @@ test_markdown_LDADD = $(NACRE_LIBS)
 # is classified + parsed by markdown).
 test_image_SOURCES = test_image.c ../src/image.c \
     ../src/image_bytes.c ../src/image_codec.c ../src/size.c \
-    ../src/markdown.c ../src/markdown_render.c ../src/highlight.c
+    ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
+    ../src/transcript.c
 test_image_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
 test_image_LDADD = $(NACRE_LIBS)
 
@@ -454,6 +457,15 @@ test_mention_source_CFLAGS = $(TEST_CFLAGS)
 test_sysout_SOURCES = test_sysout.c ../src/sysout.c
 test_sysout_CFLAGS = $(TEST_CFLAGS)
 
+# The owned transcript record (transcript.h): pure C — the record is
+# the funnel's memory, so the test drives the funnels directly. Pins
+# the append order (the append rule), the run/shell coalescing rules,
+# the blank row, the image entry's hash+length reference and the
+# commit-time spec completion (FIFO, never rewriting a completed
+# entry), and the reset.
+test_transcript_SOURCES = test_transcript.c ../src/transcript.c
+test_transcript_CFLAGS = $(TEST_CFLAGS)
+
 # Fence token highlighter: pure C (no nacre, no I/O) — the resumable
 # per-line tokenizer behind the labeled-fence body styling (IR step
 # 4b). Unit-tests every language's token classes, cross-line block
@@ -498,6 +510,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
     ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/transcript.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \
     $(TOOL_PROCESS_SOURCES) \

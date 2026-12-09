@@ -23,6 +23,12 @@
  *   rendering can no longer change reach the terminal. The live
  *   region (streaming tail / provisional table) is drawn by view().
  *
+ *   nevermore also owns the RECORD of everything said and shown
+ *   (transcript.h, fed at this component's funnels as they post):
+ *   the transcript that serializes, the tests that assert what was
+ *   declared, and the eventual `/transcript save`. It never rides the
+ *   wire and is never restored.
+ *
  *   Submitting finalizes LIVE blocks (tui_msg_transcript_submit) and
  *   tui_runtime_finish_inline is the one echo of the user's line.
  *   Agent content deltas ride stream 0, reasoning stream 1.
@@ -42,6 +48,7 @@
 #include "markdown_render.h" /* NmMarkdownRenderState (the row log) */
 #include "provider.h"
 #include "tools.h"
+#include "transcript.h" /* NmTranscript — the owned record (test seam) */
 #include "transport.h"
 
 typedef struct NmChatApp NmChatApp;
@@ -222,5 +229,11 @@ size_t nm_chat_app_tail_len(const NmChatApp *app);
  * reading back the SGR nacre produced for it, which is nacre's guarantee
  * and nacre's tests. Borrowed; NULL-safe. */
 NmMarkdownRenderState *nm_chat_app_render_state(NmChatApp *app);
+
+/* The app's owned transcript record (transcript.h): the ordered,
+ * declarative recording of everything the app said and showed — every
+ * funnel posts and appends in the same breath. Introspection/test
+ * seam; borrowed, valid while the app lives, NULL-safe. */
+NmTranscript *nm_chat_app_transcript_record(NmChatApp *app);
 
 #endif // NM_CHAT_APP_H

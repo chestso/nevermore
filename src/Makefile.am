@@ -65,6 +65,7 @@ EXTRA_DIST = \
     image_codec.h \
     markdown.h \
     markdown_render.h \
+    transcript.h \
     mention.h \
     mention_source.h \
     mention_source_internal.h \
@@ -192,6 +193,8 @@ nevermore_SOURCES = \
     markdown.c \
     markdown_render.h \
     markdown_render.c \
+    transcript.h \
+    transcript.c \
     image.h \
     image_bytes.h \
     image_bytes.c \

@@ -8,7 +8,7 @@
  * committed rows at all. The TEXT of a notice is already one
  * spelling for both entry paths (nm_agent_round_meta_text,
  * nm_config_no_model_hint); this module is the carrier BELOW that
- * text: the line's composition cap, its terminator, and the invariant
+ * text: the notice's composition cap, the terminator, and the invariant
  * that a block ends with a blank row. Before it, each path
  * re-implemented all three separately — which is how the round-meta
  * notice
@@ -18,7 +18,9 @@
  *
  *   - STYLE. A transcript role (NM_SGR_TOOL, a width-counted Comment
  *     row) and a pipe's dim (\033[2m) are different things, so the
- *     caller passes the format string and this module never decorates.
+ *     caller owns the bytes (a format for the notice family, the
+ *     already-composed line for nm_sysout_str) and this module never
+ *     decorates.
  *   - THE TERMINATOR. nacre's raw mode wants CRLF, a stdio line wants
  *     LF. The sink appends its own; the composed bytes carry none.
  *   - WHAT A LIVE RUN IS. The transcript's streams must be finalized
@@ -58,31 +60,27 @@ typedef struct NmSysOut
     void *userdata;
 } NmSysOut;
 
-/* Compose the line (printf grammar, capped at NM_SYSOUT_LINE_MAX) and
- * emit it. A line that composes to zero bytes emits nothing — a
- * half-line is not a line, and an empty emit would be a phantom blank
- * row. (No variadic form: a va_list may not be passed to a variadic
- * function, so every carrier that wants printf-style calls owns its own
- * va_start/va_end wrapper — chat_app's sys_line is the model.) */
-void nm_sysout_vline(NmSysOut *out, const char *fmt, va_list ap);
+/* The notice family is the module's printf surface (the composition
+ * cap applies here); the plain-line form takes PRE-COMPOSED bytes
+ * (nm_sysout_str below) because the chat path formats once, records
+ * the declaration, and hands the same bytes over (chat_app's sys_decl).
+ * A va_list may not be passed to a variadic function, so the v-form
+ * exists for the wrapper. */
+void nm_sysout_vnotice(NmSysOut *out, const char *fmt, va_list ap);
+void nm_sysout_notice(NmSysOut *out, const char *fmt, ...);
 
-/* A multi-line body (an error's text, /help): the bytes as written,
- * then one blank row so the next writer starts on a fresh line. An
- * empty body emits nothing at all. */
-void nm_sysout_text(NmSysOut *out, const char *s);
+/* One already-composed line, handed over as it is: no printf grammar,
+ * no cap, no terminator — the DECLARATION path. The caller (chat_app's
+ * sys_decl) has formatted the bytes once, recorded what they declare,
+ * and wants the same bytes on the carrier without a second scan; len 0
+ * is not a line (nm_sysout_blank is the explicit separator row). The
+ * sink owns every framing policy from here. */
+void nm_sysout_str(NmSysOut *out, const char *bytes, size_t len);
 
 /* One blank row on its own: the separator that closes a block. */
 void nm_sysout_blank(NmSysOut *out);
 
 /* Close the carrier's live run, if it has one. */
 void nm_sysout_close_run(NmSysOut *out);
-
-/* A notice: a line of its own in the strongest sense — the run above
- * it is closed FIRST, the line lands, and a blank row closes IT. The
- * three calls always belong together, and split across two carriers
- * they drift: a notice sharing its last row with the next block reads
- * as part of that block. */
-void nm_sysout_notice(NmSysOut *out, const char *fmt, ...);
-void nm_sysout_vnotice(NmSysOut *out, const char *fmt, va_list ap);
 
 #endif /* NM_SYSOUT_H */

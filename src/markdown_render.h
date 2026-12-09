@@ -29,6 +29,10 @@
 #include "colors.h" /* NmColorDepth — the tier the roles resolve in */
 #include "highlight.h"
 #include "image.h"
+#include "transcript.h" /* NmTranscript — the record the measure seam
+                          * completes image entries on (see its header
+                          * for the append rule: the renderers NEVER
+                          * append to it) */
 
 /* nevermore's stream vocabulary, addressed positionally by nacre's
  * transcript (-1 is nacre's system stream). These are the ids the
@@ -132,6 +136,15 @@ typedef struct NmMarkdownRenderState
      * render costs one pointer test. Tests point it at a log to assert
      * what the renderer ASKED for. */
     NmRowLog *log;
+
+    /* The app's owned transcript record (transcript.h). NULL in
+     * standalone use; the app points it at its record so the IMAGE
+     * measure seam — the one place the display verdict is decided —
+     * can complete the record's pending IMAGE entries with the
+     * transport and cells (or the degradation reason). The renderers
+     * themselves never touch it: they run inside nacre's commit pass,
+     * and the record's append rule is post-time (transcript.h). */
+    NmTranscript *rec;
 } NmMarkdownRenderState;
 
 /* Zero-initialize `rs` (every stream idle; the image slot reset keeps

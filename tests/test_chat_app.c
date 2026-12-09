@@ -603,6 +603,52 @@ static TuiKeyboardEnhancements kbd_declared(AppHarness *h)
 #define KBD_FULL \
     (TUI_KBD_KITTY | TUI_KBD_KITTY_ALL_KEYS | TUI_KBD_KITTY_TEXT)
 
+/* ------------------------------------------------------------------ */
+/* The owned transcript record (transcript.h): what the app SAID, in  */
+/* the order nacre froze it in. The declaration-level assertions      */
+/* below read THIS, never a replay of the escape bytes nacre wrote.   */
+/* ------------------------------------------------------------------ */
+
+/* The app's record; a harness without one is a test bug, not a skip. */
+static NmTranscript *rec(AppHarness *h)
+{
+    NmTranscript *t = nm_chat_app_transcript_record(h->app);
+    if (!t) {
+        fprintf(stderr, "  FATAL: no transcript record\n");
+        exit(1);
+    }
+    return t;
+}
+
+/* Entry i of the record, with the same policy. */
+static const NmTrEntry *rec_at(NmTranscript *t, size_t i)
+{
+    const NmTrEntry *e = nm_transcript_get(t, i);
+    if (!e) {
+        fprintf(stderr, "  FATAL: record has no entry %zu (len %zu)\n", i,
+                nm_transcript_len(t));
+        exit(1);
+    }
+    return e;
+}
+
+/* Entry text as a C string ("" for a blank row). */
+static const char *rec_txt(const NmTrEntry *e)
+{
+    return e->text ? e->text : "";
+}
+
+/* The record's entries of one kind. */
+static size_t rec_count(AppHarness *h, NmTrKind kind)
+{
+    NmTranscript *t = rec(h);
+    size_t n = 0;
+    for (size_t i = 0; i < nm_transcript_len(t); i++)
+        if (rec_at(t, i)->kind == kind)
+            n++;
+    return n;
+}
+
 /* ---------------------------------------------------------------- */
 /* Config write-back harness                                         */
 /* ---------------------------------------------------------------- */
@@ -7860,29 +7906,17 @@ static void test_img_pending_dropped_on_provider_switch(void)
     ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
 }
 
-/* Count the kitty APC transmissions in the harness output (one per
- * rendered image).
- *
- * The spelling scanned here is NACRE's (its image encoder), and it is
- * the one piece of this file's byte-reading that has no declaration-side
- * seam yet: nacre's test_stream.c pins the exact APC/OSC/DCS spelling
- * once, so what these counts add is "how many images reached the
- * terminal" — the app's decision. The row-sink capture (nacre's TODO,
- * streaming-transcript section) will report a TuiImageSpec per image and
- * retire this scan. */
-static size_t count_image_apc(const char *out)
-{
-    size_t n = 0;
-    for (const char *p = out; (p = strstr(p, "\x1b_Ga=T,f=100")) != NULL; p++)
-        n++;
-    return n;
-}
-
 /* A terminal that renders images shows the attached image AT THE ATTACH
  * ("if supported"), and the turn that carries it does not show it a
  * second time: one image, one transmission. The profile is the
  * runtime's — resolved by hand here, since the tmpfile terminal never
- * answers the probe. */
+ * answers the probe.
+ *
+ * The count and the order are the RECORD's (transcript.h): the image is
+ * an event the app posts, and the APC byte scan this used to make was
+ * nacre's spelling of our decision — pinned once in nacre's own suite,
+ * and here read from the record instead (the transport spec the commit
+ * pass completed says the picture rendered, and says HOW). */
 static void test_img_attach_shows_the_image_when_supported(void)
 {
     struct ServerScript sc;
@@ -7899,13 +7933,17 @@ static void test_img_attach_shows_the_image_when_supported(void)
     chat_img_cmd(h, path);
     const char *out = harness_read(h);
     /* the attach line, then the image itself — not its marker */
-    const char *named = strstr(out, "image: chat-img-attach.png — PNG 64x32");
-    const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
-    ASSERT_TRUE(named != NULL);
-    ASSERT_TRUE(apc != NULL);
-    ASSERT_TRUE(named < apc); /* the image lands BELOW the line naming it */
+    ASSERT_NOT_NULL(strstr(out, "image: chat-img-attach.png — PNG 64x32"));
     ASSERT_TRUE(strstr(out, "no graphics support") == NULL);
-    ASSERT_EQ(count_image_apc(out), 1);
+    /* one image EVENT, recorded below the line that names it, with the
+     * transport the commit pass decided */
+    NmTranscript *t = rec(h);
+    ASSERT_EQ(nm_transcript_len(t), (size_t)3);
+    ASSERT_EQ(rec_at(t, 1)->kind, NM_TR_SYS);
+    ASSERT_NOT_NULL(strstr(rec_txt(rec_at(t, 1)), "image: chat-img-attach.png"));
+    ASSERT_EQ(rec_at(t, 2)->kind, NM_TR_IMAGE);
+    ASSERT_EQ(rec_at(t, 2)->image_id, 1);
+    ASSERT_EQ(rec_at(t, 2)->image_transport, (int)TUI_IMAGE_KITTY);
 
     /* A second /image opens its OWN block: the attach finalizes the first
      * (its blank is the classifier's prev line), so the second image
@@ -7914,7 +7952,7 @@ static void test_img_attach_shows_the_image_when_supported(void)
     chat_img_cmd(h, path2);
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "image: chat-img-attach2.png — PNG 64x32") != NULL);
-    ASSERT_EQ(count_image_apc(out), 2);
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), (size_t)2);
 
     /* Submit: the wire carries the parts, and neither image is re-shown
      * under the user's line (the attaches' transmissions are the only
@@ -7927,7 +7965,9 @@ static void test_img_attach_shows_the_image_when_supported(void)
                        "this?\"},{\"type\":\"image_url\",") != NULL);
     out = harness_read(h);
     ASSERT_TRUE(strstr(out, "a test image") != NULL); /* the answer */
-    ASSERT_EQ(count_image_apc(out), 2);
+    /* and neither image is re-shown: the attaches' events are the
+     * only two. */
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), (size_t)2);
 }
 
 /* The `read_file` image family: one canned turn whose tool call reads a
@@ -8003,17 +8043,29 @@ static void tool_image_run(const ToolImageCase *c)
     const char *named = strstr(out, panel);
     ASSERT_NOT_NULL(named);
     if (c->apc >= 0) {
-        ASSERT_EQ(count_image_apc(out), (size_t)c->apc);
-        if (c->apc > 0) {
-            /* The image lands UNDER its own panel, exactly once. */
-            const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
-            ASSERT_NOT_NULL(apc);
-            ASSERT_TRUE(named < apc);
-            if (c->lead) {
-                const char *text = strstr(out, c->lead);
-                ASSERT_NOT_NULL(text);
-                ASSERT_TRUE(text < apc);
+        /* The record's count, order and verdict (the image lands UNDER
+         * its own panel, exactly once — the APC scan this used to make
+         * was nacre's spelling of the same decision). */
+        NmTranscript *t = rec(h);
+        size_t images = 0, first_img = 0, named_at = 0, lead_at = 0;
+        for (size_t i = 0; i < nm_transcript_len(t); i++) {
+            const NmTrEntry *e = rec_at(t, i);
+            if (e->kind == NM_TR_IMAGE) {
+                if (!images++)
+                    first_img = i;
+                continue;
             }
+            if (!named_at && strstr(rec_txt(e), panel))
+                named_at = i;
+            if (!lead_at && c->lead && e->kind == NM_TR_RUN &&
+                strstr(rec_txt(e), c->lead))
+                lead_at = i;
+        }
+        ASSERT_EQ(images, (size_t)c->apc);
+        if (c->apc > 0) {
+            ASSERT_TRUE(named_at < first_img);
+            if (c->lead)
+                ASSERT_TRUE(lead_at < first_img);
         }
     }
     if (c->wire_parts)
@@ -8141,11 +8193,24 @@ static void test_recv_image_renders_through_image_block(void)
     tui_runtime_flush(h->rt);
 
     const char *out = harness_read(h);
-    /* ONE transmission (the block commits once), before the answer. */
-    const char *apc = strstr(out, "\x1b_Ga=T,f=100,s=70,v=40");
-    ASSERT_NOT_NULL(apc);
-    ASSERT_EQ(count_image_apc(out), 1);
-    ASSERT_TRUE(apc < strstr(out, "made it"));
+    /* ONE image event (the block commits once), recorded before the
+     * answer's run. */
+    NmTranscript *t = rec(h);
+    size_t images = 0, first_img = 0, answer_at = 0;
+    for (size_t i = 0; i < nm_transcript_len(t); i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (e->kind == NM_TR_IMAGE) {
+            if (!images++)
+                first_img = i;
+        } else if (!answer_at && e->kind == NM_TR_RUN &&
+                   strstr(rec_txt(e), "made it")) {
+            answer_at = i;
+        }
+    }
+    ASSERT_EQ(images, (size_t)1);
+    ASSERT_EQ(rec_at(t, first_img)->image_id, 1);
+    ASSERT_EQ(rec_at(t, first_img)->image_transport, (int)TUI_IMAGE_KITTY);
+    ASSERT_TRUE(first_img < answer_at);
     /* The caption a rendered picture needs (a picture carries no text
      * of its own): the id /image save takes, and the facts. */
     ASSERT_TRUE(strstr(out, "image #1 — PNG 64x32, 126 B") != NULL);
@@ -10351,6 +10416,322 @@ static void test_shell_exchange_never_reaches_the_wire(void)
     free(control);
 }
 
+/* ------------------------------------------------------------------ */
+/* The owned transcript record (transcript.h): what the app SAID, in */
+/* the order nacre froze it in — the declaration-level assertions the */
+/* byte readers cannot express. (Helpers above, beside the harness.)  */
+/* ------------------------------------------------------------------ */
+
+/* The whole drain a tool round is: the user's line, the run's speech
+ * (the unclosed fence included, coalesced per stream), the separator
+ * blank, the plan's declared rows, the panel's TOOL_ROWs, the block's
+ * closing blank, the answer's run, the separator. This is the order
+ * nacre commits in (post order = freeze order), read from the record
+ * instead of replayed from escape bytes. */
+static void test_record_orders_a_tool_round(void)
+{
+    FILE *f = fopen(FIXTURE_PATH, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("the quick brown fox\n", f);
+    fclose(f);
+
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":"
+        "\"Let me check.\\n```json\\n{\\\"description\\\": "
+        "\\\"Run a shell command\\\"}\\n\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_1\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"edit_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE_PATH
+        "\\\",\\\"old_string\\\":\\\"quick brown\\\",\\\"new_string\\\":"
+        "\\\"slow red\\\"}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"edited the file\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    harness_submit(h, "change quick to slow");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+
+    NmTranscript *t = rec(h);
+    size_t n = nm_transcript_len(t);
+    /* SUBMIT, RUN, blank, plan header, 3 argument rows, >=1 result row,
+     * blank, RUN, blank — and nothing else. */
+    ASSERT_TRUE(n >= 10);
+
+    const NmTrEntry *e = rec_at(t, 0);
+    ASSERT_EQ(e->kind, NM_TR_SUBMIT);
+    ASSERT_STR_EQ(rec_txt(e), "change quick to slow");
+
+    e = rec_at(t, 1);
+    ASSERT_EQ(e->kind, NM_TR_RUN);
+    ASSERT_EQ(e->stream, NM_STREAM_ID_CONTENT);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "Let me check."));
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "Run a shell command"));
+
+    e = rec_at(t, 2);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text); /* the separator blank */
+
+    e = rec_at(t, 3);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_TOOL);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "edit_file"));
+
+    e = rec_at(t, 4);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_RESULT);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "path: "));
+    e = rec_at(t, 5);
+    ASSERT_EQ(e->role, NM_SGR_RESULT);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "old_string: quick brown"));
+    e = rec_at(t, 6);
+    ASSERT_EQ(e->role, NM_SGR_RESULT);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "new_string: slow red"));
+
+    /* The panel: TOOL_ROWs to the blank before the answer, the first
+     * carrying the elbow flag, none the failed one. */
+    for (size_t i = 7; i + 3 < n; i++) {
+        e = rec_at(t, i);
+        ASSERT_EQ(e->kind, NM_TR_TOOL_ROW);
+        if (i == 7)
+            ASSERT_EQ(e->flags, (unsigned)NM_TRF_FIRST);
+        else
+            ASSERT_EQ(e->flags, 0u);
+        ASSERT_EQ(e->role, NM_SGR_RESULT);
+    }
+    e = rec_at(t, n - 3);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text); /* the tool block's closing blank */
+    e = rec_at(t, n - 2);
+    ASSERT_EQ(e->kind, NM_TR_RUN);
+    ASSERT_EQ(e->stream, NM_STREAM_ID_CONTENT);
+    ASSERT_STR_EQ(rec_txt(e), "edited the file");
+    e = rec_at(t, n - 1);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text); /* the run's separator */
+
+    ASSERT_EQ(nm_transcript_dropped(t), 0u);
+}
+
+/* The notices and the panel, appended by the writers that say them:
+ * the connect notice, a panel, the reminder, the warning — each in
+ * its role, each closed by its blank. Direct callbacks, like the byte
+ * test beside it: no server needed. */
+static void test_record_notices_and_panel_in_order(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+
+    nm_chat_app_on_notice("connect: IPv6 did not answer — walk 1/1", NULL);
+    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_START, NULL,
+                        -1, NULL);
+    NmToolResult res = { .status = NM_TOOL_OK, .output = "first body\n" };
+    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
+                        -1, NULL);
+    nm_chat_app_on_reminder("round-budget", "This is the last tool round.",
+                            NM_REMINDER_CHANNEL_USER, NULL);
+    nm_chat_app_on_warning("warning: read_file carried 1 forged tag", NULL);
+    tui_runtime_flush(h->rt);
+
+    NmTranscript *t = rec(h);
+    size_t n = nm_transcript_len(t);
+    size_t i = 0;
+    /* connect notice: TOOL, then its blank */
+    const NmTrEntry *e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_TOOL);
+    ASSERT_STR_EQ(rec_txt(e), "connect: IPv6 did not answer — walk 1/1");
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text);
+    /* the plan: the header in the tool role, the argument in the
+     * result role */
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_TOOL);
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_RESULT);
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "cmd: alpha"));
+    /* the result panel: one TOOL_ROW, the elbow flag, then the blank */
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_TOOL_ROW);
+    ASSERT_EQ(e->flags, (unsigned)NM_TRF_FIRST);
+    ASSERT_EQ(e->role, NM_SGR_RESULT);
+    ASSERT_STR_EQ(rec_txt(e), "first body");
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text);
+    /* the reminder: its own role, its own blank */
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_REMINDER);
+    ASSERT_STR_EQ(rec_txt(e),
+                  "reminder (round-budget): This is the last tool round.");
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text);
+    /* the warning: red, and closed */
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_EQ(e->role, NM_SGR_ERROR);
+    ASSERT_STR_EQ(rec_txt(e), "warning: read_file carried 1 forged tag");
+    e = rec_at(t, i++);
+    ASSERT_EQ(e->kind, NM_TR_SYS);
+    ASSERT_NULL(e->text);
+    ASSERT_EQ(i, n); /* nothing else was said */
+}
+
+/* The record's image family, replacing the APC byte scan: the explicit
+ * posts are EVENTS (the attach, the generation), each carrying the
+ * chat-scoped id and the display spec the commit pass decided; the
+ * submit that carries them adds no event of their own (an image is
+ * shown exactly once). */
+static void test_record_images_and_their_specs(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"a test "
+                "image\"}}]}\n\n"
+                "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    /* The terminal answered the kitty query: images render. */
+    harness_probe(h, TERM_REPLY_KITTY);
+
+    const char *path = chat_png_fixture("chat-img-rec.png");
+    chat_img_cmd(h, path);
+
+    NmTranscript *t = rec(h);
+    /* SUBMIT (the /image line), the SYS line that names it, the IMAGE
+     * event: three entries per attach. */
+    ASSERT_EQ(nm_transcript_len(t), (size_t)3);
+    const NmTrEntry *line = rec_at(t, 1);
+    ASSERT_EQ(line->kind, NM_TR_SYS); /* the attach line names it */
+    ASSERT_NOT_NULL(strstr(rec_txt(line), "image: chat-img-rec.png"));
+    const NmTrEntry *img = rec_at(t, 2);
+    ASSERT_EQ(img->kind, NM_TR_IMAGE);
+    ASSERT_EQ(img->image_id, 1); /* /image save takes this number */
+    ASSERT_STR_EQ(img->alt, "chat-img-rec.png");
+    ASSERT_EQ(img->image_format, NM_IMAGE_FMT_PNG);
+    ASSERT_EQ(img->image_w, 64);
+    ASSERT_EQ(img->image_h, 32);
+    ASSERT_EQ(img->image_transport, (int)TUI_IMAGE_KITTY);
+    ASSERT_TRUE(img->image_cols > 0 && img->image_rows > 0);
+    ASSERT_STR_EQ(img->image_reason, ""); /* rendered, not degraded */
+    ASSERT_EQ(img->image_spec_done, 1);
+
+    /* A second attach: its own event, id 2. */
+    const char *path2 = chat_png_fixture("chat-img-rec2.png");
+    chat_img_cmd(h, path2);
+    ASSERT_EQ(nm_transcript_len(t), (size_t)6);
+    const NmTrEntry *img2 = rec_at(t, 5);
+    ASSERT_EQ(img2->kind, NM_TR_IMAGE);
+    ASSERT_EQ(img2->image_id, 2);
+    ASSERT_EQ(img2->image_transport, (int)TUI_IMAGE_KITTY);
+
+    /* The submit that carries them re-shows neither: the turn adds its
+     * SUBMIT and the answer's RUN, and no third IMAGE event. */
+    harness_submit(h, "what is this?");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    size_t n = nm_transcript_len(t);
+    size_t images = 0;
+    for (size_t i = 0; i < n; i++)
+        if (rec_at(t, i)->kind == NM_TR_IMAGE)
+            images++;
+    ASSERT_EQ(images, (size_t)2);
+    ASSERT_EQ(rec_at(t, n - 1)->kind, NM_TR_SYS); /* the run's blank */
+
+    /* A dumb terminal never sees the attach's picture: the attach posts
+     * NO image event, and the submit that carries the image posts the
+     * unit that degrades — its spec says WHY. */
+    struct ServerScript sc2;
+    script_init(&sc2, 1);
+    sc2.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"no pic"
+                 "tures here\"}}]}\n\n"
+                 "data: [DONE]\n\n";
+    AppHarness *h2 = script_harness(&sc2, "ollama:local", "test-model");
+    harness_probe(h2, NULL);
+    const char *path3 = chat_png_fixture("chat-img-rec3.png");
+    chat_img_cmd(h2, path3);
+    NmTranscript *t2 = rec(h2);
+    size_t n2 = nm_transcript_len(t2);
+    size_t images2 = 0;
+    for (size_t i = 0; i < n2; i++)
+        if (rec_at(t2, i)->kind == NM_TR_IMAGE)
+            images2++;
+    ASSERT_EQ(images2, (size_t)0); /* nothing posted at the attach */
+
+    harness_submit(h2, "look");
+    ASSERT_EQ(harness_drive(h2, 500), 0);
+    n2 = nm_transcript_len(t2);
+    images2 = 0;
+    size_t img_at = 0;
+    for (size_t i = 0; i < n2; i++) {
+        if (rec_at(t2, i)->kind == NM_TR_IMAGE) {
+            images2++;
+            img_at = i;
+        }
+    }
+    ASSERT_EQ(images2, (size_t)1); /* echoed once, under the line */
+    const NmTrEntry *img3 = rec_at(t2, img_at);
+    ASSERT_EQ(img3->image_id, 1);
+    ASSERT_EQ(img3->image_transport, -1);
+    ASSERT_STR_EQ(img3->image_reason, "no graphics support");
+    ASSERT_EQ(img3->image_spec_done, 1);
+}
+
+/* The record remembers the shell line and its bytes: the SUBMIT keeps
+ * the `!` the user typed, the child's output rides VERBATIM, and the
+ * run's block closes with its blank row. On Windows the child's bytes
+ * are NOT required: under wine the drain yields nothing (a platform
+ * fact this test exposed — the old byte test's "shell-ok" match was the
+ * ECHOED line, a false positive), so what is asserted there is exactly
+ * what nevermore owns: the user's line and the block's closing row. */
+static void test_record_shell_line_and_output(void)
+{
+    AppHarness *h = harness_new("ollama:local", NULL, NULL);
+
+    harness_type(h, "!" SHELL_SAY("shell-ok"));
+    harness_enter(h);
+    ASSERT_EQ(shell_drive(h, 5000), 0);
+
+    NmTranscript *t = rec(h);
+    size_t n = nm_transcript_len(t);
+    /* The app was built with no model: the refusal line the shell test
+     * itself relies on may be entry 0 (SYS, ERROR role). Find the
+     * SUBMIT. */
+    size_t s = 0;
+    while (s < n && rec_at(t, s)->kind != NM_TR_SUBMIT)
+        s++;
+    ASSERT_TRUE(s < n);
+    const NmTrEntry *e = rec_at(t, s);
+    ASSERT_EQ(e->kind, NM_TR_SUBMIT);
+    ASSERT_STR_EQ(rec_txt(e), "!" SHELL_SAY("shell-ok"));
+    int saw_shell = 0, saw_blank = 0;
+    for (size_t i = s + 1; i < n; i++) {
+        e = rec_at(t, i);
+        if (e->kind == NM_TR_SHELL) {
+            /* the child's own bytes, verbatim — the PTY's own CRLF is
+             * the terminal's, so the containment is on the word */
+            ASSERT_NOT_NULL(strstr(rec_txt(e), "shell-ok"));
+            saw_shell = 1;
+        } else if (!e->text) {
+            saw_blank = 1; /* the block's closing row */
+        } else {
+            ASSERT_EQ(e->kind, NM_TR_SYS); /* the run's own notes */
+        }
+    }
+    ASSERT_TRUE(saw_blank); /* the block always closes */
+#ifndef _WIN32
+    ASSERT_TRUE(saw_shell); /* the child's bytes arrived and were kept */
+#endif
+    ASSERT_EQ(nm_transcript_dropped(t), 0u);
+}
+
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
@@ -10568,6 +10949,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_shell_escape_stops_the_command);
     RUN_TEST(test_shell_mode_off_makes_bang_a_chat_line);
     RUN_TEST(test_shell_exchange_never_reaches_the_wire);
+    RUN_TEST(test_record_orders_a_tool_round);
+    RUN_TEST(test_record_notices_and_panel_in_order);
+    RUN_TEST(test_record_images_and_their_specs);
+    RUN_TEST(test_record_shell_line_and_output);
 #ifdef _WIN32
     RUN_TEST(test_windows_job_source_kind);
 #else

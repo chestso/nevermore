@@ -19,6 +19,13 @@
  *   and never touches cursor/framing bytes — nacre is the only caller
  *   of the seam.
  *
+ *   nevermore also owns the RECORD of all of it (transcript.h): one
+ *   ordered, declarative log of everything this app says and shows,
+ *   fed by the funnels below at the moment they post (the append
+ *   rule — post order is nacre's freeze order, so the record's order
+ *   is the screen's). nacre's transcript paints; the record remembers.
+ *   It never rides the wire.
+ *
  *   nevermore supplies the grammar: src/markdown.c classifies each
  *   line (fence / table / heading / list / quote) and
  *   src/markdown_render.c draws the committed rows. The terminal
@@ -66,6 +73,7 @@
 #include "size.h"
 #include "source.h"
 #include "sysout.h"
+#include "transcript.h"
 #include "proc.h"
 #include "spinner.h"
 #include "credit.h"
@@ -223,6 +231,17 @@ struct NmChatApp
      * it: content/reasoning via stream deltas, everything else via the
      * system stream. */
     TuiTranscript *transcript;
+
+    /* nevermore's OWN transcript record (transcript.h): the ordered,
+     * declarative recording of everything this app says and shows,
+     * fed at the funnels below (the append rule lives in the module's
+     * header). nacre's transcript above is the streaming IR that
+     * paints the terminal; this one remembers, so the record and the
+     * screen share one owner and one order. Never rides the wire: a
+     * local-only event (a slash reply, a notice, `!` output) writes
+     * this and never the session. */
+    NmTranscript *record;
+
     NmMarkdown markdown[NM_STREAM_COUNT];
     const TuiClassifier *classifiers[NM_STREAM_COUNT];
     TuiStreamSpec streams[NM_STREAM_COUNT];
@@ -349,9 +368,11 @@ static void chat_app_free(TuiModel *model);
  * precedes them) needs the one render pipeline for a tool-captured
  * image. */
 static int terminal_renders(const NmChatApp *app, const NmImage *img);
-static void post_image_block(NmChatApp *app, const NmImage *img);
-static void post_image_line(NmChatApp *app, const char *alt,
-                            const char *data_url, size_t url_len);
+static void post_image_block(NmChatApp *app, const NmImage *img,
+                             long chat_id);
+static void post_image_line(NmChatApp *app, long chat_id, const NmImage *img,
+                            const char *alt, const char *data_url,
+                            size_t url_len);
 static void show_received_image(NmChatApp *app, const NmImage *img, size_t id);
 static int model_vision(const NmChatApp *app, const NmProvider *p);
 /* The model-catalog fetch (defined with the popup below): the event
@@ -370,7 +391,8 @@ static void echo_and_clear(NmChatApp *app, const char *text);
 static int app_busy(const NmChatApp *app);
 
 /* ---------------------------------------------------------------- */
-/* Transcript writers (nacre's streaming IR owns the committed rows) */
+/* Transcript writers (nacre's streaming IR owns the committed rows;
+ * the record — transcript.h — owns what they SAY)                 */
 /* ---------------------------------------------------------------- */
 
 /* Build a message, send it to the runtime (which dispatches it to
@@ -435,47 +457,67 @@ static void sysout_transcript_close(void *userdata)
     stream_end_all((NmChatApp *)userdata);
 }
 
-/* System-stream writers: thin wrappers over the app's carrier, so the
- * cap, the empty-line rule and the notice's ordering live in ONE place
- * (sysout.h) and both entry paths get the same policy. Routing through
- * the v-forms is deliberate: a va_list may not be passed to a variadic
- * function. */
+/* The ONE declaration point for every system-stream line: record what
+ * the app is about to say as (role, text), then post the composed
+ * bytes. `role` is an NmSgrRole or -1 for a plain line (no SGR asked,
+ * none emitted — byte-identical to the pre-record path). Composition
+ * happens HERE, above the carrier, which is why the record can hold
+ * the declaration instead of the composed bytes: sysout stays the
+ * decoration-free carrier it is designed to be. */
+static void sys_decl(NmChatApp *app, int role, const char *body)
+{
+    if (!app || !body || !*body)
+        return; /* a half-line is not a line (sysout's empty rule) */
+    nm_transcript_sys(app->record, role, body, strlen(body));
+    if (role < 0) {
+        nm_sysout_str(&app->sysout, body, strlen(body));
+        return;
+    }
+    /* The role's SGR, the text, the reset — one composed line, capped
+     * at the carrier's line cap (a long line cuts its tail exactly as
+     * the pre-record composition did). */
+    char buf[SYS_LINE_BUF];
+    int n = snprintf(buf, sizeof(buf), "%s%s%s",
+                     nm_sgr((NmSgrRole)role, color_depth(app)), body,
+                     NM_SGR_RESET);
+    if (n <= 0)
+        return;
+    size_t len = (size_t)n;
+    if (len > sizeof(buf) - 1)
+        len = sizeof(buf) - 1;
+    nm_sysout_str(&app->sysout, buf, len);
+}
+
+/* System-stream writers: thin wrappers over the declaration point, so
+ * the cap, the empty-line rule and the notice's ordering live in ONE
+ * place (sysout.h) and both entry paths get the same policy. Routing
+ * through the v-forms is deliberate: a va_list may not be passed to a
+ * variadic function. */
 static void sys_line(NmChatApp *app, const char *fmt, ...)
 {
     if (!app)
         return;
     va_list ap;
     va_start(ap, fmt);
-    nm_sysout_vline(&app->sysout, fmt, ap);
+    char body[SYS_LINE_BUF];
+    vsnprintf(body, sizeof(body), fmt, ap);
     va_end(ap);
-}
-
-/* System-stream multi-line body (error text, help): the body as written,
- * then the terminator that starts the next writer on a fresh line. */
-static void sys_text(NmChatApp *app, const char *s)
-{
-    if (!app)
-        return;
-    nm_sysout_text(&app->sysout, s);
+    sys_decl(app, -1, body);
 }
 
 /* One system line in a role's color: the shape almost every byte writer
  * wants (the role's SGR, the formatted text, the reset). The tier is
- * resolved HERE, so no call site can forget it — which is the whole
- * reason this exists rather than a macro: a compile-time SGR literal
- * cannot know what the terminal can show.
- *
- * `body` is sized for the worst format in the file (the provider list
- * and the /model refusal are the long ones, and both interpolate a
- * provider's own text); vsnprintf truncates rather than overruns, and a
- * system line cut short is visible, not silent. */
+ * resolved in sys_decl, so no call site can forget it — which is the
+ * whole reason this exists rather than a macro: a compile-time SGR
+ * literal cannot know what the terminal can show. */
 static void sys_role_v(NmChatApp *app, NmSgrRole role, const char *fmt,
                        va_list ap)
 {
-    char body[4096];
+    if (!app)
+        return;
+    char body[SYS_LINE_BUF];
     vsnprintf(body, sizeof(body), fmt, ap);
-    sys_line(app, "%s%s%s", nm_sgr(role, color_depth(app)), body,
-             NM_SGR_RESET);
+    sys_decl(app, (int)role, body);
 }
 
 static void sys_role(NmChatApp *app, NmSgrRole role, const char *fmt, ...)
@@ -492,7 +534,36 @@ static void sys_blank(NmChatApp *app)
 {
     if (!app)
         return;
+    nm_transcript_sys(app->record, -1, NULL, 0);
     nm_sysout_blank(&app->sysout);
+}
+
+/* System-stream multi-line body (error text, help): the body as
+ * written — ONE declaration, its newlines and all — then the blank row
+ * that starts the next writer on a fresh line (the carrier's own
+ * closing row, recorded with it). */
+static void sys_text(NmChatApp *app, const char *s)
+{
+    if (!app || !s || !*s)
+        return;
+    nm_transcript_sys(app->record, -1, s, strlen(s));
+    nm_sysout_str(&app->sysout, s, strlen(s));
+    sys_blank(app);
+}
+
+/* A NOTICE: the carrier's three-call contract (close the run, print,
+ * close the block), recorded as its two transcript events — the line,
+ * then the blank row that closes it. Split across two carriers the
+ * pairing drifts; recorded as composed bytes it cannot serialize. */
+static void sys_notice(NmChatApp *app, NmSgrRole role, const char *body)
+{
+    if (!app || !body || !*body)
+        return;
+    nm_transcript_sys(app->record, (int)role, body, strlen(body));
+    nm_transcript_sys(app->record, -1, NULL, 0);
+    nm_sysout_notice(&app->sysout, "%s%s%s",
+                     nm_sgr(role, color_depth(app)), body, NM_SGR_RESET);
+    tui_runtime_wakeup(app->rt);
 }
 
 /* The one line that says there is no model for this provider and how to
@@ -543,14 +614,29 @@ static void hold_append(NmChatApp *app, int stream_id, const char *s,
     app->hold_len[stream_id] += n;
 }
 
+/* One forwarded agent delta — the RUN funnel: record the bytes into the
+ * open RUN of `stream` (transcript.h owns the coalescing rule), then
+ * post them. The record sees exactly the bytes nacre stages, in the
+ * order nacre freezes them; the held-back trailing newlines never
+ * enter a run (they are discarded at stream end and replaced by the
+ * one separator blank, which IS recorded). */
+static void stream_delta_post(NmChatApp *app, int stream_id, const char *s,
+                              size_t n)
+{
+    if (!app || !s || !n)
+        return;
+    nm_transcript_run(app->record, stream_id, s, n);
+    send_msg(app, tui_msg_stream_delta(stream_id, s, n));
+}
+
 /* Forward a held newline run: interior now (non-newline bytes follow),
  * so it must reach the transcript before them. */
 static void hold_flush(NmChatApp *app, int stream_id)
 {
     if (app->hold_len[stream_id] == 0)
         return;
-    send_msg(app, tui_msg_stream_delta(stream_id, app->hold[stream_id],
-                                       app->hold_len[stream_id]));
+    stream_delta_post(app, stream_id, app->hold[stream_id],
+                      app->hold_len[stream_id]);
     app->hold_len[stream_id] = 0;
 }
 
@@ -595,7 +681,7 @@ static void stream_text(NmChatApp *app, int stream_id, const char *s,
     if (tail > 0)
         term = (tail >= 2 && s[body] == '\r' && s[body + 1] == '\n') ? 2 : 1;
     hold_flush(app, stream_id); /* interior now, not trailing */
-    send_msg(app, tui_msg_stream_delta(stream_id, s, body + term));
+    stream_delta_post(app, stream_id, s, body + term);
     app->pending_sep = 1;
     hold_append(app, stream_id, s + body + term, tail - term);
 }
@@ -613,6 +699,7 @@ static void close_reasoning_phase(NmChatApp *app)
         return;
     app->reasoning_open = 0;
     send_msg(app, tui_msg_stream_end(NM_STREAM_ID_REASONING));
+    nm_transcript_run_close(app->record);
     hold_discard(app, NM_STREAM_ID_REASONING);
     emit_separator(app);
 }
@@ -626,6 +713,7 @@ static void stream_end_all(NmChatApp *app)
     app->reasoning_open = 0;
     send_msg(app, tui_msg_stream_end(NM_STREAM_ID_CONTENT));
     send_msg(app, tui_msg_stream_end(NM_STREAM_ID_REASONING));
+    nm_transcript_run_close(app->record);
     hold_discard(app, NM_STREAM_ID_CONTENT);
     hold_discard(app, NM_STREAM_ID_REASONING);
     emit_separator(app);
@@ -665,7 +753,7 @@ void nm_chat_app_on_delta(NmStreamChannel channel, const char *text,
         if (img)
             show_received_image(app, img, n); /* n == its id (index + 1) */
         else                                  /* the store did not take it: the raw block, no id */
-            post_image_line(app, "image", text, strlen(text));
+            post_image_line(app, -1, NULL, "image", text, strlen(text));
         tui_runtime_wakeup(app->rt);
         return;
     }
@@ -758,6 +846,16 @@ static void sys_tool_result(NmChatApp *app, const char *output,
                        strncmp(p, NM_REMINDER_END, len) == 0;
         if (is_open)
             in_reminder = 1;
+        /* The row's declaration, recorded as it is composed (the append
+         * rule: this whole panel is one post, so the rows append here,
+         * in order, on our side of it). The declared text is the row's
+         * own; the elbow and the "error: " lead are flags, so a
+         * declaration survives a palette change and serializes. */
+        nm_transcript_tool_row(
+            app->record, in_reminder ? NM_SGR_REMINDER : NM_SGR_RESULT,
+            (first ? NM_TRF_FIRST : 0u) |
+                (first && status != NM_TOOL_OK ? NM_TRF_FAILED : 0u),
+            p, len);
         const char *role = nm_sgr(in_reminder ? NM_SGR_REMINDER
                                               : NM_SGR_RESULT,
                                   color_depth(app));
@@ -821,7 +919,7 @@ void nm_chat_app_on_tool(const NmTool *tool, const char *args_json,
         if (image_id >= 0) {
             const NmImage *img = nm_agent_image(app->agent, (size_t)image_id);
             if (img && terminal_renders(app, img)) {
-                post_image_block(app, img);
+                post_image_block(app, img, image_id + 1);
                 posted = 1;
             }
         }
@@ -1167,22 +1265,38 @@ static void print_pending(NmChatApp *app)
  * images arrive as ("![alt](data_url)"), so the measure/render and marker
  * ladder work through one path. The DATA URL is posted, never a file
  * path: the transcript must show the captured bytes (the file may
- * already be gone). */
-static void post_image_line(NmChatApp *app, const char *alt,
-                            const char *data_url, size_t url_len)
+ * already be gone). This is the IMAGE funnel: the record's entry goes
+ * here, at the post — the display spec is completed later, at the
+ * commit pass's measure seam (transcript.h). `chat_id` is the
+ * chat-scoped number /image save takes (-1 for a raw post the store
+ * did not take); `img` supplies the declaration's facts when the image
+ * is in the store. */
+static void post_image_line(NmChatApp *app, long chat_id, const NmImage *img,
+                            const char *alt, const char *data_url,
+                            size_t url_len)
 {
     size_t line_len = strlen(alt) + url_len + 6;
     char *line = malloc(line_len + 1);
     if (!line)
         return;
     int n = snprintf(line, line_len + 1, "![%s](%s)", alt, data_url);
+    /* Append BEFORE the post: nacre stages the unit inside the dispatch
+     * and may run the measure seam synchronously (the defer gate needs
+     * the row count), so the entry must already be in the record when
+     * the commit pass comes looking for it. */
+    nm_transcript_image(app->record, chat_id, alt, data_url, url_len,
+                        img ? img->format : NM_IMAGE_FMT_UNKNOWN,
+                        img ? img->w : 0, img ? img->h : 0,
+                        img ? img->bytes : 0);
     send_msg(app, tui_msg_stream_image(NM_STREAM_ID_CONTENT, line, (size_t)n));
     free(line);
 }
 
-static void post_image_block(NmChatApp *app, const NmImage *img)
+static void post_image_block(NmChatApp *app, const NmImage *img,
+                             long chat_id)
 {
-    post_image_line(app, img->alt, img->data_url, img->data_url_len);
+    post_image_line(app, chat_id, img, img->alt, img->data_url,
+                    img->data_url_len);
 }
 
 /* The keyboard protocol tier, resolved at the point of use (the view is
@@ -1240,11 +1354,12 @@ static int terminal_renders(const NmChatApp *app, const NmImage *img)
  * /image line — the attach is where the user wants to see it. The image
  * is an explicit unit, so it opens its own block and the separator
  * closes the run. Returns 1 when the image was posted. */
-static int display_attached_image(NmChatApp *app, const NmImage *img)
+static int display_attached_image(NmChatApp *app, const NmImage *img,
+                                  long chat_id)
 {
     if (!terminal_renders(app, img))
         return 0;
-    post_image_block(app, img);
+    post_image_block(app, img, chat_id);
     emit_separator(app);
     return 1;
 }
@@ -1269,7 +1384,7 @@ static void show_received_image(NmChatApp *app, const NmImage *img, size_t id)
     } else {
         sys_line(app, "image #%zu", id);
     }
-    post_image_block(app, img);
+    post_image_block(app, img, (long)id);
     if (!app->image_hint_shown) {
         sys_line(app, "note: /image save writes an image to a file — "
                       "/image list names them all");
@@ -1308,7 +1423,7 @@ static void image_attach(NmChatApp *app, const char *arg)
     sys_line(app, "image: %s — %s", img ? img->alt : path, desc);
     /* Show it, if the terminal can: the image lands in the conversation
      * right under the line that names it. */
-    if (display_attached_image(app, img))
+    if (display_attached_image(app, img, id + 1))
         app->pending_displayed[app->n_pending - 1] = 1;
     warn_text_only(app);
 }
@@ -1464,7 +1579,7 @@ static void echo_pending_images(NmChatApp *app)
         const NmImage *img = nm_agent_image(app->agent, app->pending_images[i]);
         if (!img)
             continue;
-        post_image_block(app, img);
+        post_image_block(app, img, (long)app->pending_images[i] + 1);
         any = 1;
     }
     /* The run is closed here: the images are their own speech, and the
@@ -1676,6 +1791,10 @@ static void shell_post(void *ud, const char *bytes, size_t n)
     NmChatApp *app = ud;
     if (!app || !bytes || n == 0)
         return;
+    /* The SHELL funnel: a terminal's own bytes are the record —
+     * VERBATIM, SGR included (transcript.h), coalesced into the open
+     * shell entry like a run. */
+    nm_transcript_shell(app->record, bytes, n);
     send_msg(app,
              tui_msg_stream_text(-1, bytes, n, TUI_STREAM_TERMINAL));
 }
@@ -1812,6 +1931,12 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
     app->sysout.close_run = sysout_transcript_close;
     app->sysout.userdata = app;
 
+    /* The owned transcript record (transcript.h): the funnels below
+     * feed it as they post. */
+    app->record = nm_transcript_new();
+    if (!app->record)
+        goto oom;
+
     /* The model is the CALLER's resolved value (main.c resolves it from
      * the store, provider-scoped). No catalog-first-entry fallback: a
      * model id belongs to ONE provider, so guessing from a different
@@ -1844,6 +1969,9 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
         app->classifiers[i] = nm_markdown_classifier(&app->markdown[i]);
     }
     nm_markdown_render_state_init(&app->render_state);
+    /* The image measure seam completes the record's IMAGE entries
+     * (transcript.h): hand it the record through the render state. */
+    app->render_state.rec = app->record;
     /* The image tier's display math reads the layout width from the
      * render state (the measure seam carries no width), and the
      * renderer's color roles read the TIER from it — both are inputs
@@ -2007,6 +2135,7 @@ void nm_chat_app_free(NmChatApp *app)
         free(app->hold[i]);
     if (app->transcript)
         tui_transcript_free(app->transcript);
+    nm_transcript_free(app->record);
     free(app);
 }
 
@@ -2131,10 +2260,7 @@ void nm_chat_app_on_notice(const char *msg, void *userdata)
     NmChatApp *app = s_app;
     if (!app || !msg || !*msg)
         return;
-    nm_sysout_notice(&app->sysout, "%s%s%s",
-                     nm_sgr(NM_SGR_TOOL, color_depth(app)), msg,
-                     NM_SGR_RESET);
-    tui_runtime_wakeup(app->rt);
+    sys_notice(app, NM_SGR_TOOL, msg);
 }
 
 /* A round's provider response metadata (nm_agent_on_round_meta): the
@@ -2164,10 +2290,7 @@ static void notice_print(NmChatApp *app, const char *line)
 {
     if (!line || !*line)
         return;
-    nm_sysout_notice(&app->sysout, "%s%s%s",
-                     nm_sgr(NM_SGR_TOOL, color_depth(app)), line,
-                     NM_SGR_RESET);
-    tui_runtime_wakeup(app->rt);
+    sys_notice(app, NM_SGR_TOOL, line);
 }
 
 void nm_chat_app_on_round_meta(const NmRoundMeta *meta, void *userdata)
@@ -2204,10 +2327,12 @@ void nm_chat_app_on_reminder(const char *name, const char *text, int channel,
         return;
     if (channel != NM_REMINDER_CHANNEL_USER)
         return;
-    nm_sysout_notice(&app->sysout, "%sreminder (%s): %s%s",
-                     nm_sgr(NM_SGR_REMINDER, color_depth(app)),
-                     name ? name : "?", text, NM_SGR_RESET);
-    tui_runtime_wakeup(app->rt);
+    /* One spelling for the carrier and the record: the harness's own
+     * speech is declared exactly as it is shown. */
+    char body[SYS_LINE_BUF];
+    snprintf(body, sizeof(body), "reminder (%s): %s", name ? name : "?",
+             text);
+    sys_notice(app, NM_SGR_REMINDER, body);
 }
 
 /* A warning for the USER (the model is not told): today, untrusted
@@ -2223,10 +2348,7 @@ void nm_chat_app_on_warning(const char *msg, void *userdata)
     NmChatApp *app = s_app;
     if (!app || !msg || !*msg)
         return;
-    nm_sysout_notice(&app->sysout, "%s%s%s",
-                     nm_sgr(NM_SGR_ERROR, color_depth(app)), msg,
-                     NM_SGR_RESET);
-    tui_runtime_wakeup(app->rt);
+    sys_notice(app, NM_SGR_ERROR, msg);
 }
 
 /* The app's own sources besides the jobs: the agent's stream/exec
@@ -2629,6 +2751,11 @@ size_t nm_chat_app_tail_len(const NmChatApp *app)
 NmMarkdownRenderState *nm_chat_app_render_state(NmChatApp *app)
 {
     return app ? &app->render_state : NULL;
+}
+
+NmTranscript *nm_chat_app_transcript_record(NmChatApp *app)
+{
+    return app ? app->record : NULL;
 }
 
 /* ---------------------------------------------------------------- */
@@ -3767,6 +3894,10 @@ static int switch_provider(NmChatApp *app, const char *name)
     nm_source_free(app->catalog_src);
     app->catalog_src = NULL;
     app->catalog_popup = 0;
+    /* The record resets with the transcript it records: a fresh chat's
+     * transcript is fresh by design (transcript.h), and the boundary
+     * lines below are its first events. */
+    nm_transcript_reset(app->record);
     send_msg(app, tui_msg_transcript_clear());
     hold_discard(app, NM_STREAM_ID_CONTENT);
     hold_discard(app, NM_STREAM_ID_REASONING);
@@ -5060,6 +5191,10 @@ static void session_load(NmChatApp *app, const char *arg)
     size_t dropped = app->n_pending;
     pending_clear(app);
     app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
+    /* The load's own rule (transcript.h): the restored chat starts a
+     * NEW transcript, and its first events are the boundary and the
+     * notice below — never a projection of the loaded conversation. */
+    nm_transcript_reset(app->record);
     send_msg(app, tui_msg_transcript_clear());
     hold_discard(app, NM_STREAM_ID_CONTENT);
     hold_discard(app, NM_STREAM_ID_REASONING);
@@ -5359,6 +5494,11 @@ static void echo_and_clear(NmChatApp *app, const char *text)
 {
     if (text && *text)
         nm_history_record(app->input, text);
+
+    /* The SUBMIT funnel: the user's line is an event, recorded before
+     * it is echoed (the `!` sigil included — it is the line the user
+     * typed). */
+    nm_transcript_submit(app->record, text ? text : "");
 
     app->submitting = 1;
 
@@ -5782,8 +5922,12 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
         /* nacre resets its per-stream state (buffers, blocks, and the
          * classifiers' reset hook); the highlighter state is app-owned,
          * so a clear must reset it here too — a new chat's first fence
-         * must not inherit an open block comment from the last one. */
+         * must not inherit an open block comment from the last one.
+         * The re-init zeroes the whole state, so the RECORD pointer is
+         * restored by hand: it is borrowed app state, not stream
+         * state. */
         nm_markdown_render_state_init(&app->render_state);
+        app->render_state.rec = app->record;
         tui_transcript_update(app->transcript, msg);
         return tui_update_result_none();
 
