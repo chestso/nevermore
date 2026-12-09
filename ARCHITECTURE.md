@@ -1402,6 +1402,17 @@ records the LOAD itself, never a projection of what was loaded.
   into one `transcript_write`. Flush only at the app's single points (end of
   `chat_app_update`, end of `nm_chat_app_step`), **never inside a stream
   helper**. Submit is the one exception: submit, flush, `finish_inline`.
+- **A wake is owed.** A flush must also be asked for. The loop flushes for
+  its own inputs — a key batch, a resize, an expired ESC, a wakeup drain —
+  but not for an external-fd dispatch (POSIX; Windows flushes its own) and
+  not for a tick on any platform, so a handler that posts units or moves the
+  view from inside one of those ends with `tui_runtime_wakeup`. The step
+  pump's per-step flush already covers the agent's callbacks; a fetch
+  landing (`catalog_step`, `credits_step`) and a shell post
+  (`shell_request_frame`) wake themselves. The harness's event step ends in
+  a flush, so it cannot see a missing wake — the property is pinned by
+  driving the landing without one and reading it off the loop's own
+  self-pipe.
 - **The markdown grammar is nevermore's.** `markdown.c` classifies each
   completed line (fence, table, heading, list, quote) and `markdown_render.c`
   draws committed rows and owns all styling. A styled row always resets before

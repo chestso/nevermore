@@ -3691,13 +3691,18 @@ static void catalog_step(NmChatApp *app)
                           "the built-in list",
                      app->provider ? app->provider->name : "model");
         show_models_popup(app, s, &app->catalog_query);
-    } else if (app->rt) {
-        /* A warm's landing changes what the gauge (and the tier colour)
-         * draws, and it is the ONLY event: nothing else wakes the loop
-         * for it, so the frame would keep the pre-warm `-/-` until
-         * the next keystroke. */
-        tui_runtime_wakeup(app->rt);
     }
+    /* Either landing changed the frame — the popup arm posted the note
+     * and opened the picker; the warm arm moved the gauge and the tier
+     * colour (the cache it filled) — from an event the loop does not
+     * promise a flush for (a tick never has one; an external-fd
+     * dispatch has one only on Windows). So the landing owes the loop a
+     * WAKE: nothing else will come for it, and without one the POSIX
+     * frame keeps its pre-landing paint until the next keystroke — the
+     * popup would open invisible, and the very key that revealed it
+     * dismissed it. */
+    if (app->rt)
+        tui_runtime_wakeup(app->rt);
     nm_source_free(s);
 }
 

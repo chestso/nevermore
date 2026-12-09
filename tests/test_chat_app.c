@@ -6296,6 +6296,73 @@ static void test_model_popup_does_not_block_on_a_wire_catalog(void)
     close(lfd);
 }
 
+/* A landing the LOOP drove must ASK for its frame. The loop flushes
+ * for its own inputs — a key batch, a resize, an expired ESC, a
+ * wakeup drain — but never after a tick (and POSIX not after an
+ * external-fd dispatch either), so a handler that posts from one of
+ * those owes the loop a wake or the frame it changed sits frozen
+ * until the next keystroke: on the real stack the /model popup opened
+ * at the deadline INVISIBLY, and the first key both revealed it and
+ * dismissed it.
+ *
+ * The harness's event step ends in a flush, so it is structurally
+ * blind to a missing wake — the landing here is driven the loop's way
+ * (the tick entry point, no flush of our own), the wake is read off
+ * the loop's own self-pipe, and only then is it serviced exactly as
+ * the loop does (drain, flush). POSIX-only: Windows wakes with an
+ * event, not a pipe, and its loop flushes the fd dispatch itself. */
+static void test_model_popup_landing_wakes_the_loop(void)
+{
+#ifdef _WIN32
+    fprintf(stderr, "  (skip: the wake carrier is the POSIX self-pipe)\n");
+    return;
+#else
+    /* The never-answering listener, as above: the connect lands in the
+     * backlog, the request goes out, and only the fetch's own deadline
+     * — the fake clock, not the wire — ends it. */
+    int port;
+    int lfd = server_bind(&port);
+    ASSERT_TRUE(lfd >= 0);
+
+    AppHarness *h =
+        harness_new_port("openrouter", "~openai/gpt-astra-latest", port);
+    int wfd = tui_runtime_wakeup_fd(h->rt);
+    ASSERT_TRUE(wfd >= 0);
+    char scrap[64];
+    while (read(wfd, scrap, sizeof(scrap)) > 0) {
+    } /* a clean pipe: only this test's wake may sit in it */
+
+    harness_submit(h, "/model");
+    ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
+    for (int i = 0; i < 5 && app_waiting(h->app); i++)
+        harness_event_once(h, 10);
+
+    /* The landing, with NOTHING flushing: the tick's branch never
+     * does, so the note the landing posted is not on the terminal. */
+    nm_test_clock_advance_ms(5100);
+    nm_chat_app_tick(h->app);
+    ASSERT_TRUE(strstr(harness_read(h), "could not load") == NULL);
+
+    /* ... and the landing asked for its frame: the self-pipe carries
+     * the wake. This is the assertion the bug fails — without the
+     * wake the loop sits in poll() until a key arrives, and the
+     * frozen "loading…" line above is everything the user sees. */
+    NmSource wake_src = { wfd, NM_INTEREST_READ, NM_SRC_FD };
+    ASSERT_TRUE(app_wait_ready(&wake_src, 0));
+
+    /* Service the wake the loop's way — drain, then flush — and the
+     * landing's note and picker are on screen. */
+    tui_runtime_drain(h->rt);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       "could not load the live openrouter catalog") != NULL);
+    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "aion-labs/aion-2.0") != NULL);
+
+    harness_free(h);
+    close(lfd);
+#endif
+}
+
 /* A canned catalog round's reply: 200 + JSON, computed Content-Length
  * (the client must read the body to its last byte — the canned server's
  * house rule). The buffer is file-scope: one catalog test runs at a
@@ -10866,6 +10933,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_send_without_model_is_refused);
     RUN_TEST(test_missing_key_preflight_warns);
     RUN_TEST(test_model_popup_does_not_block_on_a_wire_catalog);
+    RUN_TEST(test_model_popup_landing_wakes_the_loop);
     RUN_TEST(test_model_exact_id_never_fetches_on_the_ui_thread);
     RUN_TEST(test_config_lists_scoped_model_keys);
     RUN_TEST(test_config_card);
