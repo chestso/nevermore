@@ -483,6 +483,23 @@ size_t nm_agent_image_count(const NmAgent *a);
  * no turn has run and nothing is attached. */
 const NmSession *nm_agent_session(const NmAgent *a);
 
+/* Adopt a WHOLE session as this agent's own: the one non-const door
+ * beside the const borrow, and it swaps — never edits one. Refused
+ * (-1, the caller keeps the session) while a turn is in flight, because
+ * the in-flight request was composed from the old session; on success
+ * (0) the agent owns `s` and frees its old session.
+ *
+ * The swap settles the prompt: the <env> git stage is killed and the
+ * capability clause's gate is closed, because a loaded message 0 is
+ * final by construction and re-deriving the prompt would change the
+ * prefix the loaded chat already paid for (the /model switch re-arms
+ * the clause on its own cold-prefix argument, which stands). The swap
+ * resets what a fresh agent starts empty (the usage ledger, the
+ * reminder edge latches, the output-cut count, the last error, the
+ * echo latches) — the file ledger is process memory, not session
+ * bytes, and is untouched. */
+int nm_agent_adopt_session(NmAgent *a, NmSession *s);
+
 /* The attached image's captured facts (alt name, format, dims, byte
  * count) for the UI's attach line, or NULL when the id is unknown. */
 const NmImage *nm_agent_image(const NmAgent *a, size_t id);

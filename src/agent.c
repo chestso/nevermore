@@ -1526,6 +1526,79 @@ const NmSession *nm_agent_session(const NmAgent *a)
     return a ? a->session : NULL;
 }
 
+/* Adopt a WHOLE session as this agent's own: the one non-const door
+ * beside the const borrow, and it swaps — never edits. Refused (-1, the
+ * caller keeps the session) while a turn is in flight, because the
+ * in-flight request was composed from the old session and the round's
+ * appends would land in a chat nobody is looking at. On success (0) the
+ * agent owns `s` and frees the old.
+ *
+ * What the swap settles: the <env> git stage is killed and the
+ * capability clause's gate is closed — a loaded message 0 is final by
+ * construction, and re-deriving the prompt (a spliced git section, a
+ * re-resolved clause) would change the prefix the loaded chat already
+ * paid for. The one re-arm that stands is /model's, on its own
+ * cold-prefix argument.
+ *
+ * What the swap resets: everything a fresh agent starts empty — the
+ * usage ledger (the loaded chat's rounds are not this process's bill),
+ * the reminder edge latches, the output-cut count, the last error, and
+ * the echo latches (the store's live value answers the next request,
+ * as it would for a fresh chat). turn / turn_first are stale-by-design
+ * between turns and stay. The file ledger is process memory, not
+ * session bytes: untouched, so a re-read after a load bills once — the
+ * same honest duplicate a long chat already produces. */
+int nm_agent_adopt_session(NmAgent *a, NmSession *s)
+{
+    if (!a || !s)
+        return -1;
+    if (a->session == s)
+        return 0; /* already adopted: a whole-session swap is a no-op */
+    if (a->state == NM_AGENT_STREAMING || a->state == NM_AGENT_RUNNING_TOOL)
+        return -1; /* a turn in flight: the caller keeps the session */
+    /* The <env> git stage, if it is still running: kill it. Its section
+     * would splice into a prompt the loaded chat already owns, and a
+     * prefix that gains the section is a different prefix. */
+    if (a->env_job > 0) {
+        NmProc *p = nm_proc_find(a->env_job);
+        if (p)
+            nm_proc_close(p);
+        a->env_job = -1;
+    }
+    a->awaiting_env = 0;
+    a->clause_pending = 0;
+    usage_reset(&a->last_usage);
+    usage_reset(&a->round_usage);
+    a->has_usage = 0;
+    a->round_usage_seen = 0;
+    a->sess_in = 0;
+    a->sess_out = 0;
+    a->sess_cache_read = 0;
+    a->sess_cache_write = 0;
+    a->sess_cache_base = 0;
+    a->sess_rounds = 0;
+    a->sess_in_seen = 0;
+    a->sess_out_seen = 0;
+    a->sess_read_seen = 0;
+    a->sess_write_seen = 0;
+    memset(&a->round_meta, 0, sizeof(a->round_meta));
+    memset(a->prev_served_provider, 0, sizeof(a->prev_served_provider));
+    memset(a->reminder_latch, 0, sizeof(a->reminder_latch));
+    a->output_cuts = 0;
+    a->reasoning_echo_frozen = 0;
+    a->signature_echo_frozen = 0;
+    free(a->last_error);
+    a->last_error = NULL;
+    /* One agent == one conversation: the routing id follows the
+     * conversation, not the process. */
+    nm_conversation_id_new(a->conversation_id);
+    /* The swap itself: the agent owns the new session and frees the
+     * old (which may never have existed — no turn, nothing attached). */
+    nm_session_free(a->session);
+    a->session = s;
+    return 0;
+}
+
 /* Reset the per-round accumulation (start of each round). */
 static void round_reset(NmAgent *a)
 {

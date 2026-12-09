@@ -4310,6 +4310,132 @@ static void test_agent_session_accounting_accumulates_and_pairs(void)
 /* A context overflow is the provider's HTTP error (400), surfaced
  * verbatim: the request carries the whole session (nevermore never
  * trims) and the agent reports the provider's own words. */
+/* The adoption seam: a WHOLE session swapped in through the one
+ * non-const door beside the const borrow. The proof is on the real
+ * stack — the next turn's request carries every loaded message,
+ * message 0 included, byte for byte the session the chat saved. */
+static void test_agent_adopt_session_when_idle(void)
+{
+    reset_capture();
+
+    /* A saved chat: system prompt, one exchange. Saved through the
+     * writer and loaded back through the loader, so the seam is proved
+     * against the format's own round trip, not a hand-built session. */
+    NmSession *saved = nm_session_new("be brief.");
+    nm_session_append(saved, NM_ROLE_USER, "remember this");
+    nm_session_append(saved, NM_ROLE_ASSISTANT, "remembered");
+#ifdef _WIN32
+    const char *path = "C:/Users/Public/nm-agent-adopt.md";
+#else
+    const char *path = "nm-agent-adopt.md";
+#endif
+    ASSERT_EQ(nm_session_save(saved, path), 0);
+    nm_session_free(saved);
+    char reason[64];
+    NmSession *loaded = nm_session_load(path, reason, sizeof(reason));
+    remove(path);
+    ASSERT_NOT_NULL(loaded);
+    ASSERT_STR_EQ(reason, "");
+    ASSERT_EQ(nm_session_len(loaded), 3u);
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+
+    /* No turn has run: the adoption is the agent's first session. */
+    ASSERT_EQ(nm_agent_adopt_session(agent, loaded), 0);
+    ASSERT_EQ(nm_session_len(nm_agent_session(agent)), 3u);
+
+    /* The turn: the whole loaded session rides the request — the
+     * system prompt the chat ran with (not the agent's own assembly,
+     * the clause gate closed by the adoption), the loaded exchange,
+     * and the new user message after them. */
+    nm_agent_start(agent, "and now?", NULL, 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(g_n_requests, 1);
+    ASSERT_TRUE(strstr(g_requests[0], "be brief.") != NULL);
+    ASSERT_TRUE(strstr(g_requests[0], "remember this") != NULL);
+    ASSERT_TRUE(strstr(g_requests[0], "remembered") != NULL);
+    ASSERT_TRUE(strstr(g_requests[0], "and now?") != NULL);
+    /* The agent's own context assembly never ran: the loaded prompt is
+     * the request's whole system message. */
+    ASSERT_TRUE(strstr(g_requests[0], "Project-Specific Context") == NULL);
+
+    /* The session the agent owns keeps growing (the loaded three, the
+     * turn's user message and its answer); the caller's handle was
+     * consumed by the adoption. */
+    ASSERT_EQ(nm_session_len(nm_agent_session(agent)), 5u);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+}
+
+/* The refusal: a turn in flight was composed from the old session, so
+ * the swap is refused and the CALLER keeps the session. After the
+ * cancel, the same session adopts. */
+static void test_agent_adopt_refused_mid_turn(void)
+{
+    reset_capture();
+
+    /* A silent peer: the round reads the request and answers nothing,
+     * so the turn stays in flight until the cancel ends it. */
+    static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
+    NmTsServer *s = nm_ts_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+
+    ASSERT_EQ(nm_agent_start(agent, "hello?", NULL, 0), 0);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_STREAMING);
+    const NmSession *live = nm_agent_session(agent);
+    ASSERT_NOT_NULL(live);
+
+    NmSession *other = nm_session_new("a different chat");
+    ASSERT_NOT_NULL(other);
+    ASSERT_EQ(nm_agent_adopt_session(agent, other), -1);
+    /* Refused: the caller keeps the session, and the live one stands. */
+    ASSERT_EQ(nm_agent_session(agent), live);
+    ASSERT_EQ(nm_session_len(nm_agent_session(agent)), nm_session_len(live));
+    nm_session_free(other); /* the caller's to free, exactly as before */
+
+    /* The turn ends; the same swap now happens. */
+    nm_agent_cancel(agent);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_IDLE);
+
+    NmSession *fresh = nm_session_new("the loaded chat");
+    ASSERT_NOT_NULL(fresh);
+    ASSERT_EQ(nm_agent_adopt_session(agent, fresh), 0);
+    const NmSessionMessage *m = nm_session_get(nm_agent_session(agent), 0);
+    ASSERT_NOT_NULL(m);
+    ASSERT_STR_EQ(m->content, "the loaded chat");
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    nm_ts_stop(s);
+}
+
 static void test_agent_context_overflow_reports_provider_error(void)
 {
     reset_capture();
@@ -8079,6 +8205,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_context_usage_accessors);
     RUN_TEST(test_agent_context_usage_survives_null_usage_round);
     RUN_TEST(test_agent_session_accounting_accumulates_and_pairs);
+    RUN_TEST(test_agent_adopt_session_when_idle);
+    RUN_TEST(test_agent_adopt_refused_mid_turn);
     RUN_TEST(test_agent_context_overflow_reports_provider_error);
     RUN_TEST(test_agent_set_model_changes_wire_model);
     RUN_TEST(test_agent_max_rounds_caps_tool_rounds);
