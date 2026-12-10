@@ -10755,14 +10755,19 @@ static void test_record_shell_line_and_output(void)
     const NmTrEntry *e = rec_at(t, s);
     ASSERT_EQ(e->kind, NM_TR_SUBMIT);
     ASSERT_STR_EQ(rec_txt(e), "!" SHELL_SAY("shell-ok"));
-    int saw_shell = 0, saw_blank = 0;
+#ifndef _WIN32
+    int saw_shell = 0; /* read by the POSIX-only assert below */
+#endif
+    int saw_blank = 0;
     for (size_t i = s + 1; i < n; i++) {
         e = rec_at(t, i);
         if (e->kind == NM_TR_SHELL) {
             /* the child's own bytes, verbatim — the PTY's own CRLF is
              * the terminal's, so the containment is on the word */
             ASSERT_NOT_NULL(strstr(rec_txt(e), "shell-ok"));
+#ifndef _WIN32
             saw_shell = 1;
+#endif
         } else if (!e->text) {
             saw_blank = 1; /* the block's closing row */
         } else {
