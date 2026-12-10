@@ -210,15 +210,15 @@ jobs:
           # pure function of it, and render_mode alone decides the screen
           # buffer (`alt_screen` is DELETED — an inline frame exits the
           # alternate buffer, and a frame that declares nothing gets it).
-          # v0.15.0 is the pin's reason: tui_runtime_last_view() reports
-          # what the app DECLARED on the last painted frame, and
-          # tui_runtime_probe_settle() lets a host end the capability
-          # probe with the replies it fed itself (probe_timeout_ms
-          # negative arms no deadline). The test suite asserts its own
-          # policy through those instead of grepping the escape bytes
-          # nacre emits for it; an older nacre fails to compile, which is
-          # the intended signal — configure's floor names it.
-          ref: v0.15.0
+          # v0.15.0's readable frame declaration and host-ended probe
+          # return in v0.16.0's loop: it paints what it dispatched — one
+          # gated flush at the bottom of the event's iteration, none for
+          # an idle one — and the self-wake machinery is deleted, so the
+          # app holds no wake and no trailing flush. An older nacre
+          # compiles the swept code and then freezes frames at an fd
+          # dispatch or a tick; the floor names the version that paints
+          # them, which is the intended signal.
+          ref: v0.16.0
           path: nacre
           fetch-depth: 0
 
@@ -352,7 +352,7 @@ jobs:
           # nacre.pc is a hard error, so a tarball job cannot skip the
           # dependency it does not compile. The tag is the one the linux
           # build job's note explains.
-          ref: v0.15.0
+          ref: v0.16.0
           path: nacre
           fetch-depth: 0
 

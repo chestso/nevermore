@@ -123,26 +123,28 @@ PKG_PROG_PKG_CONFIG
 
 # nacre is required (TUI: textinput, viewport, runtime event loop)
 #
-# The FLOOR is a release, not a date: 0.15.0 is the first nacre that
-# lets a consumer read its own frame declaration back
-# (tui_runtime_last_view) and end the capability probe itself
-# (tui_runtime_probe_settle, with probe_timeout_ms negative arming no
-# deadline). The tests assert nevermore's policy through those instead
-# of grepping the escape bytes nacre emits for it — so the split is
-# "whose bug is it?" on every failure. An older nacre fails to compile,
-# which is the intended signal. The API probe below keeps its job: it
-# catches an install NEWER than the floor that dropped something this
-# tree calls.
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.15.0],
+# The FLOOR is a release, not a date: 0.16.0 is the first nacre whose
+# loop paints what it dispatched — every event (stdin bytes, an external
+# fd, the tick, a capability verdict) is painted by one gated flush at
+# the bottom of the iteration, and an idle iteration paints nothing.
+# The self-wake machinery is deleted from that loop (a producer outside
+# the loop declares its own source instead), so the app holds no wake
+# and no trailing flush. An OLDER nacre still compiles the swept code
+# and then silently freezes a frame changed by an fd dispatch or a tick
+# — the /model popup bug, restored — which is why the floor moves with
+# the code and the workflow pins together. The API probe below keeps its
+# job: it catches an install NEWER than the floor that dropped something
+# this tree calls.
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.16.0],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required (>= 0.15.0): pkg-config found no
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.16.0): pkg-config found no
   nacre.pc that satisfies it. nacre is a separate project — a sibling
   checkout built and installed on its own (see README.md's Dependencies),
   then found through pkg-config
   (PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig").
-  A distro package providing nacre.pc works the same way. 0.15.0 is the
-  floor because it made the frame's declaration readable and the probe's
-  ending the host's.])])
+  A distro package providing nacre.pc works the same way. 0.16.0 is the
+  floor because its loop paints the batch it dispatched, so a consumer
+  owes no wake.])])
 AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
 NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
 AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])
