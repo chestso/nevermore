@@ -20,8 +20,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "transcript.h"
+#ifdef _WIN32
+#include <process.h> /* _getpid */
+#define getpid _getpid
+#else
+#include <unistd.h> /* getpid */
+#endif
+
+#include "colors.h"      /* NmSgrRole: the record's role vocabulary */
+#include "image_bytes.h" /* NmImageFormat */
 #include "test_helpers.h"
+#include "transcript.h"
+#include "transcript_md.h"
 
 /* The entry at `i`, with the suite's own bounds guarantee. */
 static const NmTrEntry *at(NmTranscript *t, size_t i)
@@ -275,6 +285,91 @@ static void test_null_and_bounds_are_harmless(void)
     ASSERT_TRUE(1);
 }
 
+/* The markdown serializer (transcript_md.c): the record's declarations,
+ * written by kind and role — never a replay of SGR. The file is read
+ * back as bytes, which is the one place in this suite where that is the
+ * subject (the file IS the product here). */
+static void test_markdown_serializes_each_kind(void)
+{
+    NmTranscript *t = nm_transcript_new();
+    ASSERT_NOT_NULL(t);
+
+    nm_transcript_submit(t, "what is 2+2?");
+    nm_transcript_run(t, 0, "**four**", 8);
+    nm_transcript_run_close(t);
+    nm_transcript_sys(t, -1, NULL, 0); /* the separator blank */
+    nm_transcript_sys(t, NM_SGR_ERROR, "connect: nothing answered", 25);
+    nm_transcript_tool_row(t, 1, NM_TRF_FIRST, "Process exited with code 0",
+                           26);
+    nm_transcript_tool_row(t, 1, 0, "hi-cmd", 6);
+    nm_transcript_shell(t, "out \033[31mred\033[0m", 17);
+    nm_transcript_image(t, 2, "shot.png", "data:image/png;base64,AAAA", 26,
+                        NM_IMAGE_FMT_PNG, 64, 32, 126);
+    nm_transcript_image_spec(t, nm_transcript_url_hash("data:image/png;base64,"
+                                                       "AAAA",
+                                                       26),
+                             26, -1, 0, 0, "no graphics support");
+
+    /* A file in the test's cwd, removed below: this suite has no
+     * scratch-dir seam of its own (that one lives with the socket
+     * helpers, which a pure-C test does not link). */
+    char path[128];
+    snprintf(path, sizeof(path), "nm-test-transcript-%d.md", (int)getpid());
+    char err[256];
+    ASSERT_EQ(nm_transcript_write_markdown(t, path, err, sizeof(err)), 0);
+
+    FILE *f = fopen(path, "rb");
+    ASSERT_NOT_NULL(f);
+    static char got[8192];
+    size_t n = fread(got, 1, sizeof(got) - 1, f);
+    fclose(f);
+    got[n] = '\0';
+
+    ASSERT_NOT_NULL(strstr(got, "# nevermore transcript\n"));
+    /* The user's line: quoted, with the prompt glyph. */
+    ASSERT_NOT_NULL(strstr(got, "> **\xe2\x9d\xaf** what is 2+2?\n"));
+    /* The model's speech: verbatim markdown. */
+    ASSERT_NOT_NULL(strstr(got, "\n**four**\n"));
+    /* An error gets its label; the blank row stays a blank line. */
+    ASSERT_NOT_NULL(strstr(got, "> **error:** connect: nothing answered\n"));
+    /* The panel: the elbow on the first row, the indent after. */
+    ASSERT_NOT_NULL(strstr(got, ">   \xe2\x95\xb0\xe2\x94\x80 Process "
+                                "exited with code 0\n"));
+    ASSERT_NOT_NULL(strstr(got, ">      hi-cmd\n"));
+    /* Shell output rides a fence VERBATIM, SGR included. */
+    ASSERT_NOT_NULL(strstr(got, "```text\nout \033[31mred\033[0m\n```\n"));
+    /* The image DECLARES: no payload, and it points at /image save. */
+    ASSERT_NOT_NULL(strstr(got, "![shot.png](attachment"));
+    ASSERT_NOT_NULL(strstr(got, "/image save 2)"));
+    ASSERT_NOT_NULL(strstr(got, "PNG 64x32, 126 B"));
+    ASSERT_NOT_NULL(strstr(got, "shown as a marker: no graphics support"));
+    /* The payload never lands in the file. */
+    ASSERT_NULL(strstr(got, "base64"));
+
+    remove(path);
+    nm_transcript_free(t);
+}
+
+/* A path that cannot be written is a reported failure, and no partial
+ * file is left behind. */
+static void test_markdown_reports_a_failed_write(void)
+{
+    NmTranscript *t = nm_transcript_new();
+    ASSERT_NOT_NULL(t);
+    nm_transcript_submit(t, "x");
+
+    char path[160];
+    snprintf(path, sizeof(path), "nm-no-such-dir-%d/transcript.md",
+             (int)getpid());
+    char err[256];
+    ASSERT_EQ(nm_transcript_write_markdown(t, path, err, sizeof(err)), -1);
+    ASSERT_TRUE(err[0] != '\0');
+    FILE *f = fopen(path, "rb");
+    ASSERT_NULL(f); /* nothing was left behind */
+
+    nm_transcript_free(t);
+}
+
 int main(void)
 {
     printf("test_transcript:\n");
@@ -286,5 +381,7 @@ int main(void)
     RUN_TEST(test_reset_drops_entries_and_keeps_reuse);
     RUN_TEST(test_text_growth_keeps_the_terminator_room);
     RUN_TEST(test_null_and_bounds_are_harmless);
+    RUN_TEST(test_markdown_serializes_each_kind);
+    RUN_TEST(test_markdown_reports_a_failed_write);
     TEST_SUMMARY();
 }

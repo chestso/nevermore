@@ -463,7 +463,8 @@ test_sysout_CFLAGS = $(TEST_CFLAGS)
 # the blank row, the image entry's hash+length reference and the
 # commit-time spec completion (FIFO, never rewriting a completed
 # entry), and the reset.
-test_transcript_SOURCES = test_transcript.c ../src/transcript.c
+test_transcript_SOURCES = test_transcript.c ../src/transcript.c \
+                          ../src/transcript_md.c
 test_transcript_CFLAGS = $(TEST_CFLAGS)
 
 # Fence token highlighter: pure C (no nacre, no I/O) — the resumable
@@ -510,7 +511,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
     ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
-    ../src/transcript.c \
+    ../src/transcript.c ../src/transcript_md.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \
     $(TOOL_PROCESS_SOURCES) \

@@ -1657,12 +1657,13 @@ static void test_delta_line_continuation_is_preserved(void)
     harness_submit(h, "continue");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
+    /* The interlock thread: the committed rows as bytes. The
+     * continuation never landed on a fresh transcript line (the frame's
+     * own bytes legitimately contain "Hello \r\n" as the tail-row
+     * separator — the regression is the *transcript* split, which would
+     * print "world" as the start of the next line). */
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "Hello world\r\n") != NULL);
-    /* The continuation never landed on a fresh transcript line (the
-     * frame's own bytes legitimately contain "Hello \r\n" as the
-     * tail-row separator — the regression is the *transcript* split,
-     * which would print "world" as the start of the next line). */
     ASSERT_TRUE(strstr(out, "Hello \r\nworld") == NULL);
 }
 
@@ -2002,6 +2003,7 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
      * (the transcript's own commit count), not a byte-scan proxy. */
     ASSERT_EQ(tui_transcript_commit_count(nm_chat_app_transcript(h->app)),
               committed0);
+    /* The interlock thread: the tail never became a committed row. */
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "\r\nstreaming tail without newline yet\r\n") == NULL);
 
@@ -2993,9 +2995,9 @@ static void test_status_row_identity_elides_on_narrow_terminal(void)
     ASSERT_NOT_NULL(gauge);
     ASSERT_NOT_NULL(rule);
     ASSERT_NOT_NULL(ident);
-    ASSERT_EQ(gauge->priority, 0);   /* the chrome: never shrunk */
-    ASSERT_EQ(rule->priority, 1);    /* the fill gives first */
-    ASSERT_EQ(ident->priority, 2);   /* the identity gives last, never whole */
+    ASSERT_EQ(gauge->priority, 0); /* the chrome: never shrunk */
+    ASSERT_EQ(rule->priority, 1);  /* the fill gives first */
+    ASSERT_EQ(ident->priority, 2); /* the identity gives last, never whole */
     ASSERT_EQ(ident->min_cols, 1);
     /* ... and the outcome the user sees: the identity is shortened with
      * the cut marked, so the row still says whose budget this is. */
@@ -4273,6 +4275,7 @@ static void test_separator_blank_line_after_answer(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
+    /* The interlock thread: the separator is its own committed row. */
     const char *out = harness_read(h);
     ASSERT_TRUE(strstr(out, "Hello world\r\n\r\n") != NULL);
     ASSERT_TRUE(strstr(out, "Hello world\r\n\r\n\r\n") == NULL);
@@ -5112,18 +5115,29 @@ static void test_tab_on_plain_word_is_a_noop(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 }
 
-/* THE INTERLOCK THREAD's one byte reader. Everything else in this file
- * asserts a declaration (the record, the row log, the models); this
- * counts COMMITTED rows in the raw stream so a hookup failure between
- * nevermore and nacre — the commit pass no longer writing our rows, or
- * writing a live one — cannot pass as a green suite. It knows only the
- * commit pass's own framing: a committed row ends with "\r\n" and the
- * next byte is not a row-opening EL. There is no screen model here and
- * there must never be one (the plan's non-goal); nacre's tmux suite owns
- * what a real terminal finally draws.
+/* ---------------------------------------------------------------- */
+/* THE INTERLOCK THREAD                                             */
+/* ---------------------------------------------------------------- */
+
+/* Everything else in this file asserts a DECLARATION: the owned record,
+ * the row log, the status line's pieces, the popup's view, the input's
+ * text. None of that proves the halves are still wired together — nacre
+ * could stop committing our rows (or commit a live one) and every model
+ * assertion would still pass. nacre's own tmux suite never runs
+ * nevermore's callbacks, so the seam needs a witness on this side.
  *
- * A match is a committed line when, after the needle, only SGR bytes
- * remain before that separator. */
+ * This is it: a handful of raw byte assertions on the harness's capture,
+ * kept deliberately small and explicit. There is NO screen model here
+ * and there must never be one (that is VT emulation, a plan non-goal);
+ * a needle and a committed-row signature are the whole vocabulary.
+ * The sites: this counter (the duplicate-free transcript, the single
+ * echo, the fence line), the separator's own "\r\n" rows, the tail's
+ * "not committed yet" bytes, and the mid-stream live paint. Everything
+ * else reads a declaration. */
+
+/* The one byte reader: it counts COMMITTED rows in the raw stream. It
+ * knows only the commit pass's own framing: a committed row ends with
+ * "\r\n" and the next byte is not a row-opening EL. */
 static size_t count_transcript_line(const char *hay, const char *line)
 {
     size_t n = 0;
@@ -8427,6 +8441,66 @@ static void test_session_commands_without_a_turn(void)
     ASSERT_TRUE(chat_slurp("nevermore-session.md", probe, sizeof(probe)) < 0);
 }
 
+/* /transcript: the record's inspection surface and its one writer. The
+ * file's conventions are the serializer's own (tests/test_transcript.c
+ * owns them); what this pins is the command — the summary, the path
+ * rule, the refusal on an empty record, and the fact that the save is
+ * itself an interactive event (it lands in the record like any reply).
+ * The two events below never ride the wire: a slash reply and a local
+ * notice, which is exactly what the session's own save cannot carry. */
+static void test_transcript_command_saves_markdown(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+
+    /* A record holding only the user's own lines refuses: the command's
+     * own submit echo is already in it, and a transcript of nothing but
+     * that is not worth a file. */
+    harness_submit(h, "/transcript save");
+    ASSERT_TRUE(rec_says(rec(h), "transcript: nothing to save"));
+    unsigned char probe[64];
+    ASSERT_TRUE(chat_slurp("nevermore-transcript.md", probe, sizeof(probe)) <
+                0);
+
+    /* A slash reply and a notice: local-only entries. */
+    harness_submit(h, "/skills");
+    nm_chat_app_on_notice("connect: loopback answered", NULL);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(rec_says(rec(h), "skills: none found"));
+
+    /* The bare command is the inspection surface. */
+    harness_submit(h, "/transcript");
+    ASSERT_TRUE(rec_says(rec(h), "transcript: "));
+    ASSERT_TRUE(rec_says(rec(h), "entries —"));
+    ASSERT_TRUE(rec_says(rec(h), "the recording, not the chat"));
+
+    /* The save takes its path from the one path rule (verbatim, spaces
+     * and all), and says where. */
+    char path[192], cmd[256];
+    snprintf(path, sizeof(path), "nm test transcript %d.md", (int)getpid());
+    snprintf(cmd, sizeof(cmd), "/transcript save %s", path);
+    harness_submit(h, cmd);
+    ASSERT_TRUE(rec_says(rec(h), "saved transcript"));
+
+    FILE *f = fopen(path, "rb");
+    ASSERT_NOT_NULL(f);
+    static char got[16384];
+    size_t n = fread(got, 1, sizeof(got) - 1, f);
+    fclose(f);
+    got[n] = '\0';
+    /* The file is the record: the local-only lines are there (they are
+     * what the session's save cannot carry), and so is the command that
+     * wrote it. */
+    ASSERT_NOT_NULL(strstr(got, "# nevermore transcript"));
+    ASSERT_NOT_NULL(strstr(got, "skills: none found"));
+    ASSERT_NOT_NULL(strstr(got, "connect: loopback answered"));
+    ASSERT_NOT_NULL(strstr(got, "/transcript save"));
+    remove(path);
+
+    /* An unknown subcommand is a named refusal, never a silent save. */
+    harness_submit(h, "/transcript bogus");
+    ASSERT_TRUE(rec_says(rec(h), "transcript: expected nothing or 'save"));
+}
+
 /* The picker's static-catalog record: the capability column, the query
  * grammar, the registry popup and the command outcomes are ONE table
  * here — each row is the same gesture (`/model <query>` or `/provider
@@ -10729,6 +10803,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_session_load_waits_for_the_turn);
     RUN_TEST(test_session_load_refuses_garbage);
     RUN_TEST(test_session_commands_without_a_turn);
+    RUN_TEST(test_transcript_command_saves_markdown);
     RUN_TEST(test_model_picker_table);
     RUN_TEST(test_model_picker_sees_past_the_old_row_cap);
     RUN_TEST(test_recv_image_after_text_opens_its_own_block);

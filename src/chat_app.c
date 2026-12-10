@@ -74,6 +74,7 @@
 #include "source.h"
 #include "sysout.h"
 #include "transcript.h"
+#include "transcript_md.h" /* the markdown serializer (/transcript save) */
 #include "proc.h"
 #include "spinner.h"
 #include "credit.h"
@@ -2969,6 +2970,10 @@ static void print_help(NmChatApp *app)
                   "  /session load [p]  replace the chat with a saved one\n"
                   "                     (same default; the transcript\n"
                   "                     starts over with the load)\n"
+                  "  /transcript        what this chat has said and shown\n"
+                  "  /transcript save [p]\n"
+                  "                     write it as markdown (default:\n"
+                  "                     nevermore-transcript.md)\n"
                   "  /ps                process jobs run by exec_command\n"
                   "  /kill <id>         stop one (group-kill)\n"
                   "  /quit              leave (Ctrl+C twice works too)\n"
@@ -5228,6 +5233,133 @@ static void session_command(NmChatApp *app, const char *arg)
                                 "'save [path]', or 'load [path]'");
 }
 
+/* ---------------------------------------------------------------- */
+/* /transcript — the owned record's surface and its one writer      */
+/* ---------------------------------------------------------------- */
+
+/* The record (transcript.h) is NOT the session: it holds what the app
+ * said and showed, local-only events included (a slash reply, a notice,
+ * `!` output) — every one of which never rides the wire. The file it
+ * writes is therefore the human's recording, not a restorable chat:
+ * `/session load` is the only reader in the program, and it reads a
+ * SESSION. */
+
+/* The deterministic save name, the same shape /session save's default
+ * has: a bare `/transcript save` drops it in the cwd and says where. */
+static const char transcript_default_path[] = "nevermore-transcript.md";
+
+/* Is there anything in the record beyond the user's own lines? A slash
+ * command is itself recorded (the submit echo), so "the record is
+ * non-empty" is true for the very command asking — the question the
+ * save refuses on is whether the app has SAID anything. */
+static int transcript_has_content(const NmTranscript *t)
+{
+    size_t n = nm_transcript_len(t);
+    for (size_t i = 0; i < n; i++) {
+        const NmTrEntry *e = nm_transcript_get(t, i);
+        if (e->kind != NM_TR_SUBMIT)
+            return 1;
+    }
+    return 0;
+}
+
+/* The record at a glance: how much of it is the model's, how much is
+ * the app's chrome, and how many pictures. */
+static void transcript_summary(NmChatApp *app)
+{
+    NmTranscript *t = app->record;
+    size_t n = nm_transcript_len(t);
+    size_t said = 0, shown = 0, images = 0, dropped = 0;
+    for (size_t i = 0; i < n; i++) {
+        const NmTrEntry *e = nm_transcript_get(t, i);
+        switch (e->kind) {
+        case NM_TR_SUBMIT:
+        case NM_TR_RUN:
+            said++;
+            break;
+        case NM_TR_IMAGE:
+            images++;
+            break;
+        default:
+            shown++;
+            break;
+        }
+    }
+    dropped = nm_transcript_dropped(t);
+    if (!transcript_has_content(t)) {
+        sys_line(app, "transcript: nothing said yet — /transcript save [path] "
+                      "writes markdown (default %s)",
+                 transcript_default_path);
+        return;
+    }
+    char note[64];
+    note[0] = '\0';
+    if (dropped)
+        snprintf(note, sizeof(note), " (%zu entries dropped)", dropped);
+    sys_line(app, "transcript: %zu entries — %zu said, %zu shown, %zu image%s"
+                  "%s",
+             n, said, shown, images, images == 1 ? "" : "s", note);
+    /* The one rule a reader of the file needs to know it is not the
+     * session. */
+    sys_line(app, "transcript: the recording, not the chat — /session save "
+                  "writes the wire conversation");
+    sys_line(app, "transcript: /transcript save [path] writes markdown "
+                  "(default %s)",
+             transcript_default_path);
+}
+
+/* /transcript save [path]: the markdown serializer (transcript_md.c).
+ * The path rule is /session save's, verbatim: an explicit path is taken
+ * as written (spaces included) with its trailing blanks trimmed; bare,
+ * the deterministic name. */
+static void transcript_save(NmChatApp *app, const char *arg)
+{
+    if (!transcript_has_content(app->record)) {
+        sys_role(app, NM_SGR_ERROR, "transcript: nothing to save — this chat "
+                                    "has not said anything yet");
+        return;
+    }
+    char path[1024];
+    const char *p = arg;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p) {
+        snprintf(path, sizeof(path), "%s", p);
+        size_t len = strlen(path);
+        while (len > 0 && (path[len - 1] == ' ' || path[len - 1] == '\t'))
+            path[--len] = '\0';
+    } else {
+        snprintf(path, sizeof(path), "%s", transcript_default_path);
+    }
+    char err[512];
+    if (nm_transcript_write_markdown(app->record, path, err, sizeof(err)) !=
+        0) {
+        sys_role(app, NM_SGR_ERROR, "%s",
+                 err[0] ? err : "transcript: cannot write");
+        return;
+    }
+    sys_line(app, "saved transcript → %s (%zu entries, markdown)", path,
+             nm_transcript_len(app->record));
+}
+
+static void transcript_command(NmChatApp *app, const char *arg)
+{
+    const char *p = arg;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (!*p) {
+        transcript_summary(app);
+        return;
+    }
+    if (strncmp(p, "save", 4) == 0 &&
+        (p[4] == '\0' || p[4] == ' ' || p[4] == '\t')) {
+        transcript_save(app, p + 4);
+        return;
+    }
+    sys_role(app, NM_SGR_ERROR,
+             "transcript: expected nothing or 'save [path]'");
+}
+
 static void run_command(NmChatApp *app, const char *text, TuiCmd **cmd_out)
 {
     const char *rest = text + 1; /* past '/' */
@@ -5445,6 +5577,10 @@ static void run_command(NmChatApp *app, const char *text, TuiCmd **cmd_out)
         session_command(app, arg);
         return;
     }
+    if (NAME_IS("transcript")) {
+        transcript_command(app, arg);
+        return;
+    }
     if (NAME_IS("ps")) {
         print_jobs(app);
         return;
@@ -5603,7 +5739,8 @@ static void complete_commands(NmChatApp *app, const char *prefix, int word_start
     (void)word_start;
     static const char *const commands[] = {
         "/help", "/model", "/provider", "/config", "/context", "/credits",
-        "/skills", "/image", "/session", "/ps", "/kill", "/quit",
+        "/skills", "/image", "/session", "/transcript", "/ps", "/kill",
+        "/quit",
         "/routing", "/tier", "/maxprice", "/preset", "/effort", NULL
     };
     const char *matches[20];

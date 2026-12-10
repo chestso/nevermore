@@ -195,6 +195,8 @@ nevermore_SOURCES = \
     markdown_render.c \
     transcript.h \
     transcript.c \
+    transcript_md.h \
+    transcript_md.c \
     image.h \
     image_bytes.h \
     image_bytes.c \

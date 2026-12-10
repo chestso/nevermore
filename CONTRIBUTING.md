@@ -72,6 +72,23 @@ client fd) — a send into a not-yet-accepted socket is a race the kernel happen
 to buffer on Linux. Pin everything the machine could vary (cwd, skills dir,
 catalog, `COLORTERM`), or the capture is not reproducible.
 
+**An assertion's subject is a decision nevermore owns.** Ask "whose bug is
+it?" of a failing one: if the answer can only be "nacre", the test belongs in
+nacre. What the app declares is asserted where it is declared — the owned
+transcript record (`src/transcript.h`) for what the app said, the row log
+(`src/markdown_render.h`) for what the renderer asked nacre to draw, and the
+components' models (`TuiStatusLine.pieces`, the popup's items and filtered
+view, the textinput's text and rows) for the frame's chrome. Never re-derive
+nacre's layout in a test, and never scan the frame for a fact a model already
+holds.
+
+The one exception is the **interlock thread** in `tests/test_chat_app.c`: a
+handful of raw committed-byte assertions (a needle plus the commit pass's row
+signature) kept on purpose, because no model assertion can prove nacre still
+commits our rows. There is no screen model anywhere — that would be VT
+emulation — and the thread's sites are named in its section comment. A new raw
+byte assertion needs a reason of that kind, not convenience.
+
 ## Make targets
 
 - `make check`: the full suite (canned loopback servers).
