@@ -399,9 +399,9 @@ static int app_busy(const NmChatApp *app);
  * this app's update, where the transcript component handles stream
  * messages), and free it. A local TuiMsg built by hand must be freed
  * by the caller; the posted path frees its own payload after dispatch
- * (msg.h ownership contract). No flush here: flushing stays at the
- * app's single points (end of update / end of step) so all units
- * finalized within one event drain coalesce into one transcript_write. */
+ * (msg.h ownership contract). No flush here: the loop paints the batch
+ * it dispatched, so all units finalized within one dispatch coalesce
+ * into one transcript_write. */
 static void send_msg(NmChatApp *app, TuiMsg msg)
 {
     if (!app || !app->rt)
@@ -5884,10 +5884,10 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
 
     /* Transcript messages are dispatched here (the app is the runtime's
      * component); forward them to the transcript. NO flush: the unit
-     * staged here coalesces into the caller's single flush (end of
-     * step, end of key update, or submit's deliberate echo flush) —
-     * flushing per delta would put a transcript_write inside the
-     * agent's per-SSE-batch callback. */
+     * staged here coalesces into the batch's single flush (the loop's,
+     * the step pump's, or submit's deliberate echo flush) — flushing
+     * per delta would put a transcript_write inside the agent's
+     * per-SSE-batch callback. */
     case TUI_MSG_STREAM_DELTA:
     case TUI_MSG_STREAM_TEXT:
     case TUI_MSG_STREAM_IMAGE:
@@ -5960,14 +5960,15 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
         return tui_update_result_none();
     }
 
-    /* Flush so the batch staged by this update commits now (the commit
-     * pass runs at the top of flush; coalesces into one write). */
+    /* The prompt's declarations follow the update: the mention UI first,
+     * then the shell's — both declare the prompt's style spans, a span
+     * set is replaced whole, and while a `!` line is armed the mention
+     * UI has already stood down and cleared its own. No flush here: the
+     * loop paints the batch it dispatched, and this update is one
+     * dispatch (an effect's own flush points stay where the ordering is
+     * the effect's). */
     nm_mention_ui_sync(app->mention);
-    /* AFTER the mention sync: both declare the prompt's style spans, a
-     * span set is replaced whole, and while a `!` line is armed the
-     * mention UI has already stood down and cleared its own. */
     nm_shell_ui_sync(app->shell);
-    tui_runtime_flush(app->rt);
     return cmd ? tui_update_result(cmd) : tui_update_result_none();
 }
 

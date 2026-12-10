@@ -1399,18 +1399,18 @@ records the LOAD itself, never a projection of what was loaded.
   step and would split a streaming answer).
 - **When it prints.** The commit pass runs at the top of every
   `tui_runtime_flush` and coalesces all units finalized since the last flush
-  into one `transcript_write`. Flush only at the app's single points (end of
-  `chat_app_update`, end of `nm_chat_app_step`), **never inside a stream
-  helper**. Submit is the one exception: submit, flush, `finish_inline`.
+  into one `transcript_write`. The app flushes only inside an effect, where
+  the ordering is the effect's own (`nm_chat_app_step`, `echo_and_clear`,
+  submit's handoff), **never inside a stream helper**; everything else waits
+  for the loop's batch flush.
 - **The loop paints what it dispatches.** No handler owes a wake: nacre's
   loop flushes the batch it dispatched (stdin bytes, an fd-ready, a tick, a
   capability verdict) and paints nothing for an iteration that dispatched
   nothing. The app's own flushes are the ones inside an effect —
   `echo_and_clear` before `finish_inline` moves the cursor, submit's handoff
   before the turn's start can block on the resolver, and the step pump's
-  per-step flush — plus `chat_app_update`'s trailing flush, the app's single
-  choke point. A producer from OUTSIDE the loop would declare its source in
-  `fill_io_sources` and post from `on_io_ready`; nevermore has none. The
+  per-step flush. A producer from OUTSIDE the loop would declare its source
+  in `fill_io_sources` and post from `on_io_ready`; nevermore has none. The
   property is pinned by driving the `/model` landing through the tick entry
   point with no flush of the app's own: the dispatch completes the landing
   and one flush delivers it.

@@ -520,8 +520,9 @@ static AppHarness *script_harness(struct ServerScript *sc, const char *provider,
 }
 
 /* Type a string into the textinput (plain chars); each key is sent
- * through the runtime like the event loop would, flushing after
- * (the stdin-ready branch flushes each iteration). */
+ * through the runtime like the event loop would, flushing after (one
+ * dispatch, then the batch's paint — finer than a real stdin batch,
+ * which the loop paints once at the bottom). */
 static void harness_type(AppHarness *h, const char *s)
 {
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -2497,7 +2498,6 @@ static void test_tall_paste_is_capped_to_the_screen(void)
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     tui_runtime_send(h->rt, tui_msg_window_size(40, 10));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     char text[512];
@@ -2505,7 +2505,6 @@ static void test_tall_paste_is_capped_to_the_screen(void)
     for (int i = 0; i < 20; i++)
         n += (size_t)snprintf(text + n, sizeof(text) - n, "line %02d\n", i);
     tui_runtime_send(h->rt, tui_msg_paste(text, n));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     /* The cap is term_h - 2 (status row + slack), well under the 21 rows
@@ -2929,7 +2928,6 @@ static void test_status_row_identity_elides_on_narrow_terminal(void)
     AppHarness *h = harness_new(
         "openrouter", "vendor/very-long-model-identifier-abcdefghij", NULL);
     tui_runtime_send(h->rt, tui_msg_window_size(46, 24));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     const char *frame = render_frame(h);
@@ -2965,7 +2963,6 @@ static void test_status_row_identity_dropped_when_short(void)
      * room left for a rule or the identity's own one-column floor
      * plus its pad. */
     tui_runtime_send(h->rt, tui_msg_window_size(7, 24));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     const char *frame = render_frame(h);
@@ -3141,7 +3138,6 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
     static const int widths[] = { 80, 60, 40, 23, 17, 13 };
     for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
         tui_runtime_send(h->rt, tui_msg_window_size(widths[w], 24));
-        tui_runtime_drain(h->rt);
         tui_runtime_flush(h->rt);
         const char *frame = tui_runtime_render(h->rt);
         char *prompt =
@@ -3201,7 +3197,6 @@ static void test_status_row_credit_nacre_shrink_order(void)
 
     /* 80 columns: full row with credit cluster */
     tui_runtime_send(h->rt, tui_msg_window_size(80, 24));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
     const char *frame = tui_runtime_render(h->rt);
     char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
@@ -3221,7 +3216,6 @@ static void test_status_row_credit_nacre_shrink_order(void)
      * Identity drops.
      * Credit cluster (priority 1, min_cols 0) drops whole! */
     tui_runtime_send(h->rt, tui_msg_window_size(6, 24));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
     frame = tui_runtime_render(h->rt);
     prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
@@ -3640,7 +3634,6 @@ static void test_status_row_cursor_lands_on_the_input_row(void)
     /* Up: the cursor leaves the second input row for the first, at the
      * end of "one". */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_UP, 0, 0));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     /* The placement is what WE declare, read from our own view(): the
@@ -3724,8 +3717,10 @@ static void test_cancel_midstream_returns_to_idle(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
-    /* Ctrl+C arrives as an interrupt message. */
+    /* Ctrl+C arrives as an interrupt message: one dispatch, then the
+     * loop's batch flush paints what it produced. */
     tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_EQ(app_fd(h->app), -1);
     const char *out = harness_read(h);
@@ -3755,6 +3750,7 @@ static void test_escape_cancels_the_streaming_turn(void)
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_EQ(app_fd(h->app), -1);
     const char *out = harness_read(h);
@@ -4603,6 +4599,7 @@ static void test_cancel_during_tool_closes_the_block(void)
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 
     const char *out = harness_read(h);
@@ -4654,6 +4651,7 @@ static void test_escape_cancels_the_running_tool(void)
 
     /* Escape, not the interrupt message: the key is the whole path. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
 
@@ -4778,6 +4776,7 @@ static void test_search_tool_cancels_in_flight(void)
     nm_chat_app_tick(h->app);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
 
@@ -5365,7 +5364,6 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     /* Force the geometry: narrow enough that the partial tail and the
      * completed line both wrap. */
     tui_runtime_send(h->rt, tui_msg_window_size(30, 8));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     harness_submit(h, "review");
@@ -5479,7 +5477,6 @@ static void test_fence_line_not_split_by_reasoning_stream_end(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
     tui_runtime_send(h->rt, tui_msg_window_size(130, 30));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     /* Reasoning must leave bytes RETAINED in its raw buffer, which is
@@ -5647,7 +5644,6 @@ static void test_fence_body_tokens_highlighted_through_app(void)
 {
     AppHarness *h = harness_new_rgb("ollama:local", "test-model", NULL);
     tui_runtime_send(h->rt, tui_msg_window_size(130, 30));
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
 
     row_log_reset();
@@ -5678,7 +5674,6 @@ static void test_fence_body_tokens_highlighted_through_app(void)
      * 24-bit sequence anywhere. */
     AppHarness *h16 = harness_new("ollama:local", "test-model", NULL);
     tui_runtime_send(h16->rt, tui_msg_window_size(130, 30));
-    tui_runtime_drain(h16->rt);
     tui_runtime_flush(h16->rt);
 
     row_log_reset();
