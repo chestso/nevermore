@@ -40,6 +40,7 @@
 #include <stdio.h>
 
 #include <nacre/component.h>
+#include <nacre/components/statusline.h>
 #include <nacre/components/textinput.h>
 #include <nacre/runtime.h>
 
@@ -213,6 +214,13 @@ NmColorDepth nm_chat_app_color_depth(const NmChatApp *app);
 
 /* The prompt's textinput (main.c wires history load/save to it). */
 TuiTextInput *nm_chat_app_textinput(NmChatApp *app);
+
+/* The input's status row (nacre's model, composed by the app's
+ * compose_status every frame). The DECLARATION seam: a test reads the
+ * row's laid-out pieces instead of scanning the frame's bytes — the
+ * segments are our declaration, nacre's layout is nacre's. Introspection
+ * seam; borrowed, NULL-safe. */
+TuiStatusLine *nm_chat_app_status(NmChatApp *app);
 
 /* The app's streaming transcript (nacre's IR). Introspection/test seam;
  * borrowed, valid while the app lives. */

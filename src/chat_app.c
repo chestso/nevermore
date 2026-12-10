@@ -2713,6 +2713,13 @@ TuiTextInput *nm_chat_app_textinput(NmChatApp *app)
     return app ? app->input : NULL;
 }
 
+/* The input's status row: the DECLARATION seam (see chat_app.h). The
+ * segments are composed by compose_status, on every frame's view(). */
+TuiStatusLine *nm_chat_app_status(NmChatApp *app)
+{
+    return app ? app->status : NULL;
+}
+
 TuiTranscript *nm_chat_app_transcript(NmChatApp *app)
 {
     return app ? app->transcript : NULL;

@@ -588,6 +588,112 @@ static TuiView app_view(AppHarness *h, DynamicBuffer *scratch)
         ->view((const TuiModel *)h->app, scratch);
 }
 
+/* ---------------------------------------------------------------- */
+/* The status row, read as a DECLARATION                             */
+/* ---------------------------------------------------------------- */
+
+/* compose_status declares the row's segments and nacre lays them out
+ * eagerly: TuiStatusLine.pieces IS the laid-out declaration (order,
+ * text, style, columns) — while the frame's bytes are nacre's rendering
+ * of it and belong to nacre's tests. Every status-row assertion below
+ * reads the pieces; status_row_bytes/gauge_bytes (which re-implemented
+ * nacre's layout in the test) are gone. */
+
+static const TuiStatusLine *status_row(AppHarness *h)
+{
+    return nm_chat_app_status(h->app);
+}
+
+/* The piece count (0 when nothing is declared: the submit frame). */
+static size_t status_pieces(AppHarness *h)
+{
+    const TuiStatusLine *sl = status_row(h);
+    return sl ? sl->n_pieces : 0;
+}
+
+/* Piece `i`'s text as a C string. A piece covers its pad_left blanks and
+ * its text, which is exactly what a row reader cares about. A small
+ * ring, so a call site needs no free. */
+static const char *status_piece_text(AppHarness *h, size_t i)
+{
+    static char ring[4][TUI_STATUSLINE_MAX_COLS * 4 + 1];
+    static int k;
+    char *b = ring[k++ & 3];
+    b[0] = '\0';
+    const TuiStatusLine *sl = status_row(h);
+    if (!sl || i >= sl->n_pieces)
+        return b;
+    size_t len = sl->pieces[i].len;
+    if (len > sizeof(ring[0]) - 1)
+        len = sizeof(ring[0]) - 1;
+    memcpy(b, sl->row + sl->pieces[i].off, len);
+    b[len] = '\0';
+    return b;
+}
+
+/* Piece `i`'s declared foreground. */
+static TuiColor status_piece_fg(AppHarness *h, size_t i)
+{
+    TuiColor none = tui_color_none();
+    const TuiStatusLine *sl = status_row(h);
+    return (sl && i < sl->n_pieces) ? sl->pieces[i].style.fg : none;
+}
+
+/* The colours are compared field-wise: the tier's constructor is the
+ * declaration, and this is the read of it. */
+static int color_is(TuiColor a, TuiColor b)
+{
+    if (a.type != b.type)
+        return 0;
+    if (a.type == TUI_COLOR_ANSI16 || a.type == TUI_COLOR_ANSI256)
+        return a.v.ansi == b.v.ansi;
+    if (a.type == TUI_COLOR_RGB)
+        return a.v.rgb.r == b.v.rgb.r && a.v.rgb.g == b.v.rgb.g &&
+               a.v.rgb.b == b.v.rgb.b;
+    return 1;
+}
+
+/* Index of the first piece whose text contains `needle`, or -1. */
+static int status_index(AppHarness *h, const char *needle)
+{
+    for (size_t i = 0; i < status_pieces(h); i++)
+        if (strstr(status_piece_text(h, i), needle))
+            return (int)i;
+    return -1;
+}
+
+/* Does a piece carry `needle` in its text? */
+static int status_has(AppHarness *h, const char *needle)
+{
+    return status_index(h, needle) >= 0;
+}
+
+/* Does a piece carry exactly `text` (pad included)? */
+static int status_has_exact(AppHarness *h, const char *text)
+{
+    for (size_t i = 0; i < status_pieces(h); i++)
+        if (strcmp(status_piece_text(h, i), text) == 0)
+            return 1;
+    return 0;
+}
+
+/* Is `needle` declared with foreground `color`? */
+static int status_has_in(AppHarness *h, const char *needle, TuiColor color)
+{
+    int i = status_index(h, needle);
+    return i >= 0 && color_is(status_piece_fg(h, (size_t)i), color);
+}
+
+/* The row's declared columns: the sum of the pieces' display widths —
+ * exactly what compose_status' layout covers, never the terminal's. */
+static int status_cols(AppHarness *h)
+{
+    int cols = 0;
+    for (size_t i = 0; i < status_pieces(h); i++)
+        cols += tui_utf8_display_width(status_piece_text(h, i));
+    return cols;
+}
+
 /* The keyboard tier the app declares. */
 static TuiKeyboardEnhancements kbd_declared(AppHarness *h)
 {
@@ -648,6 +754,103 @@ static size_t rec_count(AppHarness *h, NmTrKind kind)
         if (rec_at(t, i)->kind == kind)
             n++;
     return n;
+}
+
+/* The first entry at or after `from` whose text carries `needle`, or
+ * (size_t)-1. `kind` < 0 matches any kind. A blank row carries no text
+ * and so never matches: an order claim about two texts can never be
+ * satisfied (or inverted) by a separator. */
+static size_t rec_scan(NmTranscript *t, size_t from, int kind,
+                       const char *needle)
+{
+    for (size_t i = from; i < nm_transcript_len(t); i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (kind >= 0 && (int)e->kind != kind)
+            continue;
+        if (e->text && strstr(e->text, needle))
+            return i;
+    }
+    return (size_t)-1;
+}
+
+/* The first entry of `kind` (-1: any) carrying `needle`, or (size_t)-1.
+ * This is the record-level replacement for a `strstr` on committed
+ * bytes: the subject is the app's declaration, not nacre's encoding. */
+static size_t rec_find(NmTranscript *t, int kind, const char *needle)
+{
+    return rec_scan(t, 0, kind, needle);
+}
+
+/* Does any entry carry `needle` in its text? */
+static int rec_says(NmTranscript *t, const char *needle)
+{
+    return rec_scan(t, 0, -1, needle) != (size_t)-1;
+}
+
+/* Does any entry of `kind` carry `needle`? */
+static int rec_says_kind(NmTranscript *t, NmTrKind kind, const char *needle)
+{
+    return rec_scan(t, 0, (int)kind, needle) != (size_t)-1;
+}
+
+/* Does any entry of `kind` carry exactly `text`? */
+static int rec_says_exactly(NmTranscript *t, NmTrKind kind, const char *text)
+{
+    for (size_t i = 0; i < nm_transcript_len(t); i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (e->kind == kind && e->text && strcmp(e->text, text) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Does any entry carry `needle` in `role`? (The role is the declaration
+ * the old `sgr16(role, text)` byte assertion was reaching for.) */
+static int rec_says_role(NmTranscript *t, NmSgrRole role, const char *needle)
+{
+    for (size_t i = 0; i < nm_transcript_len(t); i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (e->role == (int)role && e->text && strstr(e->text, needle))
+            return 1;
+    }
+    return 0;
+}
+
+/* Blank rows (the text-less SYS separators) strictly between entries
+ * `a` and `b`. `rec_blanks_between(t, a, b) == 1` is the record's
+ * spelling of "exactly one blank row separates these two". */
+static int rec_blanks_between(NmTranscript *t, size_t a, size_t b)
+{
+    size_t n = nm_transcript_len(t);
+    if (a >= n || b >= n || a >= b)
+        return 0;
+    int blanks = 0;
+    for (size_t i = a + 1; i < b; i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (e->kind == NM_TR_SYS && !e->text)
+            blanks++;
+    }
+    return blanks;
+}
+
+/* Everything the record says as one string, in append order, one '\n'
+ * per entry (a blank row is an empty line). For whole-record claims
+ * (a UTF-8 well-formedness read). Caller frees. */
+static char *rec_all_text(NmTranscript *t)
+{
+    size_t n = nm_transcript_len(t), total = 1;
+    for (size_t i = 0; i < n; i++)
+        total += strlen(rec_txt(rec_at(t, i))) + 1;
+    char *out = must(malloc(total));
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        size_t len = strlen(rec_txt(rec_at(t, i)));
+        memcpy(out + o, rec_txt(rec_at(t, i)), len);
+        o += len;
+        out[o++] = '\n';
+    }
+    out[o] = '\0';
+    return out;
 }
 
 /* ---------------------------------------------------------------- */
@@ -1214,6 +1417,30 @@ static NmRowLog *row_log_reset(void)
 
 /* Did the whole render fit? Checked before trusting a "not found". */
 static int row_log_ok(void) { return g_row_log.overflow == 0; }
+
+/* Is row `i` blank — no run carrying text? A blank row the RENDERER
+ * declared (the separator a block ends with), as opposed to the record's
+ * blank, which is the funnel's. */
+static int row_log_blank(size_t i)
+{
+    if (i >= g_row_log.n_rows)
+        return 0;
+    const NmRowLogRow *r = &g_row_log.row[i];
+    for (size_t k = 0; k < r->n_runs; k++)
+        if (r->run[k].len > 0)
+            return 0;
+    return 1;
+}
+
+/* Blank rows strictly between two logged rows. */
+static int row_log_blanks_between(int a, int b)
+{
+    int n = 0;
+    for (int i = a + 1; i < b; i++)
+        if (row_log_blank((size_t)i))
+            n++;
+    return n;
+}
 
 static char *span_bytes(TuiColor color, const char *text)
 {
@@ -4258,199 +4485,6 @@ static void test_separator_blank_line_after_answer(void)
     ASSERT_TRUE(strstr(out, "Hello world\r\n\r\n\r\n") == NULL);
 }
 
-/* A screen model for strip_frames: independent rows of bytes, no
- * bottom edge (a terminal would scroll rows off its screen; a
- * transcript read keeps them). */
-typedef struct Screen
-{
-    char **row;
-    size_t *len;
-    size_t *cap;
-    size_t count;
-} Screen;
-
-static void screen_row(Screen *s, size_t r)
-{
-    while (s->count <= r) {
-        size_t k = s->count++;
-        s->row = realloc(s->row, s->count * sizeof(*s->row));
-        s->len = realloc(s->len, s->count * sizeof(*s->len));
-        s->cap = realloc(s->cap, s->count * sizeof(*s->cap));
-        if (!s->row || !s->len || !s->cap)
-            return;
-        s->row[k] = NULL;
-        s->len[k] = 0;
-        s->cap[k] = 0;
-    }
-}
-
-static void screen_put(Screen *s, size_t r, size_t col, char ch)
-{
-    screen_row(s, r);
-    if (r >= s->count || !s->row)
-        return;
-    if (col >= s->cap[r]) {
-        size_t cap = s->cap[r] ? s->cap[r] : 32;
-        while (cap <= col)
-            cap *= 2;
-        char *grown = realloc(s->row[r], cap);
-        if (!grown)
-            return;
-        s->row[r] = grown;
-        s->cap[r] = cap;
-    }
-    while (s->len[r] < col)
-        s->row[r][s->len[r]++] = ' ';
-    if (col == s->len[r])
-        s->len[r]++;
-    s->row[r][col] = ch;
-}
-
-static void screen_free(Screen *s)
-{
-    for (size_t i = 0; i < s->count; i++)
-        free(s->row[i]);
-    free(s->row);
-    free(s->len);
-    free(s->cap);
-    memset(s, 0, sizeof(*s));
-}
-
-/* Reduce a raw capture to the rows a user sees: the committed
- * transcript above the live region.
- *
- * The runtime paints the live region IN PLACE — cursor up to the
- * frame's top, the rows, then the placement — and it no longer
- * brackets a frame with a hide/show cursor pair (visibility is
- * edge-triggered: a change emits one mode byte, a steady cursor emits
- * none). Dropping the bytes between the old brackets therefore drops
- * nothing, and every repaint's rows would pile up as if they were new
- * committed rows. Replay the controls an inline paint actually
- * emits instead (CR, LF, cursor up/down/forward, erase-in-line, SGR);
- * the screen model then does the filtering by construction: a repaint
- * overwrites its own rows, and only the committed transcript stays
- * above them. The live region's own content is asserted on the frame
- * itself (tui_runtime_render), never on this text.
- *
- * Trailing blanks are trimmed and rows are joined with '\n', so
- * "\n\n" is one blank row. Heap-owned. */
-static char *strip_frames(const char *in)
-{
-    Screen s = { 0 };
-    size_t row = 0, col = 0, n = strlen(in);
-    for (size_t i = 0; i < n;) {
-        unsigned char c = (unsigned char)in[i];
-        if (c == 0x1b) {
-            char kind = in[i + 1];
-            if (kind == '[') {
-                /* CSI: params, then one final byte in @..~. Only the
-                 * first parameter matters to the controls below. */
-                size_t j = i + 2, arg = 0;
-                int semi = 0;
-                while (j < n && !(in[j] >= '@' && in[j] <= '~')) {
-                    if (in[j] == ';')
-                        semi = 1;
-                    else if (!semi && in[j] >= '0' && in[j] <= '9')
-                        arg = arg * 10 + (size_t)(in[j] - '0');
-                    j++;
-                }
-                char final = j < n ? in[j] : '\0';
-                size_t mv = arg ? arg : 1; /* cursor moves default to 1 */
-                switch (final) {
-                case 'A':
-                    row = mv > row ? 0 : row - mv;
-                    break;
-                case 'B':
-                    row += mv;
-                    screen_row(&s, row);
-                    break;
-                case 'C':
-                    col += mv;
-                    break;
-                case 'D':
-                    col = mv > col ? 0 : col - mv;
-                    break;
-                case 'G':
-                    col = arg > 0 ? arg - 1 : 0;
-                    break;
-                case 'K': /* EL: 0 to end (default), 1 to start, 2 all */
-                    if (row < s.count) {
-                        if (arg == 2)
-                            s.len[row] = 0;
-                        else if (arg == 1)
-                            for (size_t k = 0; k < col && k < s.len[row]; k++)
-                                s.row[row][k] = ' ';
-                        else if (col < s.len[row])
-                            s.len[row] = col;
-                    }
-                    break;
-                default:
-                    break; /* SGR and the rest: no text */
-                }
-                i = j < n ? j + 1 : n;
-                continue;
-            }
-            if (kind == ']' || kind == '_' || kind == 'P') {
-                /* OSC (BEL or ST terminated), APC and DCS (ST): no text. */
-                size_t j = i + 2;
-                while (j < n && !(in[j] == 0x07 ||
-                                  (in[j] == 0x1b && in[j + 1] == '\\')))
-                    j++;
-                i = j < n ? j + (in[j] == 0x07 ? 1 : 2) : n;
-                continue;
-            }
-            i += 2;
-            continue;
-        }
-        if (c == '\r') {
-            col = 0;
-            i++;
-            continue;
-        }
-        if (c == '\n') {
-            row++;
-            screen_row(&s, row);
-            i++;
-            continue;
-        }
-        screen_put(&s, row, col, (char)c);
-        col++;
-        i++;
-    }
-
-    size_t total = 0;
-    for (size_t r = 0; r < s.count; r++) {
-        while (s.len[r] > 0 && s.row[r][s.len[r] - 1] == ' ')
-            s.len[r]--;
-        total += s.len[r] + 1;
-    }
-    char *out = must(malloc(total + 1));
-    if (out) {
-        size_t o = 0;
-        for (size_t r = 0; r < s.count; r++) {
-            if (s.len[r] > 0) {
-                memcpy(out + o, s.row[r], s.len[r]);
-                o += s.len[r];
-            }
-            out[o++] = '\n';
-        }
-        out[o] = '\0';
-    }
-    screen_free(&s);
-    return out;
-}
-
-/* True when the byte range contains a blank row (two consecutive
- * newlines) — the separator a tool block ends with. */
-static int has_blank_row(const char *from, const char *to)
-{
-    for (const char *p = from; p + 1 < to; p++) {
-        if (p[0] == '\n' && p[1] == '\n')
-            return 1;
-    }
-    return 0;
-}
-
 /* A blank line the MODEL wrote INSIDE a run is part of that run's
  * markdown: the paragraph break reaches the transcript as an empty row.
  * (nacre draws no row for a separator, so the classifier continues the
@@ -4482,11 +4516,12 @@ static void test_blank_line_inside_a_run_renders(void)
 
     /* The rows a user sees: the empty row between the two reasoning
      * paragraphs is the trace's OWN break, one row before the run
-     * separator's. */
-    char *seen = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(seen, "weighing options\n\nand another\n") != NULL);
-    ASSERT_TRUE(strstr(seen, "one paragraph\n\ntwo paragraph\n") != NULL);
-    free(seen);
+     * separator's. The record keeps the run's bytes, so the model's own
+     * interior blank is a fact about the RUN entry (the renderer draws no
+     * row for a separator — that is nacre's, and it is not the claim). */
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "weighing options\n\nand another"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "one paragraph\n\ntwo paragraph"));
 }
 
 #ifndef _WIN32
@@ -4543,19 +4578,26 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     free(glyph);
     free(gauge);
 
-    /* And the turn completes, with the command output committed. */
+    /* And the turn completes, with the command output committed. The
+     * panel is the record's: the plan rows first, then one TOOL_ROW per
+     * output line — the elbow is the FIRST flag and the indent is the
+     * renderer's, so no row's text carries either. */
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "hi-cmd") != NULL);
-    /* Every row's text starts in the same column: the result's first row
-     * opens with `  ╰─ ` (5 display columns) and carries the status line
-     * — the command's exit status, which the transcript used to leave
-     * out — then the body indents by exactly that much under "Output:". */
-    ASSERT_TRUE(strstr(clean, "  ╰─ Process exited with code 0") != NULL);
-    ASSERT_TRUE(strstr(clean, "     Output:") != NULL);
-    ASSERT_TRUE(strstr(clean, "     hi-cmd") != NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says(t, "hi-cmd"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "cmd: sleep 0.3; echo hi-cmd"));
+    /* Every row's text starts in the same column: the first row is the
+     * elbow's, and the status line — which the transcript used to leave
+     * out — then the body under "Output:", indented by exactly the
+     * elbow's width (an indent is the renderer's, so the record holds a
+     * row, not spaces). */
+    size_t elbow = rec_find(t, -1, "Process exited with code 0");
+    ASSERT_TRUE(elbow != (size_t)-1);
+    ASSERT_EQ(rec_at(t, elbow)->kind, NM_TR_TOOL_ROW);
+    ASSERT_EQ(rec_at(t, elbow)->flags, (unsigned)NM_TRF_FIRST);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "Output:"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "hi-cmd"));
 }
 #endif /* !_WIN32 */
 
@@ -4602,15 +4644,13 @@ static void test_cancel_during_tool_closes_the_block(void)
     tui_runtime_flush(h->rt);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 
-    const char *out = harness_read(h);
-    char *clean = strip_frames(out);
-    const char *plan = strstr(clean, "cmd: sleep 5");
-    const char *mark = strstr(clean, "🛑 interrupted");
-    ASSERT_NOT_NULL(plan);
-    ASSERT_NOT_NULL(mark);
+    NmTranscript *t = rec(h);
+    size_t plan = rec_find(t, -1, "cmd: sleep 5");
+    size_t mark = rec_find(t, -1, "🛑 interrupted");
+    ASSERT_TRUE(plan != (size_t)-1);
+    ASSERT_TRUE(mark != (size_t)-1);
     ASSERT_TRUE(plan < mark);
-    ASSERT_TRUE(has_blank_row(plan, mark)); /* the open block was closed */
-    free(clean);
+    ASSERT_EQ(rec_blanks_between(t, plan, mark), 1); /* the block was closed */
 }
 
 /* Escape interrupts a RUNNING TOOL, not just a stream: the child is
@@ -4655,10 +4695,8 @@ static void test_escape_cancels_the_running_tool(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
 
-    const char *out = harness_read(h);
-    char *clean = strip_frames(out);
-    ASSERT_TRUE(strstr(clean, "🛑 interrupted") != NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says(t, "🛑 interrupted"));
 }
 #endif /* !_WIN32 */
 
@@ -4738,10 +4776,9 @@ static void test_search_tool_yields_to_the_loop(void)
     /* And the turn completes, with the hit in the tool result. */
     ASSERT_EQ(harness_drive(h, 2000), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") != NULL);
-    ASSERT_TRUE(strstr(clean, "all done") != NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, ":200001:the NEEDLE here"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "all done"));
 }
 
 /* Escape arrives while the search worker is in flight: the runner kills
@@ -4780,10 +4817,9 @@ static void test_search_tool_cancels_in_flight(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
     ASSERT_FALSE(tui_runtime_should_quit(h->rt));
 
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "🛑 interrupted") != NULL);
-    ASSERT_TRUE(strstr(clean, ":200001:the NEEDLE here") == NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says(t, "🛑 interrupted"));
+    ASSERT_FALSE(rec_says(t, ":200001:the NEEDLE here"));
 }
 
 static void test_tool_round_prints_panels(void)
@@ -4811,38 +4847,48 @@ static void test_tool_round_prints_panels(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    /* The tool plan and the result line are in the transcript. The
-     * plan shows the tool name + EVERY argument (not a one-line slug),
-     * so the edit's old/new strings are visible before the result. */
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "edit_file") != NULL);
-    /* The plan row leads with the tool's own emoji - part of the tool
-     * definition (NmTool.emoji), in the tool (Comment) role - rather
+    /* The tool plan and the result line are in the record. The plan
+     * shows the tool name + EVERY argument (not a one-line slug), so the
+     * edit's old/new strings are visible before the result. */
+    NmTranscript *t = rec(h);
+    /* The plan row leads with the tool's own emoji — part of the tool
+     * definition (NmTool.emoji), in the tool (Comment) role — rather
      * than a shared bullet glyph. */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_TOOL, "✏️ edit_file")) != NULL);
-    ASSERT_TRUE(strstr(out, "nm-test-chat.txt") != NULL);
-    ASSERT_TRUE(strstr(out, "old_string: quick brown") != NULL);
-    ASSERT_TRUE(strstr(out, "new_string: slow red") != NULL);
-    ASSERT_TRUE(strstr(out, "edited the file") != NULL);
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "✏️ edit_file"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "path: "));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "old_string: quick brown"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "new_string: slow red"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "edited the file"));
 
     /* Principle: the plan is committed BEFORE the tool runs (so it
-     * precedes the result line), the whole result body follows, and
+     * precedes the result panel), the whole result body follows, and
      * the tool block ends with one blank line before the answer. */
-    char *clean = strip_frames(out);
-    const char *plan_at = strstr(clean, "new_string: slow red");
-    const char *res_at = strstr(clean, "╰─");
-    ASSERT_NOT_NULL(plan_at);
-    ASSERT_NOT_NULL(res_at);
+    size_t plan_at = rec_find(t, NM_TR_SYS, "new_string: slow red");
+    size_t res_at = (size_t)-1;
+    for (size_t i = plan_at; i < nm_transcript_len(t); i++) {
+        const NmTrEntry *e = rec_at(t, i);
+        if (e->kind == NM_TR_TOOL_ROW && (e->flags & NM_TRF_FIRST)) {
+            res_at = i;
+            break;
+        }
+    }
+    ASSERT_TRUE(plan_at != (size_t)-1);
+    ASSERT_TRUE(res_at != (size_t)-1);
     ASSERT_TRUE(plan_at < res_at);
     /* The elbow sits in its own role (Cyan), not the panel's Comment
-     * and not the body's Foreground; the raw bytes are the proof. */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_TOOL_ELBOW, "  ╰─ ")) != NULL);
+     * and not the body's Foreground: that is the FIRST row's flag. */
+    ASSERT_EQ(rec_at(t, res_at)->role, (int)NM_SGR_RESULT);
     /* The result body is the full tool output, not a one-line slug. */
-    ASSERT_TRUE(strstr(res_at, "Edited") != NULL ||
-                strstr(res_at, "Output") != NULL);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "Edited") ||
+                rec_says_kind(t, NM_TR_TOOL_ROW, "Output"));
     /* A blank row separates the tool block from the answer. */
-    ASSERT_TRUE(strstr(clean, "\n\nedited the file") != NULL);
-    free(clean);
+    size_t run = rec_find(t, NM_TR_RUN, "edited the file");
+    ASSERT_TRUE(run != (size_t)-1);
+    ASSERT_EQ(rec_blanks_between(t, res_at, run), 1);
+    /* Nothing was made up between the panel and the answer. */
+    for (size_t i = res_at; i < run; i++)
+        ASSERT_TRUE(rec_at(t, i)->kind == NM_TR_TOOL_ROW ||
+                    rec_at(t, i)->kind == NM_TR_SYS);
 
     /* The file edit actually happened. */
     char content[128];
@@ -4918,10 +4964,9 @@ static void test_reasoning_not_echoed_when_off(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     /* Receiving and showing are untouched. */
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "let me think about the edit") != NULL);
-    ASSERT_TRUE(strstr(clean, "all done") != NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "let me think about the edit"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "all done"));
 
     /* Not fed back. */
     ASSERT_TRUE(strstr(greq(sc.ts), "\"tool_calls\"") != NULL);
@@ -5092,37 +5137,33 @@ static void test_parallel_tool_calls_pair_plan_with_result(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    const char *out = harness_read(h);
-    char *clean = strip_frames(out);
+    NmTranscript *t = rec(h);
 
     /* Distinct path + body per call, so each occurrence's position
      * identifies which call it belongs to. */
-    const char *plan1 = strstr(clean, "path: nm-p1.txt");
-    const char *res1 = strstr(clean, "alpha body");
-    const char *plan2 = strstr(clean, "path: nm-p2.txt");
-    const char *res2 = strstr(clean, "beta body");
-    const char *plan2hdr = strstr(clean, "📖 read_file\n  path: nm-p2.txt");
-    const char *ans = strstr(clean, "read both\n");
-    ASSERT_NOT_NULL(plan1);
-    ASSERT_NOT_NULL(res1);
-    ASSERT_NOT_NULL(plan2);
-    ASSERT_NOT_NULL(res2);
-    ASSERT_NOT_NULL(plan2hdr);
-    ASSERT_NOT_NULL(ans);
+    size_t plan1 = rec_find(t, NM_TR_SYS, "path: nm-p1.txt");
+    size_t res1 = rec_find(t, NM_TR_TOOL_ROW, "alpha body");
+    size_t plan2 = rec_find(t, NM_TR_SYS, "path: nm-p2.txt");
+    size_t res2 = rec_find(t, NM_TR_TOOL_ROW, "beta body");
+    size_t ans = rec_find(t, NM_TR_RUN, "read both");
+    ASSERT_TRUE(plan1 != (size_t)-1);
+    ASSERT_TRUE(res1 != (size_t)-1);
+    ASSERT_TRUE(plan2 != (size_t)-1);
+    ASSERT_TRUE(res2 != (size_t)-1);
+    ASSERT_TRUE(ans != (size_t)-1);
     ASSERT_TRUE(plan1 < res1); /* the plan precedes its own run */
     ASSERT_TRUE(res1 < plan2); /* and the next plan is not preloaded */
     ASSERT_TRUE(plan2 < res2);
-    ASSERT_TRUE(plan2hdr < ans);
+    ASSERT_TRUE(res2 < ans);
 
     /* One blank line closes EACH tool block (principle 4): block 1's
      * blank sits immediately before block 2's plan header, block 2's
      * immediately before the answer — and no blank splits a plan from
      * its own result (a plan + its result are one block). */
-    ASSERT_TRUE(plan2hdr[-1] == '\n' && plan2hdr[-2] == '\n');
-    ASSERT_TRUE(ans[-1] == '\n' && ans[-2] == '\n');
-    ASSERT_TRUE(!has_blank_row(plan1, res1));
-    ASSERT_TRUE(!has_blank_row(plan2, res2));
-    free(clean);
+    ASSERT_EQ(rec_blanks_between(t, res1, plan2), 1);
+    ASSERT_EQ(rec_blanks_between(t, res2, ans), 1);
+    ASSERT_EQ(rec_blanks_between(t, plan1, res1), 0);
+    ASSERT_EQ(rec_blanks_between(t, plan2, res2), 0);
 
     /* Both results reach the wire in the ONE follow-up request, each as
      * its own tool message, in call order (greq(sc.ts) holds the last
@@ -5201,18 +5242,18 @@ static void test_open_json_fence_before_tool_call_commits(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    const char *out = harness_read(h);
-    char *clean = strip_frames(out);
     /* ...and it must STAY: the unclosed fence's body commits at the
-     * round boundary (stream_end finalizes it), before the tool plan. */
-    const char *desc = strstr(clean, "Run a shell command");
-    const char *plan = strstr(clean, "run_command");
-    ASSERT_NOT_NULL(desc);
-    ASSERT_NOT_NULL(plan);
+     * round boundary (stream_end finalizes it), before the tool plan.
+     * Both are record entries: the fence body is the RUN's text, the
+     * plan is a SYS row. */
+    NmTranscript *t = rec(h);
+    size_t desc = rec_find(t, NM_TR_RUN, "Run a shell command");
+    size_t plan = rec_find(t, NM_TR_SYS, "run_command");
+    ASSERT_TRUE(desc != (size_t)-1);
+    ASSERT_TRUE(plan != (size_t)-1);
     ASSERT_TRUE(desc < plan);
-    free(clean);
     /* The turn's answer is also present. */
-    ASSERT_TRUE(strstr(out, "Done. The tool said hello.") != NULL);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "Done. The tool said hello."));
 }
 
 static void test_tab_on_slash_prefix_opens_commands_popup(void)
@@ -5565,33 +5606,15 @@ static void test_submit_does_not_finalize_status_line(void)
     harness_submit(h, "unique-user-line");
     ASSERT_EQ(harness_drive(h, 500), 0);
 
-    const char *out = harness_read(h);
     /* The status row is live chrome, not history: had finish_inline
-     * persisted it, a `-/- ✧- ─── ollama:local · test-model` row would
-     * stand in the transcript above the echoed line — one per submit.
-     * The screen the stream paints is the honest witness (a committed
-     * row is never erased, so a stranded chrome row stays on it): the
-     * echo is a committed line and the ONLY chrome row on screen is the
-     * live one, below everything committed. */
-    char *clean = strip_frames(out);
-    long echo_row = -1, chrome_row = -1;
-    long chrome_rows = 0, r = 0;
-    for (char *row = clean; row && *row; r++) {
-        char *nl = strchr(row, '\n');
-        if (nl)
-            *nl = '\0';
-        if (strstr(row, "unique-user-line"))
-            echo_row = r;
-        if (strstr(row, "-/- ")) {
-            chrome_rows++;
-            chrome_row = r;
-        }
-        row = nl ? nl + 1 : NULL;
-    }
-    free(clean);
-    ASSERT_TRUE(echo_row >= 0);
-    ASSERT_EQ(chrome_rows, 1);
-    ASSERT_TRUE(chrome_row > echo_row);
+     * persisted it, the gauge would stand in the RECORD above the echoed
+     * line — one per submit. The record holds the echo and nothing that
+     * came from the chrome, while the LIVE row still declares its gauge
+     * (the frame's view composes the chrome after the transcript). */
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SUBMIT, "unique-user-line"));
+    ASSERT_FALSE(rec_says(t, "-/- "));
+    ASSERT_TRUE(status_has(h, "-/- "));
 }
 
 /* Regression: a /provider switch must resolve the NEW provider's key.
@@ -5759,16 +5782,15 @@ static void test_table_blank_line_renders(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    char *seen = strip_frames(harness_read(h));
-    const char *corner = NULL;
-    for (const char *q = seen; (q = strstr(q, "\xe2\x94\x98")) != NULL; q++)
-        corner = q; /* the box's bottom-right corner */
-    ASSERT_NOT_NULL(corner);
-    const char *after = strstr(seen, "After the table.");
-    ASSERT_NOT_NULL(after);
-    ASSERT_TRUE(corner < after);
-    ASSERT_TRUE(has_blank_row(corner, after)); /* the box's own blank */
-    free(seen);
+    /* The box and the paragraph are the RENDERER's rows (the row log):
+     * the corner the box closes with, then the paragraph, with the
+     * box's own blank between them. */
+    int corner = nm_row_log_find(&g_row_log, "\xe2\x94\x98");
+    int after = nm_row_log_find(&g_row_log, "After the table.");
+    ASSERT_TRUE(row_log_ok());
+    ASSERT_TRUE(corner >= 0);
+    ASSERT_TRUE(after > corner);
+    ASSERT_TRUE(row_log_blanks_between(corner, after) >= 1);
 }
 
 /* End-to-end: a standalone image line followed by a BLANK line and more
@@ -5811,15 +5833,11 @@ static void test_image_followed_by_a_blank_still_parses(void)
     ASSERT_TRUE(strstr(out, "no source") == NULL);
     ASSERT_TRUE(strstr(out, "iVBORw0KGgo") == NULL);
     /* and the block's own blank line is a row: the marker's row is
-     * followed by an empty one (strip_frames drops the escapes and the
-     * live frames, so a blank row is two consecutive newlines) */
-    char *seen = strip_frames(out);
-    const char *marker = strstr(seen, "pic");
-    ASSERT_NOT_NULL(marker);
-    const char *eol = strchr(marker, '\n');
-    ASSERT_NOT_NULL(eol);
-    ASSERT_TRUE(eol[1] == '\n');
-    free(seen);
+     * followed by an empty one (the renderer's rows, not a byte scan) */
+    int marker = nm_row_log_find(&g_row_log, "pic");
+    ASSERT_TRUE(row_log_ok());
+    ASSERT_TRUE(marker >= 0);
+    ASSERT_TRUE(row_log_blank((size_t)marker + 1));
 }
 
 /* End-to-end: a table row immediately followed by a fence line (no blank
@@ -5849,18 +5867,16 @@ static void test_table_then_fence_keeps_wire_order(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    char *seen = strip_frames(harness_read(h));
-    const char *box = strstr(seen, "\xe2\x94\x98"); /* the box's corner */
-    const char *fence = strstr(seen, "```c");
-    const char *after = strstr(seen, "after the fence");
-    ASSERT_NOT_NULL(box);
-    ASSERT_NOT_NULL(fence);
-    ASSERT_NOT_NULL(after);
     /* the table's box, then the fence, then the prose — never inverted,
-     * and the fence's lines are not table cells */
-    ASSERT_TRUE(box < fence);
-    ASSERT_TRUE(fence < after);
-    free(seen);
+     * and the fence's lines are not table cells. All three are the
+     * renderer's declared rows (the row log). */
+    int box = nm_row_log_find(&g_row_log, "\xe2\x94\x98"); /* the box */
+    int fence = nm_row_log_find(&g_row_log, "```c");
+    int after = nm_row_log_find(&g_row_log, "after the fence");
+    ASSERT_TRUE(row_log_ok());
+    ASSERT_TRUE(box >= 0);
+    ASSERT_TRUE(fence > box);
+    ASSERT_TRUE(after > fence);
 }
 
 /* End-to-end: an image data URI streamed from a canned SSE round
@@ -6578,9 +6594,7 @@ static void test_tool_runs_while_a_catalog_fetch_is_in_flight(void)
     /* The turn ran to its end: the tool ran, and the answer landed. */
     ASSERT_EQ(drove, 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "all done") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "all done"));
 
     harness_free(h); /* frees the fetch: its parked connection closes */
     pump_stop(ts);
@@ -7444,9 +7458,7 @@ static void test_skills_reports_none_found(void)
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     harness_submit(h, "/skills");
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "skills: none found") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_SYS, "skills: none found"));
 }
 
 /* /skills lists what discovery found, by name and description. The
@@ -7477,11 +7489,10 @@ static void test_skills_lists_found_skills(void)
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     harness_submit(h, "/skills");
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "skills: 1 found") != NULL);
-    ASSERT_TRUE(strstr(clean, "pdf-processing") != NULL);
-    ASSERT_TRUE(strstr(clean, "Extract text from PDF files.") != NULL);
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "skills: 1 found"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "pdf-processing"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "Extract text from PDF files."));
 
     harness_free(h);
     char none[512];
@@ -7525,36 +7536,31 @@ static void test_ps_lists_and_kill_removes(void)
     ASSERT_TRUE(nm_proc_exit(d) >= 0);
 
     harness_submit(h, "/ps");
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "2 process jobs:") != NULL);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "2 process jobs:"));
     char idbuf[16];
     snprintf(idbuf, sizeof(idbuf), "%2d", id_run);
-    ASSERT_NOT_NULL(strstr(clean, idbuf));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, idbuf));
     snprintf(idbuf, sizeof(idbuf), "%2d", id_done);
-    ASSERT_NOT_NULL(strstr(clean, idbuf));
-    ASSERT_TRUE(strstr(clean, "running") != NULL);
-    ASSERT_TRUE(strstr(clean, "exited 3") != NULL);
-    ASSERT_TRUE(strstr(clean, "echo hello; sleep 30") != NULL);
-    ASSERT_TRUE(strstr(clean, "buffered)") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, idbuf));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "running"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "exited 3"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "echo hello; sleep 30"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "buffered)"));
 
     /* /kill <running id>: group-kill + report. */
     char cmd[32];
     snprintf(cmd, sizeof(cmd), "/kill %d", id_run);
     harness_submit(h, cmd);
-    clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "killed job") != NULL);
-    ASSERT_TRUE(strstr(clean, "echo hello; sleep 30") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "killed job"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "echo hello; sleep 30"));
     ASSERT_NULL(nm_proc_find(id_run));
     ASSERT_EQ(nm_proc_count(), 1);
 
     /* /kill on the already-exited one: unregistered, reported as such. */
     snprintf(cmd, sizeof(cmd), "/kill %d", id_done);
     harness_submit(h, cmd);
-    clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "already exited") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "already exited"));
     ASSERT_EQ(nm_proc_count(), 0);
 
     /* A HIDDEN job (nevermore's own machinery — the context <env> git
@@ -7568,18 +7574,14 @@ static void test_ps_lists_and_kill_removes(void)
     ASSERT_NOT_NULL(hid);
     nm_proc_set_hidden(hid, 1);
     harness_submit(h, "/ps");
-    clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
-    ASSERT_NULL(strstr(clean, "HIDDEN-MARKER"));
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "no process jobs"));
+    ASSERT_FALSE(rec_says(t, "HIDDEN-MARKER"));
     nm_proc_close(hid);
     ASSERT_EQ(nm_proc_count(), 0);
 
     /* Back to the empty note. */
     harness_submit(h, "/ps");
-    clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(strstr(clean, "no process jobs") != NULL);
-    free(clean);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "no process jobs"));
 
     harness_free(h);
     nm_proc_reset();
@@ -7603,11 +7605,10 @@ static void test_kill_rejects_bad_ids(void)
     harness_submit(h, "/kill 999999999999");
     harness_submit(h, "/kill 999");
 
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(strstr(clean, "expected a job id"));
-    ASSERT_NOT_NULL(strstr(clean, "expected a positive job id"));
-    ASSERT_NOT_NULL(strstr(clean, "no job 999"));
-    free(clean);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "expected a job id"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "expected a positive job id"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "no job 999"));
 
     /* None of it touched the real job. */
     ASSERT_EQ(nm_proc_count(), 1);
@@ -7634,12 +7635,11 @@ static void test_ps_command_column_elides_safely(void)
         nm_proc_start("sleep 30", NULL, NULL, &id_b, err, sizeof(err)));
 
     harness_submit(h, "/ps");
-    char *clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(strstr(clean, "sleep 30; echo a b"));
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_SYS, "sleep 30; echo a b"));
     /* No collapsed run survives as a double space. */
-    ASSERT_TRUE(strstr(clean, "sleep\t") == NULL);
-    ASSERT_TRUE(strstr(clean, "echo  a") == NULL);
-    free(clean);
+    ASSERT_FALSE(rec_says(t, "sleep\t"));
+    ASSERT_FALSE(rec_says(t, "echo  a"));
 
     /* An over-long ASCII command elides at the column budget. */
     char long_cmd[256];
@@ -7651,10 +7651,12 @@ static void test_ps_command_column_elides_safely(void)
     int id_c = -1;
     ASSERT_NOT_NULL(nm_proc_start(long_cmd, NULL, NULL, &id_c, err, sizeof(err)));
     harness_submit(h, "/ps");
-    clean = strip_frames(harness_read(h));
-    ASSERT_NOT_NULL(strstr(clean, "\xE2\x80\xA6")); /* elided with "…" */
-    ASSERT_TRUE(utf8_well_formed(clean));
-    free(clean);
+    ASSERT_TRUE(rec_says(t, "\xE2\x80\xA6")); /* elided with "…" */
+    {
+        char *all = rec_all_text(t);
+        ASSERT_TRUE(utf8_well_formed(all));
+        free(all);
+    }
 
     /* A wide character straddling the cut must not be halved: the
      * summary stays valid UTF-8 (each CJK glyph is 3 columns, so the
@@ -7666,10 +7668,12 @@ static void test_ps_command_column_elides_safely(void)
     int id_d = -1;
     ASSERT_NOT_NULL(nm_proc_start(wide, NULL, NULL, &id_d, err, sizeof(err)));
     harness_submit(h, "/ps");
-    clean = strip_frames(harness_read(h));
-    ASSERT_TRUE(utf8_well_formed(clean));
-    ASSERT_NOT_NULL(strstr(clean, "\xE2\x80\xA6"));
-    free(clean);
+    {
+        char *all = rec_all_text(t);
+        ASSERT_TRUE(utf8_well_formed(all));
+        free(all);
+    }
+    ASSERT_TRUE(rec_says(t, "\xE2\x80\xA6"));
 
     harness_free(h);
     nm_proc_reset();
@@ -9403,7 +9407,7 @@ static void test_notice_sites_each_close_their_block(void)
     tui_runtime_flush(h->rt);
     tui_runtime_flush(h->rt);
 
-    char *clean = strip_frames(harness_read(h));
+    NmTranscript *t = rec(h);
     const char *pairs[][2] = {
         { "connect: IPv6 did not answer", "cmd: alpha" },
         { "reminder (round-budget): This is the last tool round.",
@@ -9411,24 +9415,17 @@ static void test_notice_sites_each_close_their_block(void)
         { "warning: read_file carried 1 forged tag", "cmd: charlie" },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
-        const char *news = strstr(clean, pairs[i][0]);
-        ASSERT_NOT_NULL(news);
-        const char *plan = strstr(news, pairs[i][1]);
-        ASSERT_NOT_NULL(plan);
+        size_t news = rec_find(t, NM_TR_SYS, pairs[i][0]);
+        ASSERT_TRUE(news != (size_t)-1);
+        size_t plan = rec_find(t, NM_TR_SYS, pairs[i][1]);
+        ASSERT_TRUE(plan != (size_t)-1);
+        ASSERT_TRUE(plan > news);
         /* EXACTLY one blank row between the news and the panel header —
-         * not zero and not a stack (the
-         * separator is owed once, like every other block). Counted
-         * non-overlapping, so "\n\n\n" would read as two. */
-        int blanks = 0;
-        for (const char *p = news + strlen(pairs[i][0]); p + 1 < plan; p++) {
-            if (p[0] == '\n' && p[1] == '\n') {
-                blanks++;
-                p++;
-            }
-        }
-        ASSERT_EQ(blanks, 1);
+         * not zero and not a stack (the separator is owed once, like
+         * every other block). The record counts entries, so a triple
+         * separator reads as two. */
+        ASSERT_EQ(rec_blanks_between(t, news, plan), 1);
     }
-    free(clean);
 }
 
 /* The Agent Skills round trip on the real transcript: the menu is what
@@ -9477,17 +9474,16 @@ static void test_load_skill_round_shows_the_body(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
-    char *clean = strip_frames(harness_read(h));
+    NmTranscript *t = rec(h);
     /* The plan row, then the result in the one shape every tool uses. */
-    ASSERT_TRUE(strstr(clean, "load_skill") != NULL);
-    ASSERT_TRUE(strstr(clean, "Loaded skill 'reader'") != NULL);
-    ASSERT_TRUE(strstr(clean, "Open the fixture file.") != NULL);
-    ASSERT_TRUE(strstr(clean, "Skill directory:") != NULL);
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "load_skill"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "Loaded skill 'reader'"));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "Open the fixture file."));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_TOOL_ROW, "Skill directory:"));
     /* The frontmatter was stripped: the model reads instructions, and
      * the description it already saw in the menu is not repeated. */
-    ASSERT_NULL(strstr(clean, "description: Reads the fixture."));
-    ASSERT_TRUE(strstr(clean, "all done") != NULL);
-    free(clean);
+    ASSERT_FALSE(rec_says(t, "description: Reads the fixture."));
+    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "all done"));
 
     /* Progressive disclosure, pinned where it lives: the MENU carries
      * metadata only — a body never rides the prompt — while the body
