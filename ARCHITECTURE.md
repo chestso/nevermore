@@ -1381,6 +1381,25 @@ transport and cells, or the degradation reason). A transcript clear resets
 the record — a fresh chat's transcript is fresh, and a restored chat's
 records the LOAD itself, never a projection of what was loaded.
 
+The record **serializes on demand** (`/transcript save [path]`,
+`transcript_md.c`) and is never a background journal: markdown by kind and
+role, never a replay of SGR. The user's line is quoted (its markdown can never
+become the transcript's structure), the agent's text is written verbatim (it is
+markdown already), errors and reminders carry a bold label, the tool panel
+spells the elbow from its `FIRST`/`FAILED` flags, `!` output rides a fence
+verbatim (SGR included), and an image is DECLARED — alt, format, dims, size,
+the chat-scoped id and the `/image save <id>` that writes the bytes — never
+embedded. There is no reader: `/session load` restores a session, and the
+transcript after a restore is a NEW one that records the load.
+
+Assertions about any of this read a declaration, never a frame: the record for
+what the app said, the row log (`markdown_render.h`) for what the renderer asked
+nacre to draw, and the components' own models (`TuiStatusLine.pieces`, the
+popup's items and filtered view, the textinput's text and rows) for the chrome.
+The one raw-byte thread that remains is the interlock witness in
+`tests/test_chat_app.c` — it exists because no model assertion can prove nacre
+still commits our rows.
+
 - **Streams.** `content` (0, the assistant answer), `reasoning` (1, CoT), and
   nacre's system stream `-1` for every non-agent writer (tool panels, command
   replies, errors, `/help`). The ids are `NM_STREAM_ID_*` in `markdown_render.h`
