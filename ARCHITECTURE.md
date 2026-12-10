@@ -1402,17 +1402,18 @@ records the LOAD itself, never a projection of what was loaded.
   into one `transcript_write`. Flush only at the app's single points (end of
   `chat_app_update`, end of `nm_chat_app_step`), **never inside a stream
   helper**. Submit is the one exception: submit, flush, `finish_inline`.
-- **A wake is owed.** A flush must also be asked for. The loop flushes for
-  its own inputs — a key batch, a resize, an expired ESC, a wakeup drain —
-  but not for an external-fd dispatch (POSIX; Windows flushes its own) and
-  not for a tick on any platform, so a handler that posts units or moves the
-  view from inside one of those ends with `tui_runtime_wakeup`. The step
-  pump's per-step flush already covers the agent's callbacks; a fetch
-  landing (`catalog_step`, `credits_step`) and a shell post
-  (`shell_request_frame`) wake themselves. The harness's event step ends in
-  a flush, so it cannot see a missing wake — the property is pinned by
-  driving the landing without one and reading it off the loop's own
-  self-pipe.
+- **The loop paints what it dispatches.** No handler owes a wake: nacre's
+  loop flushes the batch it dispatched (stdin bytes, an fd-ready, a tick, a
+  capability verdict) and paints nothing for an iteration that dispatched
+  nothing. The app's own flushes are the ones inside an effect —
+  `echo_and_clear` before `finish_inline` moves the cursor, submit's handoff
+  before the turn's start can block on the resolver, and the step pump's
+  per-step flush — plus `chat_app_update`'s trailing flush, the app's single
+  choke point. A producer from OUTSIDE the loop would declare its source in
+  `fill_io_sources` and post from `on_io_ready`; nevermore has none. The
+  property is pinned by driving the `/model` landing through the tick entry
+  point with no flush of the app's own: the dispatch completes the landing
+  and one flush delivers it.
 - **The markdown grammar is nevermore's.** `markdown.c` classifies each
   completed line (fence, table, heading, list, quote) and `markdown_render.c`
   draws committed rows and owns all styling. A styled row always resets before

@@ -5338,8 +5338,8 @@ static size_t count_transcript_line(const char *hay, const char *line)
  *     (frame bytes legitimately contain the partial tail; only a
  *     count on the transcript's "\r\n"-framed form can see strays)
  * The interleaving hazard is exercised directly: two steps print
- * with no intervening runtime flush (the run loop dispatches the
- * external fd before its wakeup drain). */
+ * with no intervening runtime flush (the loop paints a dispatched
+ * batch once, at its bottom). */
 static void test_streaming_multiline_no_duplicate_transcript(void)
 {
     struct ServerScript sc;
@@ -5371,8 +5371,8 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     harness_submit(h, "review");
 
     /* Drive a few steps MID-STREAM with no interleaved runtime flush
-     * (the ext-fd dispatch runs before the wakeup drain in run()):
-     * the transcript print happens inside the step, so two steps can
+     * (the loop's one flush comes at the bottom of the batch): the
+     * transcript print happens inside the step, so two steps can
      * print back-to-back before any flush. */
     for (int i = 0; i < 40; i++) {
         NmAgentState st = nm_chat_app_state(h->app);
@@ -6296,27 +6296,17 @@ static void test_model_popup_does_not_block_on_a_wire_catalog(void)
     close(lfd);
 }
 
-/* A landing the LOOP drove must ASK for its frame. The loop flushes
- * for its own inputs — a key batch, a resize, an expired ESC, a
- * wakeup drain — but never after a tick (and POSIX not after an
- * external-fd dispatch either), so a handler that posts from one of
- * those owes the loop a wake or the frame it changed sits frozen
- * until the next keystroke: on the real stack the /model popup opened
- * at the deadline INVISIBLY, and the first key both revealed it and
- * dismissed it.
- *
- * The harness's event step ends in a flush, so it is structurally
- * blind to a missing wake — the landing here is driven the loop's way
- * (the tick entry point, no flush of our own), the wake is read off
- * the loop's own self-pipe, and only then is it serviced exactly as
- * the loop does (drain, flush). POSIX-only: Windows wakes with an
- * event, not a pipe, and its loop flushes the fd dispatch itself. */
-static void test_model_popup_landing_wakes_the_loop(void)
+/* A landing the LOOP drove is painted by the loop's own batch flush:
+ * every dispatch (stdin, an fd, a tick, a verdict) is one update, and
+ * the loop flushes the batch it dispatched — so no wake is owed. What
+ * the app guarantees, and what the old /model bug failed, is that the
+ * landing COMPLETES inside the dispatch: the model carries the note and
+ * the view declares the picker before any flush, and one flush delivers
+ * what the dispatch produced. nacre's own suite pins the loop's cadence
+ * (an idle iteration delivers nothing); this pins the app half on both
+ * platforms, where the old test could only read the POSIX self-pipe. */
+static void test_model_popup_landing_is_one_dispatch_and_one_paint(void)
 {
-#ifdef _WIN32
-    fprintf(stderr, "  (skip: the wake carrier is the POSIX self-pipe)\n");
-    return;
-#else
     /* The never-answering listener, as above: the connect lands in the
      * backlog, the request goes out, and only the fetch's own deadline
      * — the fake clock, not the wire — ends it. */
@@ -6326,33 +6316,26 @@ static void test_model_popup_landing_wakes_the_loop(void)
 
     AppHarness *h =
         harness_new_port("openrouter", "~openai/gpt-astra-latest", port);
-    int wfd = tui_runtime_wakeup_fd(h->rt);
-    ASSERT_TRUE(wfd >= 0);
-    char scrap[64];
-    while (read(wfd, scrap, sizeof(scrap)) > 0) {
-    } /* a clean pipe: only this test's wake may sit in it */
 
     harness_submit(h, "/model");
     ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
     for (int i = 0; i < 5 && app_waiting(h->app); i++)
         harness_event_once(h, 10);
 
-    /* The landing, with NOTHING flushing: the tick's branch never
-     * does, so the note the landing posted is not on the terminal. */
+    /* The landing, inside the tick dispatch, with NOTHING flushing: the
+     * note is not on the terminal yet... */
     nm_test_clock_advance_ms(5100);
     nm_chat_app_tick(h->app);
     ASSERT_TRUE(strstr(harness_read(h), "could not load") == NULL);
 
-    /* ... and the landing asked for its frame: the self-pipe carries
-     * the wake. This is the assertion the bug fails — without the
-     * wake the loop sits in poll() until a key arrives, and the
-     * frozen "loading…" line above is everything the user sees. */
-    NmSource wake_src = { wfd, NM_INTEREST_READ, NM_SRC_FD };
-    ASSERT_TRUE(app_wait_ready(&wake_src, 0));
+    /* ... and the dispatch already finished the landing: the view
+     * declares the picker, so the batch's one flush is all it takes.
+     * A landing that woke instead of completing inside the dispatch
+     * would fail this — the wake only schedules a later paint, it does
+     * not make the model whole. */
+    const char *frame = tui_runtime_render(h->rt);
+    ASSERT_TRUE(strstr(frame, "aion-labs/aion-2.0") != NULL);
 
-    /* Service the wake the loop's way — drain, then flush — and the
-     * landing's note and picker are on screen. */
-    tui_runtime_drain(h->rt);
     tui_runtime_flush(h->rt);
     ASSERT_TRUE(strstr(harness_read(h),
                        "could not load the live openrouter catalog") != NULL);
@@ -6360,7 +6343,6 @@ static void test_model_popup_landing_wakes_the_loop(void)
 
     harness_free(h);
     close(lfd);
-#endif
 }
 
 /* A canned catalog round's reply: 200 + JSON, computed Content-Length
@@ -10933,7 +10915,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_send_without_model_is_refused);
     RUN_TEST(test_missing_key_preflight_warns);
     RUN_TEST(test_model_popup_does_not_block_on_a_wire_catalog);
-    RUN_TEST(test_model_popup_landing_wakes_the_loop);
+    RUN_TEST(test_model_popup_landing_is_one_dispatch_and_one_paint);
     RUN_TEST(test_model_exact_id_never_fetches_on_the_ui_thread);
     RUN_TEST(test_config_lists_scoped_model_keys);
     RUN_TEST(test_config_card);

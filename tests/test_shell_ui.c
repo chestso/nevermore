@@ -130,8 +130,6 @@ static void host_spinner(void *ud, int running)
     h->spinner_changes++;
 }
 
-static void host_request_frame(void *ud) { (void)ud; }
-
 static void host_term_size(void *ud, unsigned short *cols, unsigned short *rows)
 {
     (void)ud;
@@ -164,7 +162,6 @@ static NmShellUi *make_shell(Host *h)
         .blank = host_blank,
         .echo_line = host_echo_line,
         .spinner = host_spinner,
-        .request_frame = host_request_frame,
         .term_size = host_term_size,
         .mark_style = host_mark_style,
         .ud = h,

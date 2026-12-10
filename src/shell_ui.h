@@ -80,8 +80,6 @@ typedef struct
     void (*echo_line)(void *ud, const char *text);
     /* The stars spinner on (1) while a command runs, off (0) after. */
     void (*spinner)(void *ud, int running);
-    /* Repaint now (a post landed outside the frame's own paint). */
-    void (*request_frame)(void *ud);
     /* The terminal's size, for the child's PTY window. */
     void (*term_size)(void *ud, unsigned short *cols, unsigned short *rows);
     /* How the leading `!` is marked in the prompt (a tier-aware colour,

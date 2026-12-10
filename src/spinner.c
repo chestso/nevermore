@@ -43,13 +43,13 @@ static const uint8_t pulse_curve[16] = { 0, 10, 37, 79, 128, 176,
 typedef struct
 {
     int tick_ms;             /* the cadence: one tick is one animation step, and
-                                the app's wakeup while an animation runs — so
-                                this is the one dial that scales every channel
-                                together (the ramp's 4-tick step, the blink's
-                                10, the pulse's 16) and the size motion stays in
-                                phase with the color at any speed. 100 ms: the
-                                dot breathes over 1.6 s, half the rate it first
-                                shipped at. */
+                                the app's timer deadline while an animation
+                                runs — so this is the one dial that scales
+                                every channel together (the ramp's 4-tick step,
+                                the blink's 10, the pulse's 16) and the size
+                                motion stays in phase with the color at any
+                                speed. 100 ms: the dot breathes over 1.6 s,
+                                half the rate it first shipped at. */
     const char *const *ramp; /* NULL: a fixed glyph, no size ramp */
     int n_ramp;
     const char *fixed;

@@ -133,7 +133,6 @@ static void shell_start(NmShellUi *s, const char *cmd)
         s->host.note(s->host.ud, NM_SHELL_NOTE_ERROR, "shell: %s",
                      err[0] ? err : "could not start");
         s->host.blank(s->host.ud);
-        s->host.request_frame(s->host.ud);
         return;
     }
 
@@ -146,7 +145,6 @@ static void shell_start(NmShellUi *s, const char *cmd)
     s->stop_deadline_ms = 0;
     s->poll_deadline_ms = 0;
     s->host.spinner(s->host.ud, 1);
-    s->host.request_frame(s->host.ud);
 }
 
 /* ---------------------------------------------------------------- */
@@ -200,7 +198,6 @@ static void shell_finish(NmShellUi *s)
     s->stop_deadline_ms = 0;
     s->poll_deadline_ms = 0;
     s->host.spinner(s->host.ud, 0);
-    s->host.request_frame(s->host.ud);
 }
 
 /* The grace expired or the user pressed again: the polite form did not
@@ -351,7 +348,6 @@ void nm_shell_ui_interrupt(NmShellUi *s)
         if (p)
             nm_proc_interrupt(p);    /* POSIX: ^C through the PTY */
         shell_poll_if_out_of_set(s); /* no wait seam may be left either */
-        s->host.request_frame(s->host.ud);
         return;
     }
     if (s->state == NM_SHELL_STOPPING) {
@@ -388,7 +384,6 @@ void nm_shell_ui_ready(NmShellUi *s)
         /* Still exiting: the wait set may be empty now, so the poll is
          * the only thing that will look again. */
         shell_poll_if_out_of_set(s);
-        s->host.request_frame(s->host.ud);
     }
 }
 

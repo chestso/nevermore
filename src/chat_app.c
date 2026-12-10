@@ -563,7 +563,6 @@ static void sys_notice(NmChatApp *app, NmSgrRole role, const char *body)
     nm_transcript_sys(app->record, -1, NULL, 0);
     nm_sysout_notice(&app->sysout, "%s%s%s",
                      nm_sgr(role, color_depth(app)), body, NM_SGR_RESET);
-    tui_runtime_wakeup(app->rt);
 }
 
 /* The one line that says there is no model for this provider and how to
@@ -754,7 +753,6 @@ void nm_chat_app_on_delta(NmStreamChannel channel, const char *text,
             show_received_image(app, img, n); /* n == its id (index + 1) */
         else                                  /* the store did not take it: the raw block, no id */
             post_image_line(app, -1, NULL, "image", text, strlen(text));
-        tui_runtime_wakeup(app->rt);
         return;
     }
 
@@ -768,9 +766,6 @@ void nm_chat_app_on_delta(NmStreamChannel channel, const char *text,
     if (stream_id == NM_STREAM_ID_CONTENT)
         close_reasoning_phase(app);
     stream_text(app, stream_id, text, strlen(text));
-    /* A delta is a view change: wake the loop so the live region
-     * repaints now, not on the next spinner tick. */
-    tui_runtime_wakeup(app->rt);
 }
 
 /* Render a tool call's plan (the tool name + every argument) into the
@@ -944,7 +939,6 @@ void nm_chat_app_on_tool(const NmTool *tool, const char *args_json,
                           "image read_file attached",
                      nm_chat_app_model_label(app));
     }
-    tui_runtime_wakeup(app->rt);
 }
 
 /* Is the dot's size ramp on? (The `spinner_ramp` key, default on.) The
@@ -1129,7 +1123,6 @@ void nm_chat_app_on_state(NmAgentState state, void *userdata)
     }
 
     app->tool_running = 0;
-    tui_runtime_wakeup(app->rt);
 }
 
 /* Transport notice (the connect walk abandoning an address that went
@@ -1852,15 +1845,6 @@ static void shell_spinner(void *ud, int running)
     }
 }
 
-/* The shell's posts land inside the event they were read in, so a frame
- * must be painted for them to be committed and drawn. */
-static void shell_request_frame(void *ud)
-{
-    NmChatApp *app = ud;
-    if (app && app->rt)
-        tui_runtime_wakeup(app->rt);
-}
-
 /* The child's PTY is the size of the app's terminal, so a command that
  * asks how wide the screen is gets the answer a person would see. */
 static void shell_term_size(void *ud, unsigned short *cols,
@@ -2057,7 +2041,6 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
         .blank = shell_blank,
         .echo_line = shell_echo_line,
         .spinner = shell_spinner,
-        .request_frame = shell_request_frame,
         .term_size = shell_term_size,
         .mark_style = shell_mark_style,
         .ud = app,
@@ -2628,8 +2611,6 @@ static void timer_spinner_fire(NmChatApp *app)
 {
     app->spinner_frame = nm_spinner_tick(app->spinner, color_depth(app));
     nm_spinner_note_frame(app->spinner, nm_monotonic_seconds());
-    if (app->spinner_frame.glyph)
-        tui_runtime_wakeup(app->rt);
 }
 
 static const NmAppTimer k_app_timers[] = {
@@ -3694,15 +3675,9 @@ static void catalog_step(NmChatApp *app)
     }
     /* Either landing changed the frame — the popup arm posted the note
      * and opened the picker; the warm arm moved the gauge and the tier
-     * colour (the cache it filled) — from an event the loop does not
-     * promise a flush for (a tick never has one; an external-fd
-     * dispatch has one only on Windows). So the landing owes the loop a
-     * WAKE: nothing else will come for it, and without one the POSIX
-     * frame keeps its pre-landing paint until the next keystroke — the
-     * popup would open invisible, and the very key that revealed it
-     * dismissed it. */
-    if (app->rt)
-        tui_runtime_wakeup(app->rt);
+     * colour (the cache it filled). No wake is owed: every path here
+     * runs inside a dispatch (an fd-ready, a tick), and the loop paints
+     * the batch it dispatched. */
     nm_source_free(s);
 }
 
@@ -3724,8 +3699,6 @@ static void credits_step(NmChatApp *app)
     if (st == NM_CATALOG_PENDING)
         return;
     compose_status(app);
-    if (app->rt)
-        tui_runtime_wakeup(app->rt);
 }
 
 /* Does the entry pass the parsed filter? Capabilities, tag and context
