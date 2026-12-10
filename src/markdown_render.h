@@ -75,7 +75,12 @@
  * and says so, so a test fails loudly instead of silently losing rows.
  */
 #define NM_ROW_LOG_ROWS 128
-#define NM_ROW_LOG_RUNS 16
+/* 64 runs, not 16: the table renderer emits one run per border glyph, so
+ * a 20-column box plus its cells runs past 16 and the row saturates
+ * silently — which turned "the box's corner" into a spurious absence.
+ * A saturated row is visible (NmRowLogRow.overflow) and a test that
+ * trusts a "not found" must check it (row_log_ok in the test harness). */
+#define NM_ROW_LOG_RUNS 64
 #define NM_ROW_LOG_TEXT 128
 
 typedef struct NmRowRun

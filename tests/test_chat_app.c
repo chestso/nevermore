@@ -662,6 +662,18 @@ static int status_index(AppHarness *h, const char *needle)
     return -1;
 }
 
+/* Index of the first piece whose text IS `text` (pad included), or -1.
+ * The glyph checks need this: the identity block legitimately contains
+ * the same "· " spelling the spinner glyph uses, so a containment read
+ * would find the model id when the dot is dark. */
+static int status_index_exact(AppHarness *h, const char *text)
+{
+    for (size_t i = 0; i < status_pieces(h); i++)
+        if (strcmp(status_piece_text(h, i), text) == 0)
+            return (int)i;
+    return -1;
+}
+
 /* Does a piece carry `needle` in its text? */
 static int status_has(AppHarness *h, const char *needle)
 {
@@ -684,6 +696,13 @@ static int status_has_in(AppHarness *h, const char *needle, TuiColor color)
     return i >= 0 && color_is(status_piece_fg(h, (size_t)i), color);
 }
 
+/* The same, on an EXACT piece text. */
+static int status_has_in_exact(AppHarness *h, const char *text, TuiColor color)
+{
+    int i = status_index_exact(h, text);
+    return i >= 0 && color_is(status_piece_fg(h, (size_t)i), color);
+}
+
 /* The row's declared columns: the sum of the pieces' display widths —
  * exactly what compose_status' layout covers, never the terminal's. */
 static int status_cols(AppHarness *h)
@@ -692,6 +711,102 @@ static int status_cols(AppHarness *h)
     for (size_t i = 0; i < status_pieces(h); i++)
         cols += tui_utf8_display_width(status_piece_text(h, i));
     return cols;
+}
+
+/* Piece `i`'s declared background (TUI_COLOR_NONE when the segment
+ * asked for none — the status row is foreground-only). */
+static TuiColor status_piece_bg(AppHarness *h, size_t i)
+{
+    TuiColor none = tui_color_none();
+    const TuiStatusLine *sl = status_row(h);
+    return (sl && i < sl->n_pieces) ? sl->pieces[i].style.bg : none;
+}
+
+/* The declared segment whose text contains `needle`. */
+static const TuiSegment *status_seg_find(AppHarness *h, const char *needle)
+{
+    const TuiStatusLine *sl = status_row(h);
+    if (!sl)
+        return NULL;
+    for (size_t i = 0; i < sl->n_segs; i++)
+        if (sl->segs[i].text && strstr(sl->segs[i].text, needle))
+            return &sl->segs[i];
+    return NULL;
+}
+
+/* Is every cell declared, in this order, with its colour? (The credit
+ * cluster's row assertion: one piece per cell, in rank order.) */
+static int status_has_in_order(AppHarness *h, const TuiColor *colors,
+                               const char *const *texts, size_t n)
+{
+    int at = 0;
+    for (size_t k = 0; k < n; k++) {
+        int found = -1;
+        for (size_t i = (size_t)at; i < status_pieces(h); i++) {
+            if (strcmp(status_piece_text(h, i), texts[k]) == 0) {
+                found = (int)i;
+                break;
+            }
+        }
+        if (found < 0 || !color_is(status_piece_fg(h, (size_t)found), colors[k]))
+            return 0;
+        at = found + 1;
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* The completion popup, read as a DECLARATION                       */
+/* ---------------------------------------------------------------- */
+
+/* The popup model carries BOTH halves of our declaration: the items and
+ * metas we set (the catalog rows), and the filtered view nacre derives
+ * from the filter we set. Reading them is reading our decision; the
+ * popup's rendered region is nacre's. */
+static TuiListPopup *popup_model(AppHarness *h)
+{
+    return nm_chat_app_popup(h->app);
+}
+
+/* The item a filtered row names (the popup keeps the filtered view's
+ * order, the item array is ours). -1 when the row is not an item. */
+static int popup_item_of(const TuiListPopup *p, int filtered)
+{
+    const char *text = tui_list_popup_filtered_text(p, filtered);
+    if (!p || !text)
+        return -1;
+    for (int i = 0; i < p->item_count; i++)
+        if (p->items[i] && strcmp(p->items[i], text) == 0)
+            return i;
+    return -1;
+}
+
+/* Does any row of the popup's FILTERED view carry `needle` — in its item
+ * text or in its metadata column? The declaRED chrome counts too: the
+ * title and the footer are ours, and so is the empty-state note (which
+ * only shows when nothing passes the filter — the popup's own rule). */
+static int popup_has(AppHarness *h, const char *needle)
+{
+    TuiListPopup *p = popup_model(h);
+    if (!p || !tui_list_popup_is_visible(p))
+        return 0;
+    int rows = tui_list_popup_filtered_count(p);
+    for (int i = 0; i < rows; i++) {
+        const char *text = tui_list_popup_filtered_text(p, i);
+        if (text && strstr(text, needle))
+            return 1;
+        int it = popup_item_of(p, i);
+        if (it >= 0 && p->metas && p->metas[it] &&
+            strstr(p->metas[it], needle))
+            return 1;
+    }
+    if (p->title && strstr(p->title, needle))
+        return 1;
+    if (p->footer && strstr(p->footer, needle))
+        return 1;
+    if (rows == 0 && p->empty_text && strstr(p->empty_text, needle))
+        return 1;
+    return 0;
 }
 
 /* The keyboard tier the app declares. */
@@ -793,17 +908,6 @@ static int rec_says_kind(NmTranscript *t, NmTrKind kind, const char *needle)
     return rec_scan(t, 0, (int)kind, needle) != (size_t)-1;
 }
 
-/* Does any entry of `kind` carry exactly `text`? */
-static int rec_says_exactly(NmTranscript *t, NmTrKind kind, const char *text)
-{
-    for (size_t i = 0; i < nm_transcript_len(t); i++) {
-        const NmTrEntry *e = rec_at(t, i);
-        if (e->kind == kind && e->text && strcmp(e->text, text) == 0)
-            return 1;
-    }
-    return 0;
-}
-
 /* Does any entry carry `needle` in `role`? (The role is the declaration
  * the old `sgr16(role, text)` byte assertion was reaching for.) */
 static int rec_says_role(NmTranscript *t, NmSgrRole role, const char *needle)
@@ -841,7 +945,9 @@ static char *rec_all_text(NmTranscript *t)
     size_t n = nm_transcript_len(t), total = 1;
     for (size_t i = 0; i < n; i++)
         total += strlen(rec_txt(rec_at(t, i))) + 1;
-    char *out = must(malloc(total));
+    char *out = malloc(total);
+    if (!out)
+        return NULL;
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         size_t len = strlen(rec_txt(rec_at(t, i)));
@@ -1415,8 +1521,18 @@ static NmRowLog *row_log_reset(void)
     return &g_row_log;
 }
 
-/* Did the whole render fit? Checked before trusting a "not found". */
-static int row_log_ok(void) { return g_row_log.overflow == 0; }
+/* Did the whole render fit? Checked before trusting a "not found": a
+ * truncated log turns an absent row into a silent pass, so both the
+ * whole-log cap and every row's run cap count. */
+static int row_log_ok(void)
+{
+    if (g_row_log.overflow)
+        return 0;
+    for (size_t i = 0; i < g_row_log.n_rows; i++)
+        if (g_row_log.row[i].overflow)
+            return 0;
+    return 1;
+}
 
 /* Is row `i` blank — no run carrying text? A blank row the RENDERER
  * declared (the separator a block ends with), as opposed to the record's
@@ -1442,242 +1558,9 @@ static int row_log_blanks_between(int a, int b)
     return n;
 }
 
-static char *span_bytes(TuiColor color, const char *text)
-{
-    TuiStyle s = tui_style_foreground(tui_style_new(), color);
-    s.inline_ = 1;
-    return must(tui_style_render(&s, text));
-}
-
-/* The credit cluster is one span PER CELL now (each cell owns its colour
- * and its own drop priority), so a row assertion is a sequence of spans
- * that must also appear in row order. */
-static int row_has_cells(const char *row, const TuiColor *colors,
-                         const char *const *texts, size_t n)
-{
-    const char *at = row;
-    for (size_t i = 0; i < n; i++) {
-        char *span = span_bytes(colors[i], texts[i]);
-        if (!span)
-            return 0;
-        const char *hit = strstr(at, span);
-        free(span);
-        if (!hit)
-            return 0;
-        at = hit + 1;
-    }
-    return 1;
-}
-
-/* The status row's right-hand half, exactly as nacre's layout paints it:
- * the rule filling the slack (nm_color_status_rule — the spec's Current
- * Line token, the color the spec gives a subtle separator; FOREGROUND
- * only, like the rest of the row, which has no surface), then the
- * identity segment's own pad_left blank and its text
- * (nm_color_status_identity). `left` is the row's left chrome text and
- * `identity` the identity block — the row's width is the harness's
- * terminal (80), so the rule takes what is left of it. Caller frees. */
-static char *status_row_bytes(const char *left, const char *identity)
-{
-    int rule = 80 - (int)tui_utf8_display_width(left) - 1 /* pad_left */ -
-               (int)tui_utf8_display_width(identity);
-    if (rule < 1)
-        rule = 1;
-    char rule_text[256 * 3 + 1];
-    size_t o = 0;
-    for (int i = 0; i < rule; i++) {
-        rule_text[o++] = (char)0xe2;
-        rule_text[o++] = (char)0x94;
-        rule_text[o++] = (char)0x80; /* U+2500 */
-    }
-    rule_text[o] = '\0';
-
-    char ident_text[512];
-    snprintf(ident_text, sizeof(ident_text), " %s", identity);
-
-    char *rule_span = span_bytes(nm_color_status_rule(NM_COLOR_16), rule_text);
-    char *ident_span = span_bytes(nm_color_status_identity(NM_COLOR_16), ident_text);
-    size_t n = strlen(rule_span) + strlen(ident_span) + 1;
-    char *row = (char *)must(malloc(n));
-    snprintf(row, n, "%s%s", rule_span, ident_span);
-    free(rule_span);
-    free(ident_span);
-    return row;
-}
-
-/* The gauge's fields as the row paints them: ONE SPAN PER FIELD, in
- * declaration order. The counts and the rate carry the TIER's color
- * (nm_color_gauge at rest, Orange/Red under pressure), while the output
- * count carries its own (nm_color_gauge_output) — it is not a window
- * fact, so it must not change color with the window. An empty field is a
- * span that is simply not there.
- *
- * `depth` is the tier the harness pinned: harness_new is 16-color (so the
- * output span is a palette-index SGR), harness_new_rgb truecolor (a 24-bit
- * one). Caller frees. */
-static char *gauge_bytes(TuiColor tier, const char *counts, const char *out,
-                         const char *rate, NmColorDepth depth)
-{
-    int has_out = out && out[0];
-    int has_rate = rate && rate[0];
-    char *a = span_bytes(tier, counts);
-    char *b = has_out ? span_bytes(nm_color_gauge_output(depth), out) : NULL;
-    char *c = has_rate ? span_bytes(tier, rate) : NULL;
-    size_t n = strlen(a) + (b ? strlen(b) : 0) + (c ? strlen(c) : 0) + 1;
-    char *row = (char *)must(malloc(n));
-    snprintf(row, n, "%s%s%s", a, b ? b : "", c ? c : "");
-    free(a);
-    free(b);
-    free(c);
-    return row;
-}
-
 /* The harness's identity for a provider/model pair: the ONE spelling the
  * status row's right block and the startup banner share. */
 #define IDENT(p, m) p " \xc2\xb7 " m
-
-/* ---------------------------------------------------------------- */
-/* The frame's grammar (nacre's bytes, spelled once)                */
-/* ---------------------------------------------------------------- */
-
-/* A frame's payload is nacre's: rows separated by "\r\n", each opened by
- * EL (ESC[K, erase to end of line). No row carries a carriage return of
- * its own — the runtime's inline plan owns the frame's row-0 column
- * return (nacre 0.14.1 moved it there) and both components paint at
- * column 0. Every test below reads a frame through this block, so a
- * nacre that reframes its payload touches these two macros and nothing
- * else: what is asserted is the ROWS — what the app declared — not the
- * way nacre landed them. (Transcript framing is the other seam, and it
- * is NOT the same one: a committed row is "\r\n"-framed by the commit
- * pass, see count_transcript_line.) */
-#define FRAME_ROW_SEP "\r\n"
-#define FRAME_ERASE   "\x1b[K"
-
-/* A frame split into its rows, in paint order, each row's framing KEPT so
- * a row can still be matched against a styled span. */
-typedef struct FrameRows
-{
-    char *buf;  /* the frame, NULs where the separators were */
-    char **row; /* row[i] points into buf */
-    size_t n;
-} FrameRows;
-
-static FrameRows frame_rows(const char *frame)
-{
-    FrameRows f = { 0 };
-    if (!frame)
-        return f;
-    f.buf = (char *)must(strdup(frame));
-    size_t cap = 8;
-    f.row = (char **)must(malloc(cap * sizeof(*f.row)));
-    char *p = f.buf;
-    for (;;) {
-        if (f.n == cap) {
-            cap *= 2;
-            f.row = (char **)must(realloc(f.row, cap * sizeof(*f.row)));
-        }
-        f.row[f.n++] = p;
-        char *sep = strstr(p, FRAME_ROW_SEP);
-        if (!sep)
-            break;
-        *sep = '\0';
-        p = sep + sizeof(FRAME_ROW_SEP) - 1;
-    }
-    return f;
-}
-
-static void frame_rows_free(FrameRows *f)
-{
-    free(f->row);
-    free(f->buf);
-    f->row = NULL;
-    f->buf = NULL;
-    f->n = 0;
-}
-
-/* Index of the first row carrying `needle`, or -1. */
-static int frame_row_index(const FrameRows *f, const char *needle)
-{
-    for (size_t i = 0; i < f->n; i++)
-        if (strstr(f->row[i], needle))
-            return (int)i;
-    return -1;
-}
-
-/* Does the row paint any TEXT once its framing — erases and any other
- * CSI — is stripped? An empty row is a frame that landed on the terminal
- * and painted nothing. */
-static int frame_row_empty(const char *row)
-{
-    for (const char *p = row; *p;) {
-        if (strncmp(p, FRAME_ERASE, strlen(FRAME_ERASE)) == 0) {
-            p += strlen(FRAME_ERASE);
-            continue;
-        }
-        if (p[0] == '\033' && p[1] == '[') { /* another CSI: no text */
-            p += 2;
-            while (*p >= '0' && *p <= '9')
-                p++;
-            if (*p)
-                p++;
-            continue;
-        }
-        if (*p == '\r') {
-            p++;
-            continue;
-        }
-        return 0;
-    }
-    return 1;
-}
-
-/* The frame's POPUP region: everything painted after the input's prompt
- * (the popup is the last thing the composer paints). The status row's
- * identity block carries the active model id too, so "the picker does
- * not list X" must not scan the whole frame. */
-static const char *frame_popup(const char *frame, const char *prompt_span)
-{
-    const char *last = NULL;
-    for (const char *p = strstr(frame, prompt_span); p;
-         p = strstr(p + 1, prompt_span))
-        last = p;
-    return last ? last + strlen(prompt_span) : frame;
-}
-
-/* The status row as the frame paints it: the row above the one the
- * prompt opens (the composer separates them), with the row's own opening
- * erase stripped. NULL when the frame carries no chrome row (the submit
- * frame) — nothing above the input, or a row of framing with no text.
- * Caller frees. */
-static char *frame_status_row(const char *frame, const char *prompt_span)
-{
-    FrameRows f = frame_rows(frame);
-    char *row = NULL;
-    int i = frame_row_index(&f, prompt_span);
-    if (i > 0 && !frame_row_empty(f.row[i - 1])) {
-        const char *start = f.row[i - 1];
-        while (strncmp(start, FRAME_ERASE, strlen(FRAME_ERASE)) == 0)
-            start += strlen(FRAME_ERASE);
-        row = (char *)must(strdup(start));
-    }
-    frame_rows_free(&f);
-    return row;
-}
-
-/* Does `span` sit on the row directly below the row that opens with
- * `above` — the composer's own separator between the chrome and the
- * input? Both must be findable, and the successor is what a frame
- * asserts when it says "these are two rows, in this order". */
-static int frame_row_follows(const char *frame, const char *above,
-                             const char *span)
-{
-    FrameRows f = frame_rows(frame);
-    int a = frame_row_index(&f, above);
-    int b = frame_row_index(&f, span);
-    int ok = a >= 0 && b == a + 1;
-    frame_rows_free(&f);
-    return ok;
-}
 
 /* Does an SGR parameter list in [from, to) carry `param`? The SUBJECT is
  * the attribute, not its spelling: nacre's row-attr encoder composes a
@@ -1708,39 +1591,6 @@ static int sgr_param_in(const char *from, const char *to, int param)
             q++;
         }
         if (*q == 'm' && have && v == param)
-            return 1;
-    }
-    return 0;
-}
-
-/* Does any SGR sequence in `s` set a BACKGROUND? The background spellings
- * are 40-47 and 100-107 (the palette) and 48 (48;5;n / 48;2;r;g;b), and
- * a styled span writes foreground and background into the SAME sequence,
- * so this parses the parameter list rather than looking for a substring. */
-static int has_background_sgr(const char *s)
-{
-    for (const char *p = s; (p = strstr(p, "\033[")) != NULL; p += 2) {
-        const char *q = p + 2;
-        long param = 0;
-        int have_param = 0;
-        while (*q && *q != 'm') {
-            if (*q == ';') {
-                if (have_param && (param == 48 || (param >= 40 && param <= 47) ||
-                                   (param >= 100 && param <= 107)))
-                    return 1;
-                param = 0;
-                have_param = 0;
-            } else if (*q >= '0' && *q <= '9') {
-                param = param * 10 + (*q - '0');
-                have_param = 1;
-            } else {
-                break; /* not a plain SGR: `\033[K`, `\033[2J`, … */
-            }
-            q++;
-        }
-        if (*q == 'm' && have_param &&
-            (param == 48 || (param >= 40 && param <= 47) ||
-             (param >= 100 && param <= 107)))
             return 1;
     }
     return 0;
@@ -1841,56 +1691,60 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
 
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     ASSERT_EQ(nm_chat_app_tail_len(h->app), 0u);
-    const char *frame = render_frame(h);
-    /* The frame's first row is the spinner itself: the app paints no
-     * leading empty row (the phantom row). */
-    FrameRows rows = frame_rows(frame);
-    ASSERT_TRUE(rows.n > 0 && !frame_row_empty(rows.row[0]));
+
+    /* The layer the view declares: the transcript's live rows (none) then
+     * the composer's erase and the chrome. No LEADING row separator —
+     * that was the phantom row. (The separator is ours: the view appends
+     * "\r\n" only when the transcript painted a row.) */
+    DynamicBuffer *layer = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(layer);
+    TuiView v = app_view(h, layer);
+    const char *declared = dynamic_buffer_data(layer);
+    ASSERT_TRUE(strncmp(declared, "\r\n", 2) != 0);
+
     /* The busy frame carries the INPUT AREA: its status row (the
      * spinner's glyph in its own color, the context gauge with no usage
-     * and no known limit yet, the separator rule filling the row, and
-     * the right-aligned identity block) on one row, then the accent
-     * prompt on the next — the input is always where the next prompt is
-     * gathered (R1). What the turn is doing is the glyph's STYLE, so
-     * there is no label beside it. */
-    char *glyph = span_bytes(tui_color_ansi(10), "\xc2\xb7 "); /* · */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *rule = status_row_bytes("\xc2\xb7 -/- \xe2\x9c\xa7- ",
-                                  IDENT("ollama:local", "test-model"));
-    ASSERT_TRUE(strstr(frame, glyph) != NULL);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    ASSERT_TRUE(strstr(frame, prompt) != NULL);
-    /* The spinner's row IS frame row 0 — the busy frame's first paint,
-     * with no separator ahead of it. */
-    ASSERT_EQ(frame_row_index(&rows, glyph), 0);
+     * and no known limit yet, the effort, the separator rule filling the
+     * row, and the right-aligned identity block) on one row, then the
+     * accent prompt on the next — the input is always where the next
+     * prompt is gathered (R1). What the turn is doing is the glyph's
+     * STYLE, so there is no label beside it. */
+    const TuiColor ansi10 = tui_color_ansi(10);
+    const TuiColor gauge_c = nm_color_gauge(NM_COLOR_16);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", ansi10)); /* · */
+    ASSERT_TRUE(status_has_in(h, "-/- ", gauge_c));
+    ASSERT_TRUE(status_has(h, "\xe2\x9c\xa7- ")); /* ✧- */
+    /* The spinner's piece IS the row's first — the busy row's first
+     * paint, with no separator ahead of it. */
+    ASSERT_EQ(status_index_exact(h, "\xc2\xb7 "), 0);
     /* No busy label anywhere in the paint: the glyph is the whole
      * activity readout. */
-    ASSERT_TRUE(strstr(frame, "thinking") == NULL);
-    /* The order: [glyph][gauge][rule][identity] on the status row — the
-     * gauge is the row's one fixed landmark (only the constant-width
-     * glyph sits left of it), the rule fills the row out to the terminal
-     * width, and the identity closes it. */
-    char joined[512];
-    snprintf(joined, sizeof(joined), "%s%s", glyph, gauge);
-    ASSERT_TRUE(strstr(frame, joined) != NULL);
-    ASSERT_TRUE(strstr(frame, rule) != NULL);
+    ASSERT_TRUE(strstr(declared, "thinking") == NULL);
+    /* The order: [glyph][gauge][effort][rule][identity] on the status
+     * row — the gauge is the row's one fixed landmark (only the
+     * constant-width glyph sits left of it), the rule fills the row out
+     * to the terminal width, and the identity closes it. */
+    int gauge_at = status_index(h, "-/- ");
+    int effort_at = status_index(h, "\xe2\x9c\xa7- ");
+    int rule_at = status_index(h, "\xe2\x94\x80");
+    int ident_at = status_index(h, IDENT("ollama:local", "test-model"));
+    ASSERT_TRUE(gauge_at > 0);
+    ASSERT_TRUE(effort_at > gauge_at);
+    ASSERT_TRUE(rule_at > effort_at);
+    ASSERT_TRUE(ident_at > rule_at);
+    /* The identity's own pad: it closes the row. */
+    ASSERT_TRUE(status_has_exact(
+        h, " " IDENT("ollama:local", "test-model")));
+    ASSERT_TRUE(color_is(status_piece_fg(h, (size_t)ident_at),
+                         nm_color_status_identity(NM_COLOR_16)));
     /* The row is exactly the terminal width and the identity's last
      * column is the row's last column: the right edge is flush. */
-    char ident_text[128];
-    snprintf(ident_text, sizeof(ident_text), " %s",
-             IDENT("ollama:local", "test-model"));
-    char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16), ident_text);
-    ASSERT_TRUE(strstr(frame, identity) != NULL);
-    free(identity);
+    ASSERT_EQ(status_cols(h), 80);
     /* The prompt opens the NEXT row — the status row is a separator, so
-     * the prompt never shares it. */
-    ASSERT_TRUE(frame_row_follows(frame, glyph, prompt));
-    frame_rows_free(&rows);
-    free(glyph);
-    free(gauge);
-    free(prompt);
-    free(rule);
+     * the prompt never shares it: the view's cursor is on the input's
+     * first row (1-based), the chrome having taken row 1. */
+    ASSERT_EQ(v.cursor.row, 2);
+    dynamic_buffer_destroy(layer);
     /* And once the tail grows, the tail row is frame row 0 too —
      * the first tail row renders where the spinner was, and the
      * spinner moves below it (no blank row in between). */
@@ -1930,10 +1784,8 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
      * from it). */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = render_frame(h);
-    char *low = span_bytes(tui_color_rgb(40, 42, 54), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, low) != NULL);
-    free(low);
+    (void)render_frame(h); /* the view composes the row */
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
 
     /* Eight FRAMES on: the peak — the palette's Green #50FA7B, on the
      * ramp's big dot (step 2 of the ping-pong). A frame is one style
@@ -1944,10 +1796,8 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
         nm_chat_app_tick(h->app);
     }
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
-    char *peak = span_bytes(tui_color_rgb(80, 250, 123), "\xe2\x97\x8f ");
-    ASSERT_TRUE(strstr(frame, peak) != NULL);
-    free(peak);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(80, 250, 123)));
 
     /* The cadence is the style's, and the agent's own deadline is the
      * only thing that may shorten it. */
@@ -1985,23 +1835,21 @@ static void test_submit_paints_the_handoff_frame(void)
     /* The send did start the turn (this is the beat that does it). */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
-    const char *frame = render_frame(h);
+    (void)render_frame(h); /* the handoff's own paint */
     /* The composer is empty: the sent line left the live region — it is
      * in the transcript, echoed once by finish_inline. */
-    ASSERT_TRUE(strstr(frame, "hello") == NULL);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
     /* The status row already says thinking, in the pulse's own first
      * frame: the trough the dot fades in from. */
-    char *trough = span_bytes(tui_color_rgb(40, 42, 54), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, trough) != NULL);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
 
     /* And the animation is where a turn's animation starts: the tick
      * that follows paints the same frame, because the handoff read it
      * rather than ticking it. */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
-    ASSERT_TRUE(strstr(frame, trough) != NULL);
-    free(trough);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
 }
 
 /* The dot on a 16-COLOR terminal: no pulse — the bright ANSI16 green
@@ -2024,32 +1872,24 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     /* The lit phase (tick 0): the dot, in the bright green. */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = render_frame(h);
-    char *lit = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, lit) != NULL);
-    free(lit);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10)));
+    int lit_cols = status_cols(h);
 
     /* Ten frames on: the dark phase — the glyph's two columns are spaces
-     * in the same color, and the row's LAYOUT is byte-identical to the
-     * lit one (same left chrome width, so the same rule). The tick steps
-     * the blink only at the style's cadence. */
+     * in the same color, and the row's LAYOUT is the same (same left
+     * chrome width, so the same rule). The tick steps the blink only at
+     * the style's cadence. */
     for (int i = 0; i < 10; i++) {
         nm_test_clock_advance_ms(100);
         nm_chat_app_tick(h->app);
     }
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
-    char *dark = span_bytes(tui_color_ansi(10), "  ");
-    char *dark_row =
-        status_row_bytes("  -/- \xe2\x9c\xa7- ", IDENT("ollama:local", "test-model"));
-    char *lit_glyph = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_NOT_NULL(dark_row);
-    ASSERT_TRUE(strstr(frame, dark) != NULL);
-    ASSERT_TRUE(strstr(frame, dark_row) != NULL);
-    ASSERT_TRUE(strstr(frame, lit_glyph) == NULL); /* the dot is dark */
-    free(dark);
-    free(dark_row);
-    free(lit_glyph);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "  ", tui_color_ansi(10)));
+    ASSERT_FALSE(status_has_exact(h, "\xc2\xb7 ")); /* the dot is dark */
+    /* The row's own layout did not move: the same columns. */
+    ASSERT_EQ(status_cols(h), lit_cols);
 
     /* The 16-color tier still ticks at the dot's cadence (the pulse and
      * the blink share the style's clock). */
@@ -2078,10 +1918,8 @@ static void test_spinner_clears_when_round_completes(void)
      * in the frame (the very condition the bug leaves lingering). */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
-    const char *frame = render_frame(h);
-    char *glyph = span_bytes(tui_color_ansi(10), "\xc2\xb7 "); /* · */
-    ASSERT_TRUE(strstr(frame, glyph) != NULL);
-    free(glyph);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10))); /* · */
 
     /* Drive the round to completion. harness_drive steps + flushes but
      * never ticks, so the only thing that can clear the cached glyph is
@@ -2089,26 +1927,21 @@ static void test_spinner_clears_when_round_completes(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
+    (void)render_frame(h);
 
-    /* The status row is glyphless now: the gauge, the rule and the
-     * identity stand without a spinner (the idle-row layout), and the
-     * glyph that was animated above is gone. */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    char *rule = status_row_bytes("-/- \xe2\x9c\xa7- ",
-                                  IDENT("ollama:local", "test-model"));
-    char *dead = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    char *effort =
-        span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_NOT_NULL(effort);
-    char joined[768];
-    snprintf(joined, sizeof(joined), "%s%s%s", gauge, effort, rule);
-    ASSERT_TRUE(strstr(frame, joined) != NULL);
-    ASSERT_TRUE(strstr(frame, dead) == NULL);
-    free(gauge);
-    free(rule);
-    free(dead);
-    free(effort);
+    /* The status row is glyphless now: the gauge, the effort, the rule
+     * and the identity stand without a spinner (the idle-row layout),
+     * and the glyph that was animated above is gone. */
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7- ",
+                              nm_color_gauge(NM_COLOR_16)));
+    ASSERT_FALSE(status_has_exact(h, "\xc2\xb7 "));
+    /* ... in the declared order. */
+    ASSERT_TRUE(status_index(h, "-/- ") < status_index(h, "\xe2\x9c\xa7- "));
+    ASSERT_TRUE(status_index(h, "\xe2\x9c\xa7- ") <
+                status_index(h, "\xe2\x94\x80"));
+    ASSERT_TRUE(status_index(h, "\xe2\x94\x80") <
+                status_index(h, IDENT("ollama:local", "test-model")));
 }
 
 /* The ramp glyphs are one display cell each in nacre's width table — the
@@ -2144,23 +1977,25 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
     tui_runtime_flush(h->rt);
 
     /* Mid-stream: state STREAMING, the tail is LIVE-REGION content
-     * (frame) and the INPUT ROW is rendered too — the submitted text is
-     * cleared, but the status line + prompt are always there (R1). */
+     * (the view's own layer) and the INPUT ROW is rendered too — the
+     * submitted text is cleared, but the status line + prompt are
+     * always there (R1). */
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
-    const char *frame = render_frame(h);
-    ASSERT_TRUE(strstr(frame, "streaming tail") != NULL);
-    ASSERT_TRUE(strstr(frame, "go") == NULL); /* submitted text cleared */
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(frame, prompt) != NULL); /* the input row is here */
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(prompt);
-    free(gauge);
-    /* A spinner glyph is on the frame, painted in its own color: the
+    DynamicBuffer *layer = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(layer);
+    TuiView v = app_view(h, layer);
+    const char *declared = dynamic_buffer_data(layer);
+    ASSERT_TRUE(strstr(declared, "streaming tail") != NULL);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_TRUE(tui_textinput_visible_rows(nm_chat_app_textinput(h->app)) >= 1);
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
+    /* A spinner glyph is in the row, painted in its own color: the
      * 16-color tier's bright green (this harness pins the tier). */
-    char *dot = span_bytes(tui_color_ansi(10), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, dot) != NULL);
-    free(dot);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10)));
+    /* The live region took rows and the input is below them: the
+     * declared cursor sits past the tail's rows. */
+    ASSERT_TRUE(v.cursor.row >= 2);
+    dynamic_buffer_destroy(layer);
 
     /* The tail is live-region content: nothing has committed to the
      * transcript since the turn began. This is a real state assertion
@@ -2239,8 +2074,7 @@ typedef struct
     const char *out;            /* `↓<out> ` field, NULL when absent */
     const char *rate;           /* `⚡<pct> ` field, NULL when absent */
     int tier;                   /* 0 at rest, 1 Orange, 2 Red */
-    const char *absent;         /* bytes the frame must NOT carry */
-    const char *frame_has;      /* bytes the frame MUST carry */
+    const char *absent;         /* a status-row text that must be absent */
     const char *const *context; /* `/context` lines, in order */
     const char *context_absent; /* a line `/context` must NOT carry */
 } GaugeStep;
@@ -2324,34 +2158,43 @@ static void gauge_run(const GaugeCase *c)
         }
         NmColorDepth depth = c->truecolor ? NM_COLOR_RGB : NM_COLOR_16;
         if (s->counts) {
-            const char *frame = render_frame(h);
-            char *fields = gauge_bytes(gauge_tier_color(s->tier, depth),
-                                       s->counts, s->out, s->rate, depth);
-            ASSERT_TRUE(strstr(frame, fields) != NULL);
-            /* The three fields are ONE row, and the composer's prompt
-             * opens the row BELOW it — the row after, not "the first row
-             * carrying the glyph": a turn's transcript carries its own
-             * echo of it. */
-            char *prompt = span_bytes(nm_color_prompt(depth), "\xe2\x9d\xaf ");
-            FrameRows rows = frame_rows(frame);
-            int at = frame_row_index(&rows, fields);
-            ASSERT_TRUE(at >= 0 && at + 1 < (int)rows.n);
-            ASSERT_TRUE(strstr(rows.row[at + 1], prompt) != NULL);
-            frame_rows_free(&rows);
-            free(prompt);
-            free(fields);
+            (void)render_frame(h);
+            /* The gauge's three fields, in declaration order: the counts
+             * and the rate carry the tier's colour, the output count its
+             * own (the window is not its fact). */
+            const TuiColor tier_c = gauge_tier_color(s->tier, depth);
+            ASSERT_TRUE(status_has_in(h, s->counts, tier_c));
+            int counts_at = status_index(h, s->counts);
+            int at = counts_at;
+            if (s->out && s->out[0]) {
+                ASSERT_TRUE(status_has_in(h, s->out,
+                                          nm_color_gauge_output(depth)));
+                int out_at = status_index(h, s->out);
+                ASSERT_TRUE(out_at > at);
+                at = out_at;
+            }
+            if (s->rate && s->rate[0]) {
+                ASSERT_TRUE(status_has_in(h, s->rate, tier_c));
+                ASSERT_TRUE(status_index(h, s->rate) > at);
+            }
+            /* The fields are ONE row, and the composer's prompt opens the
+             * row BELOW it: the declared cursor is past the chrome. */
+            DynamicBuffer *b = dynamic_buffer_create(4096);
+            ASSERT_NOT_NULL(b);
+            TuiView v = app_view(h, b);
+            ASSERT_TRUE(v.cursor.row >
+                        tui_statusline_get_height(nm_chat_app_status(h->app)));
             if (s->absent)
-                ASSERT_TRUE(strstr(frame, s->absent) == NULL);
-            if (s->frame_has)
-                ASSERT_TRUE(strstr(frame, s->frame_has) != NULL);
+                ASSERT_FALSE(status_has(h, s->absent));
+            dynamic_buffer_destroy(b);
         }
         for (const char *const *line = s->context; line && *line; line++) {
             harness_submit(h, "/context");
-            ASSERT_TRUE(strstr(harness_read(h), *line) != NULL);
+            ASSERT_TRUE(rec_says(rec(h), *line));
         }
         if (s->context_absent) {
             harness_submit(h, "/context");
-            ASSERT_TRUE(strstr(harness_read(h), s->context_absent) == NULL);
+            ASSERT_FALSE(rec_says(rec(h), s->context_absent));
         }
     }
 }
@@ -2604,12 +2447,11 @@ static const GaugeCase gauge_cases[] = {
                                     { 0 } } },
 
     /* The output marker's colour resolves in the TIER, and the two rows
-     * below are the same canned round on both terminals: a 16-color one
-     * must carry no 24-bit sequence at all, a truecolor one must. That
-     * is the app's decision (the tier it resolved). WHICH colour the
-     * marker carries is the gauge's, asserted a few lines up by
-     * gauge_bytes, which derives the span from nm_color_gauge_output()
-     * — so no palette index or hex is spelled here. */
+     * below are the same canned round on both terminals. The tier
+     * decision is the COLOUR the gauge fields are declared with: the
+     * steps' ns (gauge_tier_color at the harness's depth) compare
+     * field-wise against the piece's foreground, so a 16-color app
+     * declaring an RGB colour fails here — no SGR spelling involved. */
     { .provider = "openrouter",
       .model = "openai/gpt-oss-120b",
       .n_rounds = 1,
@@ -2619,8 +2461,7 @@ static const GaugeCase gauge_cases[] = {
                                       .out = "\xe2\x86\x93"
                                              "5 ",
                                       .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                              "50.0% ",
-                                      .absent = "38;2;" },
+                                              "50.0% " },
                                     { 0 } } },
     { .provider = "openrouter",
       .model = "openai/gpt-oss-120b",
@@ -2632,8 +2473,7 @@ static const GaugeCase gauge_cases[] = {
                                       .out = "\xe2\x86\x93"
                                              "5 ",
                                       .rate = "\xe2\x9a\xa1\xef\xb8\x8e"
-                                              "50.0% ",
-                                      .frame_has = "38;2;" },
+                                              "50.0% " },
                                     { 0 } } },
 };
 
@@ -2656,28 +2496,23 @@ static void test_multiline_input_continuation_aligns_under_prompt(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, TUI_MOD_SHIFT));
     harness_type(h, "world");
 
-    const char *frame = render_frame(h);
+    DynamicBuffer *b = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(b);
+    TuiView v = app_view(h, b);
+    dynamic_buffer_destroy(b);
 
-    /* The status row (gauge + rule) appears exactly once. */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    const char *seed = strstr(frame, gauge);
-    ASSERT_NOT_NULL(seed);
-    ASSERT_TRUE(strstr(seed + 1, gauge) == NULL);
-
-    /* The prompt opens its own row; the continuation row indents by
-     * exactly the prompt's width, so its text aligns under the first
-     * row's text. */
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *cont = span_bytes(nm_color_prompt(NM_COLOR_16), "  ");
-    char row1[512], row2[512];
-    snprintf(row1, sizeof(row1), "%shello", prompt);
-    snprintf(row2, sizeof(row2), "%sworld", cont);
-    ASSERT_TRUE(strstr(frame, row1) != NULL);
-    ASSERT_TRUE(strstr(frame, row2) != NULL);
-
-    free(gauge);
-    free(prompt);
-    free(cont);
+    /* The status row is ONE row however many rows the input takes: it is
+     * chrome about the TURN, not per visual row. */
+    ASSERT_EQ(tui_statusline_get_height(nm_chat_app_status(h->app)), 1);
+    /* The input's own declaration: two rows, the text with its newline,
+     * and the cursor on the second. (Where the continuation row lands
+     * and how it indents are nacre's textinput's.) */
+    ASSERT_EQ(tui_textinput_visible_rows(nm_chat_app_textinput(h->app)), 2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
+                  "hello\nworld");
+    /* The declared cursor is on the input's last row: chrome (1) plus the
+     * input's second row (2), 1-based. */
+    ASSERT_EQ(v.cursor.row, 3);
 }
 
 /* One long prompt row soft-wraps at the terminal width instead of being
@@ -2697,22 +2532,16 @@ static void test_long_prompt_soft_wraps_at_the_terminal_width(void)
 
     ASSERT_EQ(tui_textinput_visible_rows(nm_chat_app_textinput(h->app)), 2);
 
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *cont = span_bytes(nm_color_prompt(NM_COLOR_16), "  ");
-
-    /* The head of the line is on the prompt's own row ... */
-    char row1[256];
-    snprintf(row1, sizeof(row1), "%sxxxxxxxx", prompt);
-    ASSERT_TRUE(strstr(frame, row1) != NULL);
-    /* ... and the wrap point is NOT clipped: it opens a continuation
-     * row, aligned under the prompt's text column. */
-    char row2[256];
-    snprintf(row2, sizeof(row2), "%sMARK", cont);
-    ASSERT_TRUE(strstr(frame, row2) != NULL);
-
-    free(prompt);
-    free(cont);
+    /* The wrap is the textinput's layout, but the DECLARATION is ours:
+     * the whole line is in the buffer, two rows are visible, and the
+     * layer carries the tail — so the wrap point is not clipped. */
+    DynamicBuffer *b = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(b);
+    TuiView v = app_view(h, b);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), line);
+    ASSERT_TRUE(strstr(dynamic_buffer_data(b), "MARK") != NULL);
+    ASSERT_TRUE(v.cursor.row >= 2);
+    dynamic_buffer_destroy(b);
 }
 
 /* A paste taller than the terminal is capped to the rows an inline frame
@@ -2739,17 +2568,21 @@ static void test_tall_paste_is_capped_to_the_screen(void)
     int rows = tui_textinput_visible_rows(nm_chat_app_textinput(h->app));
     ASSERT_EQ(rows, 8);
 
-    const char *frame = render_frame(h);
-    /* The frame itself fits the screen: it paints no more rows than the
-     * terminal has. */
-    FrameRows painted_rows = frame_rows(frame);
-    ASSERT_TRUE(painted_rows.n <= 10);
-    frame_rows_free(&painted_rows);
+    /* The frame itself fits the screen: the declared rows are the status
+     * row plus the input's visible rows (the transcript contributed
+     * none), and the cursor lands inside the terminal's height. */
+    DynamicBuffer *layer = dynamic_buffer_create(4096);
+    ASSERT_NOT_NULL(layer);
+    TuiView v = app_view(h, layer);
+    ASSERT_TRUE(v.cursor.row <= 10);
+    ASSERT_EQ(v.cursor.row,
+              tui_statusline_get_height(nm_chat_app_status(h->app)) + rows);
 
     /* Scrolled to the cursor: the newest lines are painted, the first is
-     * not. */
-    ASSERT_TRUE(strstr(frame, "line 19") != NULL);
-    ASSERT_TRUE(strstr(frame, "line 00") == NULL);
+     * not (the INPUT's own rendered layer, not nacre's frame). */
+    ASSERT_TRUE(strstr(dynamic_buffer_data(layer), "line 19") != NULL);
+    ASSERT_TRUE(strstr(dynamic_buffer_data(layer), "line 00") == NULL);
+    dynamic_buffer_destroy(layer);
 }
 
 /* `auto` follows the terminal's own answer. What is asserted is the
@@ -2878,17 +2711,15 @@ static void test_status_row_carries_the_effort(void)
 
     /* Unset: the segment is present, carrying the default, hollow
      * and muted — not the filled Foreground span a set level gets. */
-    const char *frame = render_frame(h);
-    char *span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7med ");
-    ASSERT_TRUE(strstr(frame, span) != NULL);
-    free(span);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7med ",
+                              nm_color_gauge(NM_COLOR_16)));
 
     ASSERT_EQ(nm_agent_set_effort(agent, "high"), 1);
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
-    span = span_bytes(nm_color_status_identity(NM_COLOR_16), "\xe2\x9c\xa6hi ");
-    ASSERT_TRUE(strstr(frame, span) != NULL);
-    free(span);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa6hi ",
+                              nm_color_status_identity(NM_COLOR_16)));
 
     /* An unlisted level is refused: the value is unchanged. */
     ASSERT_EQ(nm_agent_set_effort(agent, "ultra"), 0); /* not listed here */
@@ -2897,20 +2728,18 @@ static void test_status_row_carries_the_effort(void)
     /* Clearing restores the default on the next frame. */
     ASSERT_EQ(nm_agent_set_effort(agent, NULL), 1);
     tui_runtime_flush(h->rt);
-    frame = render_frame(h);
-    span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7med ");
-    ASSERT_TRUE(strstr(frame, span) != NULL);
-    free(span);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7med ",
+                              nm_color_gauge(NM_COLOR_16)));
 
     harness_free(h);
 
     /* A model with no levels and no default still carries the
      * segment, as `✧-`, hollow and muted like any unset effort. */
     h = harness_new("ollama:local", "test-model", NULL);
-    frame = render_frame(h);
-    span = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_TRUE(strstr(frame, span) != NULL);
-    free(span);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7- ",
+                              nm_color_gauge(NM_COLOR_16)));
 }
 
 /* /effort sets through the agent (validated against the current
@@ -3054,18 +2883,23 @@ static void test_output_marker_role_spellings(void)
 static void test_status_row_paints_no_background(void)
 {
     AppHarness *h16 = harness_new("ollama:local", "test-model", NULL);
-    const char *frame = render_frame(h16);
-    ASSERT_EQ(has_background_sgr(frame), 0);
-    /* And the row is still PAINTED: the chrome, the rule and the
-     * identity are each foreground spans over the canvas. */
-    char *expected = status_row_bytes("-/- \xe2\x9c\xa7- ",
-                                      IDENT("ollama:local", "test-model"));
-    ASSERT_TRUE(strstr(frame, expected) != NULL);
-    free(expected);
+    (void)render_frame(h16); /* the view composes the row */
+    /* No piece asks for a background: the row is foreground over the
+     * canvas. (nacre's encoding of "no background" is nacre's.) */
+    for (size_t i = 0; i < status_pieces(h16); i++)
+        ASSERT_TRUE(color_is(status_piece_bg(h16, i), tui_color_none()));
+    /* And the row is still PAINTED: the gauge, the effort, the rule and
+     * the identity, each in its declared role. */
+    ASSERT_TRUE(status_has(h16, "-/- "));
+    ASSERT_TRUE(status_has(h16, "\xe2\x9c\xa7- "));
+    ASSERT_TRUE(status_has(h16, "\xe2\x94\x80"));
+    ASSERT_TRUE(status_has_in(h16, IDENT("ollama:local", "test-model"),
+                              nm_color_status_identity(NM_COLOR_16)));
 
     AppHarness *h32 = harness_new_rgb("ollama:local", "test-model", NULL);
-    frame = render_frame(h32);
-    ASSERT_EQ(has_background_sgr(frame), 0);
+    (void)render_frame(h32);
+    for (size_t i = 0; i < status_pieces(h32); i++)
+        ASSERT_TRUE(color_is(status_piece_bg(h32, i), tui_color_none()));
 }
 
 /* ---------------------------------------------------------------- */
@@ -3079,11 +2913,9 @@ static void test_status_row_identity_follows_model(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
-    const char *frame = render_frame(h);
-    char *before = span_bytes(nm_color_status_identity(NM_COLOR_16),
-                              " " IDENT("ollama:local", "test-model"));
-    ASSERT_TRUE(strstr(frame, before) != NULL);
-    free(before);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, " " IDENT("ollama:local", "test-model"),
+                              nm_color_status_identity(NM_COLOR_16)));
 
     /* The exact-set form: this test is about the IDENTITY ROW changing,
      * not about catalog membership. (And not a prefix of the old id,
@@ -3091,14 +2923,12 @@ static void test_status_row_identity_follows_model(void)
     harness_submit(h, "/model ! other-model");
     ASSERT_STR_EQ(nm_chat_app_model(h->app), "other-model");
 
-    frame = render_frame(h);
-    char *after = span_bytes(nm_color_status_identity(NM_COLOR_16),
-                             " " IDENT("ollama:local", "other-model"));
-    ASSERT_TRUE(strstr(frame, after) != NULL);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, " " IDENT("ollama:local", "other-model"),
+                              nm_color_status_identity(NM_COLOR_16)));
     /* The old identity is gone (the declarations changed, not just the
      * text inside one of them). */
-    ASSERT_TRUE(strstr(frame, IDENT("ollama:local", "test-model")) == NULL);
-    free(after);
+    ASSERT_FALSE(status_has(h, IDENT("ollama:local", "test-model")));
 }
 
 /* A /provider switch re-resolves the model for the NEW provider: the
@@ -3114,13 +2944,11 @@ static void test_status_row_identity_follows_provider(void)
     harness_submit(h, "/provider ollama:local");
     ASSERT_STR_EQ(nm_chat_app_provider(h->app), "ollama:local");
 
-    const char *frame = render_frame(h);
-    char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16),
-                                " " IDENT("ollama:local", "(no model)"));
-    ASSERT_TRUE(strstr(frame, identity) != NULL);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, " " IDENT("ollama:local", "(no model)"),
+                              nm_color_status_identity(NM_COLOR_16)));
     /* The previous provider's id is nowhere on the row. */
-    ASSERT_TRUE(strstr(frame, IDENT("openrouter", "openai/gpt-oss-120b")) == NULL);
-    free(identity);
+    ASSERT_FALSE(status_has(h, IDENT("openrouter", "openai/gpt-oss-120b")));
 
     nm_config_free(cfg);
 }
@@ -3132,11 +2960,9 @@ static void test_status_row_identity_no_model(void)
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
     ASSERT_NULL(nm_chat_app_model(h->app));
 
-    const char *frame = render_frame(h);
-    char *identity = span_bytes(nm_color_status_identity(NM_COLOR_16),
-                                " " IDENT("ollama:local", "(no model)"));
-    ASSERT_TRUE(strstr(frame, identity) != NULL);
-    free(identity);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, " " IDENT("ollama:local", "(no model)"),
+                              nm_color_status_identity(NM_COLOR_16)));
 
     /* The label seam is the same spelling the notices use. */
     ASSERT_STR_EQ(nm_chat_app_model_label(h->app), "(no model)");
@@ -3157,24 +2983,26 @@ static void test_status_row_identity_elides_on_narrow_terminal(void)
     tui_runtime_send(h->rt, tui_msg_window_size(46, 24));
     tui_runtime_flush(h->rt);
 
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-
-    /* The gauge is untouched (its own span, at full text). */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(row, gauge) != NULL);
-    free(gauge);
-    /* The rule survives (at least one column) ... */
-    ASSERT_TRUE(strstr(row, "\xe2\x94\x80") != NULL);
-    /* ... and the identity is merely shortened: its head is still
-     * painted and the cut is marked, so the row still says whose budget
-     * this is. */
-    ASSERT_TRUE(strstr(row, "openrouter") != NULL);
-    ASSERT_TRUE(strstr(row, "\xe2\x80\xa6") != NULL);
-    free(prompt);
-    free(row);
+    (void)render_frame(h);
+    /* The gauge is declared FIXED (priority 0) and the identity is the
+     * row's only shrinkable segment — compose_status' declaration order,
+     * not nacre's cut arithmetic. */
+    const TuiSegment *gauge = status_seg_find(h, "-/- ");
+    const TuiSegment *rule = status_seg_find(h, "\xe2\x94\x80");
+    const TuiSegment *ident = status_seg_find(h, "openrouter");
+    ASSERT_NOT_NULL(gauge);
+    ASSERT_NOT_NULL(rule);
+    ASSERT_NOT_NULL(ident);
+    ASSERT_EQ(gauge->priority, 0);   /* the chrome: never shrunk */
+    ASSERT_EQ(rule->priority, 1);    /* the fill gives first */
+    ASSERT_EQ(ident->priority, 2);   /* the identity gives last, never whole */
+    ASSERT_EQ(ident->min_cols, 1);
+    /* ... and the outcome the user sees: the identity is shortened with
+     * the cut marked, so the row still says whose budget this is. */
+    ASSERT_TRUE(status_has(h, "openrouter"));
+    ASSERT_TRUE(status_has(h, "\xe2\x80\xa6"));
+    /* The rule survives (at least one column). */
+    ASSERT_TRUE(status_has(h, "\xe2\x94\x80"));
 }
 
 /* Narrower still: the identity gives everything and is dropped whole,
@@ -3192,22 +3020,13 @@ static void test_status_row_identity_dropped_when_short(void)
     tui_runtime_send(h->rt, tui_msg_window_size(7, 24));
     tui_runtime_flush(h->rt);
 
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_TRUE(strstr(row, "openrouter") == NULL);
-    ASSERT_TRUE(strstr(row, "vendor/") == NULL);
-    /* No identity text at all — not even the elided head or the pad. */
-    /* The chrome is whole: the gauge and the effort. */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(row, gauge) != NULL);
-    free(gauge);
-    char *effort = span_bytes(nm_color_gauge(NM_COLOR_16), "\xe2\x9c\xa7- ");
-    ASSERT_TRUE(strstr(row, effort) != NULL);
-    free(effort);
-    free(prompt);
-    free(row);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "openrouter"));
+    ASSERT_FALSE(status_has(h, "vendor/"));
+    /* No identity text at all — not even the elided head or the pad.
+     * The chrome is whole: the gauge and the effort are still declared. */
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
+    ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7- ", nm_color_gauge(NM_COLOR_16)));
 }
 
 /* The credit cluster's per-provider DATA: the same gesture (one provider
@@ -3236,22 +3055,16 @@ static void credit_ladder_run(const CreditLadderCase *c)
         cr->brackets[i] = c->br[i];
     tui_runtime_flush(h->rt);
 
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
+    (void)render_frame(h);
     TuiColor base = nm_color_credit(NM_COLOR_16);
     TuiColor hot = nm_color_gauge_warn_hot(NM_COLOR_16);
     const TuiColor colors[2] = { c->hot[0] ? hot : base,
                                  c->hot[1] ? hot : base };
-    ASSERT_TRUE(row_has_cells(row, colors, c->cell, (size_t)c->n_cells));
-    if (c->gauge) {
-        char *g = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-        ASSERT_TRUE(strstr(row, g) != NULL);
-        free(g);
-    }
-    free(prompt);
-    free(row);
+    ASSERT_TRUE(status_has_in_order(h, colors, c->cell, (size_t)c->n_cells));
+    if (c->gauge)
+        ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
+    if (c->n_cells == 0)
+        ASSERT_FALSE(status_has(h, "$")); /* no cluster at all */
 }
 
 static const CreditLadderCase credit_ladder_cases[] = {
@@ -3366,17 +3179,13 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
     for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
         tui_runtime_send(h->rt, tui_msg_window_size(widths[w], 24));
         tui_runtime_flush(h->rt);
-        const char *frame = tui_runtime_render(h->rt);
-        char *prompt =
-            span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-        char *row = frame_status_row(frame, prompt);
-        ASSERT_NOT_NULL(row);
+        (void)render_frame(h);
 
-        int has_5h = strstr(row, "5h") != NULL;
-        int has_w = strstr(row, "74%\xc2\xb7"
-                                "w") != NULL;
-        int has_mo = strstr(row, "37%\xc2\xb7"
-                                 "mo") != NULL;
+        int has_5h = status_has(h, "5h");
+        int has_w = status_has(h, "74%\xc2\xb7"
+                                  "w");
+        int has_mo = status_has(h, "37%\xc2\xb7"
+                                   "mo");
         switch (widths[w]) {
         case 80:
         case 60:
@@ -3397,8 +3206,6 @@ static void test_status_row_credit_cells_shrink_in_rank_order(void)
             ASSERT_TRUE(!has_5h && !has_w && !has_mo);
             break;
         }
-        free(row);
-        free(prompt);
     }
 }
 
@@ -3425,17 +3232,17 @@ static void test_status_row_credit_nacre_shrink_order(void)
     /* 80 columns: full row with credit cluster */
     tui_runtime_send(h->rt, tui_msg_window_size(80, 24));
     tui_runtime_flush(h->rt);
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
+    (void)render_frame(h);
     TuiColor base = nm_color_credit(NM_COLOR_16);
     const TuiColor two_base[2] = { base, base };
     const char *or_texts[2] = { "$0 ", "100k\xc2\xb7"
                                        "d " };
-    ASSERT_TRUE(row_has_cells(row, two_base, or_texts, 2));
-    free(prompt);
-    free(row);
+    ASSERT_TRUE(status_has_in_order(h, two_base, or_texts, 2));
+    /* The cluster is declared as cells; each is FIXED (priority 0) — the
+     * cluster admits what fits and nacre never half-elides a cell. */
+    const TuiSegment *cell0 = status_seg_find(h, "$0 ");
+    ASSERT_NOT_NULL(cell0);
+    ASSERT_EQ(cell0->priority, 0);
 
     /* Narrow down to 6 columns:
      * Gauge takes 4 cols ("-/- ").
@@ -3444,18 +3251,11 @@ static void test_status_row_credit_nacre_shrink_order(void)
      * Credit cluster (priority 1, min_cols 0) drops whole! */
     tui_runtime_send(h->rt, tui_msg_window_size(6, 24));
     tui_runtime_flush(h->rt);
-    frame = tui_runtime_render(h->rt);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
+    (void)render_frame(h);
     /* Credit cluster was dropped whole */
-    ASSERT_TRUE(strstr(row, "$0") == NULL);
+    ASSERT_FALSE(status_has(h, "$0"));
     /* Gauge is still present */
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(row, gauge) != NULL);
-    free(gauge);
-    free(prompt);
-    free(row);
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
 }
 
 static void test_credits_command_output(void)
@@ -3637,13 +3437,8 @@ static void test_credits_status_refreshes_after_ttl(void)
     ASSERT_EQ(g_credit.n_credits, 1);
     ASSERT_EQ(g_credit.n_key, 1); /* openrouter's two-step chain ran */
 
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_TRUE(strstr(row, "$7.71 ") != NULL);
-    free(row);
-    free(prompt);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "$7.71 "));
 
     /* Ten minutes later — well past the 300000 ms default — a second
      * turn completes. Its round folds nothing but still carries a 200,
@@ -3660,14 +3455,9 @@ static void test_credits_status_refreshes_after_ttl(void)
     ASSERT_EQ(g_credit.n_credits, 2);
     ASSERT_EQ(g_credit.n_key, 2);
     ASSERT_EQ(g_credit.n_chat, 2); /* one POST per turn, nothing else routed */
-    frame = render_frame(h);
-    prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_TRUE(strstr(row, "$5 ") != NULL);
-    ASSERT_TRUE(strstr(row, "$7.71 ") == NULL);
-    free(row);
-    free(prompt);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "$5 "));
+    ASSERT_FALSE(status_has(h, "$7.71 "));
     credit_route_stop(ts);
 }
 
@@ -3783,13 +3573,8 @@ static void test_credits_idle_refresh_updates_the_bar_while_idle(void)
     ASSERT_EQ(g_credit.n_credits, 1);
     ASSERT_EQ(g_credit.n_key, 1);
     ASSERT_EQ(g_credit.n_chat, 0);
-    const char *frame = render_frame(h);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    char *row = frame_status_row(frame, prompt);
-    ASSERT_NOT_NULL(row);
-    ASSERT_TRUE(strstr(row, "$5 ") != NULL);
-    free(row);
-    free(prompt);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "$5 "));
     /* The landed fetch re-arms the next window a full TTL out: a due
      * deadline never survives its own tick, so the loop cannot spin. */
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), 300000);
@@ -3883,10 +3668,11 @@ static void test_status_row_cursor_lands_on_the_input_row(void)
     ASSERT_EQ(v.cursor.col, 6);
 
     /* And the message it needs to say: the cursor is on the row that
-     * holds the FIRST line, not the last — the second input row is the
-     * one below it. */
-    const char *frame = render_frame(h);
-    ASSERT_TRUE(frame_row_follows(frame, "one", "two"));
+     * holds the FIRST line, not the last — the input reports two rows,
+     * the first of them the one the cursor sits on. */
+    ASSERT_EQ(tui_textinput_visible_rows(nm_chat_app_textinput(h->app)), 2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
+                  "one\ntwo");
 }
 
 /* While a turn is in flight the input row is still there and still
@@ -3907,8 +3693,15 @@ static void test_busy_input_gathers_type_ahead(void)
     /* Keys edit the buffer mid-turn. */
     harness_type(h, "next");
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "next");
-    const char *frame = render_frame(h);
-    ASSERT_TRUE(strstr(frame, "next") != NULL); /* painted in the input row */
+    /* The typed text is the input's own state, and the view paints it
+     * (the composer's layer, not a frame scan). */
+    {
+        DynamicBuffer *b = dynamic_buffer_create(4096);
+        ASSERT_NOT_NULL(b);
+        (void)app_view(h, b);
+        ASSERT_TRUE(strstr(dynamic_buffer_data(b), "next") != NULL);
+        dynamic_buffer_destroy(b);
+    }
 
     /* Enter is a silent no-op: no second turn starts, the text stays. */
     harness_enter(h);
@@ -4569,14 +4362,10 @@ static void test_tool_runs_async_and_spinner_ticks(void)
      * it doing" readout (the dot streams, the stars execute), so no
      * label follows it. The gauge is still the row's landmark. */
     nm_chat_app_tick(h->app);
-    const char *frame = render_frame(h);
-    ASSERT_TRUE(strstr(frame, "executing") == NULL);
-    char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
-    char *gauge = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(frame, glyph) != NULL);
-    ASSERT_TRUE(strstr(frame, gauge) != NULL);
-    free(glyph);
-    free(gauge);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "executing"));
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(11)));
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
 
     /* And the turn completes, with the command output committed. The
      * panel is the record's: the plan rows first, then one TOOL_ROW per
@@ -4586,7 +4375,8 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
     NmTranscript *t = rec(h);
     ASSERT_TRUE(rec_says(t, "hi-cmd"));
-    ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "cmd: sleep 0.3; echo hi-cmd"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "run_command"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "cmd: sleep 0.3; echo hi-cmd"));
     /* Every row's text starts in the same column: the first row is the
      * elbow's, and the status line — which the transcript used to leave
      * out — then the body under "Output:", indented by exactly the
@@ -4768,10 +4558,8 @@ static void test_search_tool_yields_to_the_loop(void)
      * deadline is far away), it only animates. */
     nm_chat_app_tick(h->app);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
-    const char *frame = render_frame(h);
-    char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, glyph) != NULL);
-    free(glyph);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(11)));
 
     /* And the turn completes, with the hit in the tool result. */
     ASSERT_EQ(harness_drive(h, 2000), 0);
@@ -5269,24 +5057,23 @@ static void test_tab_on_slash_prefix_opens_commands_popup(void)
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_TAB, 0, 0));
     tui_runtime_flush(h->rt);
 
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "/model") != NULL);
-    ASSERT_TRUE(strstr(frame, "/provider") != NULL);
+    /* The popup's declared items are the command set. */
+    ASSERT_TRUE(popup_has(h, "/model"));
+    ASSERT_TRUE(popup_has(h, "/provider"));
     /* The process-job commands are in the completion set too. */
-    ASSERT_TRUE(strstr(frame, "/ps") != NULL);
-    ASSERT_TRUE(strstr(frame, "/kill") != NULL);
+    ASSERT_TRUE(popup_has(h, "/ps"));
+    ASSERT_TRUE(popup_has(h, "/kill"));
     /* And the context gauge's on-demand breakdown. */
-    ASSERT_TRUE(strstr(frame, "/context") != NULL);
+    ASSERT_TRUE(popup_has(h, "/context"));
     /* The retired plurals are gone from the completion set. */
-    ASSERT_TRUE(strstr(frame, "/models") == NULL);
-    ASSERT_TRUE(strstr(frame, "/providers") == NULL);
+    ASSERT_FALSE(popup_has(h, "/models"));
+    ASSERT_FALSE(popup_has(h, "/providers"));
     /* The input text is unchanged (several matches: popup, no insert). */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "/");
 
     /* Escape dismisses the popup. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
-    frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "/model") == NULL);
+    ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
 }
 
 static void test_tab_single_match_inserts_completion(void)
@@ -5300,8 +5087,7 @@ static void test_tab_single_match_inserts_completion(void)
 
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "/help");
     /* No popup for a unique match. */
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "/models") == NULL);
+    ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
 }
 
 static void test_tab_on_plain_word_is_a_noop(void)
@@ -5326,21 +5112,18 @@ static void test_tab_on_plain_word_is_a_noop(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 }
 
-/* Count TRANSCRIPT occurrences of a completed line in the harness's
- * raw byte stream. The stream legitimately contains the same words as
- * live-region frame rows (the raw file keeps them); a transcript
- * line's signature is `text\r\n` NOT
- * followed by an EL (frame rows are `\r\n`-separated and each row
- * ends before an `\x1b[K`). This is the file-level stand-in for
- * "count on the rendered screen", per the bug report's review. */
-/* Count transcript lines matching `line`, ignoring SGR styling around
- * the matched text (the renderer now styles rows). A match is a
- * transcript line when, after the needle, only SGR bytes remain before
- * the row's separator (FRAME_ROW_SEP: the commit pass frames a committed
- * row with it) and the next bytes are not a row-opening EL — an EL there
- * means the match is a LIVE frame row, not a committed one. Both tokens
- * are the frame grammar's (see FRAME_ERASE); a live row is what the
- * components paint, a committed row is what the commit pass writes. */
+/* THE INTERLOCK THREAD's one byte reader. Everything else in this file
+ * asserts a declaration (the record, the row log, the models); this
+ * counts COMMITTED rows in the raw stream so a hookup failure between
+ * nevermore and nacre — the commit pass no longer writing our rows, or
+ * writing a live one — cannot pass as a green suite. It knows only the
+ * commit pass's own framing: a committed row ends with "\r\n" and the
+ * next byte is not a row-opening EL. There is no screen model here and
+ * there must never be one (the plan's non-goal); nacre's tmux suite owns
+ * what a real terminal finally draws.
+ *
+ * A match is a committed line when, after the needle, only SGR bytes
+ * remain before that separator. */
 static size_t count_transcript_line(const char *hay, const char *line)
 {
     size_t n = 0;
@@ -5356,9 +5139,8 @@ static size_t count_transcript_line(const char *hay, const char *line)
                 break;
             eol = q + 1;
         }
-        if (strncmp(eol, FRAME_ROW_SEP, strlen(FRAME_ROW_SEP)) == 0 &&
-            strncmp(eol + strlen(FRAME_ROW_SEP), FRAME_ERASE,
-                    strlen(FRAME_ERASE)) != 0)
+        if (strncmp(eol, "\r\n", 2) == 0 &&
+            strncmp(eol + 2, "\x1b[K", 3) != 0)
             n++;
         p = eol;
     }
@@ -5429,13 +5211,6 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
     ASSERT_EQ(harness_drive(h, 500), 0);
 
     const char *out = harness_read(h);
-    if (getenv("NM_DUMP_OUT")) {
-        FILE *d = fopen(getenv("NM_DUMP_OUT"), "wb");
-        if (d) {
-            fwrite(out, 1, strlen(out), d);
-            fclose(d);
-        }
-    }
     /* Each completed transcript line appears EXACTLY once in the
      * transcript sense (line-\r\n-terminated, not a frame row). The
      * long line is committed as ONE byte run: nacre no longer bakes a
@@ -5487,32 +5262,6 @@ static void test_streaming_multiline_no_duplicate_transcript(void)
  * streams reasoning first (making the old guard true), then content
  * whose unlabeled fence body line is split across deltas, and asserts
  * the line survives as ONE row. */
-/* Does `frag` reach the transcript as an APPEND to the row it
- * continues? nacre's extend path writes
- *   ESC [ 1 A  CR  ESC [ <digits> C  <text>
- * with the text IMMEDIATELY after the cursor-forward. The bug inserted
- * a row break between them (a spurious transcript_close_row), so the
- * fragment landed on the NEXT row as its own CRLF-framed line:
- *   ESC [ 1 A  CR  ESC [ <digits> C  CRLF  <text>
- * So: an extension is the cursor move directly followed by the
- * fragment; the row-break form is the bug. */
-static int fragment_extends_row(const char *hay, const char *frag)
-{
-    const char *p = hay;
-    while ((p = strstr(p, "\x1b[1A\r\x1b[")) != NULL) {
-        const char *d = p + 7; /* past ESC[1A CR ESC[ */
-        while (*d >= '0' && *d <= '9')
-            d++;
-        if (*d != 'C') {
-            p++;
-            continue;
-        }
-        if (strncmp(d + 1, frag, strlen(frag)) == 0)
-            return 1;
-        p++;
-    }
-    return 0;
-}
 
 static void test_fence_line_not_split_by_reasoning_stream_end(void)
 {
@@ -5540,6 +5289,12 @@ static void test_fence_line_not_split_by_reasoning_stream_end(void)
         tui_runtime_flush(h->rt);
     }
 
+    /* The bug's signature: each fragment became its own committed ROW,
+     * so the fence body read as never / more / " -" / p... The witness is
+     * the committed bytes (the interlock reader): the whole line lands
+     * ONCE, and no fragment lands as a line of its own. The record
+     * coalesced the deltas into ONE content run carrying the fence: the
+     * row never closed under it. */
     const char *out = harness_read(h);
     if (getenv("NM_DUMP_OUT")) {
         FILE *d = fopen(getenv("NM_DUMP_OUT"), "wb");
@@ -5548,17 +5303,14 @@ static void test_fence_line_not_split_by_reasoning_stream_end(void)
             fclose(d);
         }
     }
-    /* The bug's signature: each fragment became its own CRLF-framed
-     * transcript row, so the fence body reads as "```\r\nnever\r\nmore
-     * \r\n -\r\np...". A correct run keeps the row open across deltas:
-     * the FIRST fragment ends the opener's row, and every later one is
-     * appended to the growing row (the extend path). */
+    /* The bug's signature in the committed bytes: a fragment that ended
+     * its own row. (This is one of the interlock reader's raw
+     * assertions — the split is a fact about the rows nacre wrote, and
+     * the record below states the same claim at the declaration level.) */
     ASSERT_TRUE(strstr(out, "```\r\nnever\r\nmore") == NULL);
-    ASSERT_TRUE(fragment_extends_row(out, "more"));
-    ASSERT_TRUE(fragment_extends_row(out, " -"));
-    ASSERT_TRUE(fragment_extends_row(out, "p"));
-    ASSERT_TRUE(fragment_extends_row(out, " open"));
-    ASSERT_TRUE(fragment_extends_row(out, "code"));
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN,
+                              "```\nnevermore -p opencode:go -m "
+                              "deepseek-v4.1-flash\n```"));
 }
 
 /* The D10 echo guard: submit finalizes LIVE blocks and does NOT echo
@@ -6282,14 +6034,14 @@ static void test_model_popup_does_not_block_on_a_wire_catalog(void)
     harness_submit(h, "/model");
     /* /model returned WITHOUT the popup: the fetch is in flight and the
      * UI is live (the note, not a frozen frame). */
-    ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "GPT Astra") == NULL);
+    ASSERT_TRUE(rec_says(rec(h), "loading the openrouter"));
+    ASSERT_FALSE(popup_has(h, "GPT Astra"));
 
     /* A few event-loop turns: the connect lands and the request goes
      * out. Still nothing to show. */
     for (int i = 0; i < 5 && app_waiting(h->app); i++)
         harness_event_once(h, 10);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "GPT Astra") == NULL);
+    ASSERT_FALSE(popup_has(h, "GPT Astra"));
 
     /* The peer never answers: the fetch's own INACTIVITY budget (5 s
      * of silence on the fake clock) ends it, and the popup opens with
@@ -6298,10 +6050,9 @@ static void test_model_popup_does_not_block_on_a_wire_catalog(void)
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
     ASSERT_EQ(harness_pump_catalog(h, 50), 0);
-    ASSERT_TRUE(strstr(harness_read(h),
-                       "could not load the live openrouter catalog") != NULL);
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "aion-labs/aion-2.0") != NULL);
+    ASSERT_TRUE(rec_says(rec(h),
+                         "could not load the live openrouter catalog"));
+    ASSERT_TRUE(popup_has(h, "aion-labs/aion-2.0"));
 
     harness_free(h);
     close(lfd);
@@ -6344,13 +6095,14 @@ static void test_model_popup_landing_is_one_dispatch_and_one_paint(void)
      * A landing that woke instead of completing inside the dispatch
      * would fail this — the wake only schedules a later paint, it does
      * not make the model whole. */
-    const char *frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "aion-labs/aion-2.0") != NULL);
+    (void)render_frame(h);
+    ASSERT_TRUE(popup_has(h, "aion-labs/aion-2.0"));
 
     tui_runtime_flush(h->rt);
-    ASSERT_TRUE(strstr(harness_read(h),
-                       "could not load the live openrouter catalog") != NULL);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "aion-labs/aion-2.0") != NULL);
+    ASSERT_TRUE(rec_says(rec(h),
+                         "could not load the live openrouter catalog"));
+    (void)render_frame(h);
+    ASSERT_TRUE(popup_has(h, "aion-labs/aion-2.0"));
 
     harness_free(h);
     close(lfd);
@@ -6456,28 +6208,26 @@ static void test_startup_warm_fills_the_gauge_without_a_popup(void)
 
     /* Cold: the static fallback does not carry the id, so the limit is
      * honestly unknown. */
-    char *cold = span_bytes(nm_color_gauge(NM_COLOR_16), "-/- ");
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), cold) != NULL);
-    free(cold);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
 
     /* main.c's call, verbatim (the harness sets the endpoint after the
      * runtime, so the warm is explicit here as it is there). */
     nm_chat_app_warm_catalog(h->app);
 
     /* In flight and still silent: no popup, no line. */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "Wire Only") == NULL);
-    ASSERT_TRUE(strstr(harness_read(h), "catalog") == NULL);
+    ASSERT_FALSE(popup_has(h, "Wire Only"));
+    ASSERT_FALSE(rec_says(rec(h), "catalog"));
 
     /* It lands and fills the cache: the gauge resolves the new row on
      * the spot. */
     ASSERT_EQ(harness_pump_catalog(h, 50), 0);
-    char *warm = span_bytes(nm_color_gauge(NM_COLOR_16), "-/1M ");
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), warm) != NULL);
-    free(warm);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "-/1M ", nm_color_gauge(NM_COLOR_16)));
 
     /* Still nothing said, and still no popup: the fetch is the gauge's. */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "Wire Only") == NULL);
-    ASSERT_TRUE(strstr(harness_read(h), "catalog") == NULL);
+    ASSERT_FALSE(popup_has(h, "Wire Only"));
+    ASSERT_FALSE(rec_says(rec(h), "catalog"));
 
     /* A second warm is a no-op (the catalog is cached; nothing
      * refetches). */
@@ -6674,9 +6424,9 @@ static void test_catalog_fetch_deadline_does_not_bound_the_connect(void)
 
     /* Still in flight: the deadline did not fire (no note, no popup —
      * the note and the built-in list are what a FAILED fetch opens). */
-    ASSERT_TRUE(strstr(harness_read(h),
-                       "could not load the live ollama:cloud catalog") == NULL);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "GPT OSS 120b") == NULL);
+    ASSERT_FALSE(rec_says(rec(h),
+                          "could not load the live ollama:cloud catalog"));
+    ASSERT_FALSE(popup_has(h, "GPT OSS 120b"));
 
     nm_config_free(cfg);
     harness_free(h);
@@ -6761,9 +6511,9 @@ static void test_catalog_fetch_budget_is_idle_not_total(void)
      * the held socket, and the fetch lands. */
     nm_ts_reply_override(ts, slow_catalog_body + half);
     ASSERT_EQ(harness_pump_catalog(h, 2000), 0);
-    ASSERT_TRUE(strstr(harness_read(h),
-                       "could not load the live opencode:go") == NULL);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "glm-5.3") != NULL);
+    ASSERT_FALSE(rec_says(rec(h),
+                          "could not load the live opencode:go"));
+    ASSERT_TRUE(popup_has(h, "glm-5.3"));
 }
 
 /* /config lists the provider-scoped keys that are set, after the plain
@@ -7719,11 +7469,9 @@ static void test_exec_command_spinner_tier(void)
      * animates, in the star style — a rotating glyph in the star set's
      * yellow, and no label beside it. */
     nm_chat_app_tick(h->app);
-    const char *frame = render_frame(h);
-    char *glyph = span_bytes(tui_color_ansi(11), "\xc2\xb7 ");
-    ASSERT_TRUE(strstr(frame, glyph) != NULL);
-    free(glyph);
-    ASSERT_TRUE(strstr(frame, "executing") == NULL);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(11)));
+    ASSERT_FALSE(status_has(h, "executing"));
 
     /* The window stays open on a silent child; interrupting the turn
      * returns the UI to idle and LEAVES THE JOB ALIVE (P3's whole
@@ -8752,7 +8500,7 @@ static const PickerCase picker_cases[] = {
     { .provider = "ollama:cloud",
       .model = "gpt-oss:20b",
       .query = "gpt-oss:120",
-      .present = { "gpt-oss:120b", "\"gpt-oss:120\"" },
+      .present = { "gpt-oss:120b" },
       .absent = { "gemma4:31b" },
       .escape = 1 },
 
@@ -8800,7 +8548,7 @@ static const PickerCase picker_cases[] = {
       .model = "gpt-oss:20b",
       .cmd = "/provider",
       .query = "openr",
-      .present = { "openrouter", "\"openr\"" },
+      .present = { "openrouter" },
       .compose = "/provider openrouter",
       .applied_provider = "openrouter" },
 
@@ -8889,11 +8637,14 @@ static const PickerCase picker_cases[] = {
       .model = "deepseek-v4.1-flash",
       .present = { "🔧️" } },
 
-    /* cap:vision keeps the active vision model and drops the image
-     * generator. */
+    /* cap:vision keeps the active vision model and drops a TEXT-ONLY
+     * one. (The image generator is a vision model too — its 👀 badge
+     * says so — and it therefore passes the filter; the old whole-frame
+     * assertion only saw it as absent because the rendered popup shows a
+     * window of rows.) */
     { .query = "cap:vision",
       .present = { PICKER_ACTIVE },
-      .absent = { "google/gemini-3.1-flash-lite-image" } },
+      .absent = { "meta-llama/llama-3.3-70b-instruct" } },
 
     /* An unknown capability is refused with the vocabulary, never a
      * silent id query. */
@@ -8906,11 +8657,12 @@ static const PickerCase picker_cases[] = {
     { .query = "@bogus", .note = "cap:vision, cap:image, cap:tools" },
 
     /* Grammar v2: `tag:NAME` filters by the entry's tags (the tag is
-     * stored lowercase); Enter composes the bare id. */
+     * stored lowercase); Enter composes the bare id. A text-only model
+     * is what the tag drops (the image generator carries 👀, so it is a
+     * vision model and stays). */
     { .query = "tag:VISION",
       .present = { PICKER_ACTIVE },
-      .absent = { "google/gemini-3.1-flash-lite-image",
-                  "meta-llama/llama-3.3-70b-instruct" },
+      .absent = { "meta-llama/llama-3.3-70b-instruct" },
       .compose = "/model ~openai/gpt-astra-latest" },
 
     /* `ctx:<op>N` bounds the context window (k/M suffix): >1M keeps
@@ -8974,24 +8726,28 @@ static void test_model_picker_table(void)
         snprintf(line, sizeof(line), "%s%s%s", cmd, q[0] ? " " : "", q);
         harness_submit(h, line);
 
-        const char *frame = render_frame(h);
-        for (int j = 0; j < 10 && c->present[j]; j++)
-            PICKER_CASE(strstr(frame, c->present[j]) != NULL,
-                        "present substring missing");
-        for (int j = 0; j < 6 && c->absent[j]; j++)
-            PICKER_CASE(strstr(frame, c->absent[j]) == NULL,
-                        "absent substring present");
-        if (c->popup_absent[0]) {
-            char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16),
-                                      "\xe2\x9d\xaf ");
-            const char *popup = frame_popup(frame, prompt);
+        (void)render_frame(h);
+        /* The picker's rows are the popup's DECLARED view: the item text
+         * and the metadata column, filtered by the query we set. */
+        if (c->present[0] || c->absent[0] || c->popup_absent[0]) {
+            TuiListPopup *p = popup_model(h);
+            /* A present row implies the popup; an absence-only case (a
+             * note instead of a list) is satisfied by no popup at all. */
+            PICKER_CASE(!c->present[0] ||
+                            (p != NULL && tui_list_popup_is_visible(p)),
+                        "the popup is not open");
+            for (int j = 0; j < 10 && c->present[j]; j++)
+                PICKER_CASE(popup_has(h, c->present[j]),
+                            "present row missing");
+            for (int j = 0; j < 6 && c->absent[j]; j++)
+                PICKER_CASE(!popup_has(h, c->absent[j]),
+                            "absent row present");
             for (int j = 0; j < 2 && c->popup_absent[j]; j++)
-                PICKER_CASE(strstr(popup, c->popup_absent[j]) == NULL,
+                PICKER_CASE(!popup_has(h, c->popup_absent[j]),
                             "active row leaked into the list");
-            free(prompt);
         }
         if (c->note) {
-            PICKER_CASE(strstr(harness_read(h), c->note) != NULL,
+            PICKER_CASE(rec_says(rec(h), c->note),
                         "refusal note missing");
             PICKER_CASE(strcmp(nm_chat_app_model(h->app), model) == 0,
                         "refusal moved the model");
@@ -9057,8 +8813,8 @@ static void test_model_picker_table(void)
                                c->provider_after) == 0,
                         "the provider was not switched");
         for (int j = 0; j < 10 && c->transcript[j]; j++)
-            PICKER_CASE(strstr(harness_read(h), c->transcript[j]) != NULL,
-                        "transcript substring missing");
+            PICKER_CASE(rec_says(rec(h), c->transcript[j]),
+                        "transcript entry missing");
         PICKER_CASE(nm_chat_app_state(h->app) == NM_AGENT_IDLE,
                     "the command left the turn running");
         harness_free(h);
@@ -9120,24 +8876,21 @@ static void test_model_picker_sees_past_the_old_row_cap(void)
      * starts the fetch and returns, so pump the event loop until the
      * popup lands. */
     harness_submit(h, "/model cap:image");
-    ASSERT_TRUE(strstr(harness_read(h), "loading the openrouter") != NULL);
+    ASSERT_TRUE(rec_says(rec(h), "loading the openrouter"));
     ASSERT_EQ(harness_pump_catalog(h, 2000), 0);
-    const char *frame = tui_runtime_render(h->rt);
-    char *prompt = span_bytes(nm_color_prompt(NM_COLOR_16), "\xe2\x9d\xaf ");
-    const char *popup = frame_popup(frame, prompt);
-    ASSERT_TRUE(strstr(frame, "vendor/deep-image") != NULL);
-    ASSERT_TRUE(strstr(frame, "🖼️") != NULL);
-    /* The active filler is named by the identity block, not listed: the
-     * absence is asserted on the popup region. */
-    ASSERT_TRUE(strstr(popup, "filler-000") == NULL);
-    free(prompt);
+    (void)render_frame(h);
+    /* The row is the popup's DECLARED view: its item text and its
+     * metadata column (the image badge). */
+    ASSERT_TRUE(popup_has(h, "vendor/deep-image"));
+    ASSERT_TRUE(popup_has(h, "🖼️"));
+    /* The active filler is named by the identity block, not listed. */
+    ASSERT_FALSE(popup_has(h, "filler-000"));
 
     /* The unfiltered cut: a plain query must find a deep row too. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
     harness_submit(h, "/model deep");
     ASSERT_EQ(harness_pump_catalog(h, 2000), 0);
-    frame = tui_runtime_render(h->rt);
-    ASSERT_TRUE(strstr(frame, "vendor/deep-image") != NULL);
+    ASSERT_TRUE(popup_has(h, "vendor/deep-image"));
 }
 
 /* The image event may arrive with text already streaming (unobserved
@@ -10111,16 +9864,14 @@ static int mention_run(size_t ci, const MentionCase *c)
             tui_runtime_flush(h->rt);
             break;
         case M_FRAME:
-            MENTION_STEP(strstr(tui_runtime_render(h->rt),
-                                mention_text(fmt, sizeof(fmt), dir, st->arg)) !=
-                             NULL,
-                         "the frame is missing a substring");
+            MENTION_STEP(popup_has(h, mention_text(fmt, sizeof(fmt), dir,
+                                                   st->arg)),
+                         "the popup is missing a substring");
             break;
         case M_NO_FRAME:
-            MENTION_STEP(strstr(tui_runtime_render(h->rt),
-                                mention_text(fmt, sizeof(fmt), dir, st->arg)) ==
-                             NULL,
-                         "the frame carries a substring it must not");
+            MENTION_STEP(!popup_has(h, mention_text(fmt, sizeof(fmt), dir,
+                                                    st->arg)),
+                         "the popup carries a substring it must not");
             break;
         case M_INPUT:
             MENTION_STEP(strcmp(tui_textinput_text(
@@ -10196,11 +9947,11 @@ static void test_mention_submit_sends_a_note(void)
     snprintf(text, sizeof(text), "%s%s", head, tail);
     harness_type(h, head);
     /* The picker is open on the last token so far. */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
+    ASSERT_TRUE(popup_has(h, "pick"));
     /* The tail dot keeps the dotfile listing; its path is the fixture
      * directory, which the note names. */
     harness_type(h, tail);
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), ".hidden") != NULL);
+    ASSERT_TRUE(popup_has(h, ".hidden"));
     /* A user finishing a path dismisses the picker before sending. */
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
     tui_runtime_flush(h->rt);
@@ -10225,7 +9976,7 @@ static void test_mention_submit_sends_a_note(void)
     ASSERT_TRUE(strstr(greq(sc.ts), "<system-reminder>") != NULL);
     ASSERT_TRUE(strstr(harness_read(h), "reminder (mentions)") != NULL);
     /* A send retires the picker. */
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") == NULL);
+    ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
 
     /* History recall needs no mention state: the recalled line is text,
      * so its mentions resolve (underlined) and the picker re-opens on
@@ -10239,7 +9990,7 @@ static void test_mention_submit_sends_a_note(void)
     ASSERT_TRUE(mention_underline_run(tui_runtime_render(h->rt), run, sizeof(run)));
     ASSERT_TRUE(run[0] == '@');
     ASSERT_NOT_NULL(strstr(text, run));
-    ASSERT_TRUE(strstr(tui_runtime_render(h->rt), "pick") != NULL);
+    ASSERT_TRUE(popup_has(h, "pick"));
 }
 
 /* ---------------------------------------------------------------- */

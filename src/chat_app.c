@@ -2720,6 +2720,12 @@ TuiStatusLine *nm_chat_app_status(NmChatApp *app)
     return app ? app->status : NULL;
 }
 
+/* The completion popup: the DECLARATION seam (see chat_app.h). */
+TuiListPopup *nm_chat_app_popup(NmChatApp *app)
+{
+    return app ? app->popup : NULL;
+}
+
 TuiTranscript *nm_chat_app_transcript(NmChatApp *app)
 {
     return app ? app->transcript : NULL;

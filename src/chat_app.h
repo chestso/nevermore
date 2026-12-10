@@ -40,6 +40,7 @@
 #include <stdio.h>
 
 #include <nacre/component.h>
+#include <nacre/components/list_popup.h>
 #include <nacre/components/statusline.h>
 #include <nacre/components/textinput.h>
 #include <nacre/runtime.h>
@@ -221,6 +222,12 @@ TuiTextInput *nm_chat_app_textinput(NmChatApp *app);
  * segments are our declaration, nacre's layout is nacre's. Introspection
  * seam; borrowed, NULL-safe. */
 TuiStatusLine *nm_chat_app_status(NmChatApp *app);
+
+/* The completion popup (nacre's list model, filled from the app's
+ * catalog/command sets). The same DECLARATION seam: a test reads the
+ * popup's items and its filtered view instead of scanning the frame's
+ * popup region. Introspection seam; borrowed, NULL-safe. */
+TuiListPopup *nm_chat_app_popup(NmChatApp *app);
 
 /* The app's streaming transcript (nacre's IR). Introspection/test seam;
  * borrowed, valid while the app lives. */
