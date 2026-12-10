@@ -85,9 +85,17 @@ int nm_transcript_write_markdown(const NmTranscript *t, const char *path,
             break;
         case NM_TR_RUN:
             /* The model's speech: markdown already, written as it
-             * arrived. */
+             * arrived. The entry's own paragraph break is added only
+             * when the model's text did not carry one (a trailing
+             * "\n\n" IS the break). */
             put_line(f, text);
-            fputc('\n', f);
+            {
+                size_t len = strlen(text);
+                int blank = len >= 2 && text[len - 1] == '\n' &&
+                            text[len - 2] == '\n';
+                if (!blank)
+                    fputc('\n', f);
+            }
             break;
         case NM_TR_SYS:
             if (!e->text) {
