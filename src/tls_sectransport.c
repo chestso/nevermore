@@ -59,7 +59,9 @@ typedef struct StCtx
  * wants. */
 static OSStatus st_read(SSLConnectionRef conn, void *data, size_t *len)
 {
-    StCtx *c = conn;
+    /* SecureTransport hands the connection back as the const void* the
+     * app passed to SSLSetConnection — this context IS that object. */
+    StCtx *c = (StCtx *)conn;
     ssize_t n = read(c->fd, data, *len);
     if (n < 0) {
         *len = 0;
@@ -80,7 +82,7 @@ static OSStatus st_read(SSLConnectionRef conn, void *data, size_t *len)
 static OSStatus st_write(SSLConnectionRef conn, const void *data,
                          size_t *len)
 {
-    StCtx *c = conn;
+    StCtx *c = (StCtx *)conn;
     ssize_t n = write(c->fd, data, *len);
     if (n < 0) {
         *len = 0;

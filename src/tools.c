@@ -443,9 +443,15 @@ const char *nm_toolset_to_json(const NmToolset *ts)
             for (size_t i = 0; i < ts->n; i++) {
                 if (!ts->tools[i]->render)
                     continue;
-                k += (size_t)sprintf(key + k, "%s\x01%s\x02",
-                                     wire[i].description,
-                                     wire[i].params_schema);
+                /* klen is the exact sum above, so the room left is
+                 * never short; snprintf is still what bounds it. */
+                size_t left = klen + 1 - k;
+                int n = snprintf(key + k, left, "%s\x01%s\x02",
+                                 wire[i].description, wire[i].params_schema);
+                if (n < 0)
+                    break;
+                size_t used = (size_t)n < left ? (size_t)n : left - 1;
+                k += used;
             }
             if (ts->schema_json && ts->render_key_len == k &&
                 memcmp(ts->render_key, key, k) == 0) {

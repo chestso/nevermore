@@ -58,8 +58,11 @@ static int fixture_begin(const char *name)
 #endif
     /* Best effort: a first run has nothing to remove, and cmd.exe's
      * `rmdir /s /q` exits nonzero for that where `rm -rf` exits zero,
-     * so the wipe's status decides nothing — the mkdir below does. */
-    (void)system(cmd);
+     * so the wipe's status decides nothing — the mkdir below does.
+     * Read the status once anyway: glibc marks system()
+     * warn_unused_result, and not every gcc honours a (void) cast. */
+    int wiped = system(cmd);
+    (void)wiped;
     return make_dir(g_root);
 }
 

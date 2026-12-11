@@ -939,7 +939,10 @@ static int rec_blanks_between(NmTranscript *t, size_t a, size_t b)
 
 /* Everything the record says as one string, in append order, one '\n'
  * per entry (a blank row is an empty line). For whole-record claims
- * (a UTF-8 well-formedness read). Caller frees. */
+ * (a UTF-8 well-formedness read). Caller frees. The only claims that
+ * read a whole record are the `/ps` ones, and the process registry is
+ * POSIX-only — hence the guard around the definition. */
+#ifndef _WIN32
 static char *rec_all_text(NmTranscript *t)
 {
     size_t n = nm_transcript_len(t), total = 1;
@@ -958,6 +961,7 @@ static char *rec_all_text(NmTranscript *t)
     out[o] = '\0';
     return out;
 }
+#endif /* !_WIN32 */
 
 /* ---------------------------------------------------------------- */
 /* Config write-back harness                                         */

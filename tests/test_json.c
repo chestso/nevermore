@@ -881,9 +881,10 @@ static void test_json_dump_append_accumulates_and_reuses(void)
     ASSERT_TRUE(nm_json_dump_append(arr, &buf, &len, &cap));
     ASSERT_TRUE(cap >= cap_after_second);
 
-    char *glued = malloc(strlen(d_o) + strlen(d_str) + strlen(d_arr) + 1);
+    size_t glued_cap = strlen(d_o) + strlen(d_str) + strlen(d_arr) + 1;
+    char *glued = malloc(glued_cap);
     ASSERT_NOT_NULL(glued);
-    sprintf(glued, "%s%s%s", d_o, d_str, d_arr);
+    snprintf(glued, glued_cap, "%s%s%s", d_o, d_str, d_arr);
     ASSERT_STR_EQ(buf, glued);
     ASSERT_EQ(len, strlen(glued));
 

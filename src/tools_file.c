@@ -556,8 +556,12 @@ static WriteOutcome write_atomic(const char *path, const void *buf, size_t len,
 #ifndef _WIN32
     if (exists) {
         /* Best effort: restoring another user's ownership needs
-         * privilege, and for our own file it is already right. */
-        (void)fchown(fd, st.st_uid, st.st_gid);
+         * privilege, and for our own file it is already right. The
+         * result is ignored ON PURPOSE, but read at least once: glibc
+         * marks fchown warn_unused_result, and not every gcc honours a
+         * (void) cast for it. */
+        int chowned = fchown(fd, st.st_uid, st.st_gid);
+        (void)chowned;
         /* The target's bits EXACTLY (open's mode argument is masked by
          * umask), and before the first byte — a private file's new
          * content must never sit in a world-readable tmp. A failure
