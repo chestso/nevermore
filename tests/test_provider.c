@@ -1872,7 +1872,13 @@ static void test_opencode_models_static_fallback_per_tier(void)
      * too. */
     ASSERT_EQ(opencode_meta_context(z, zn, "subq-savant-1.4-free"),
               4194304);
-    ASSERT_EQ(opencode_meta_context(z, zn, "tinsel-alpha-free"), 1048576);
+    /* The 2026-12-11 re-probe: `tinsel-alpha-free` is retired and two
+     * ids arrived with metadata the document does not carry. */
+    ASSERT_EQ(opencode_meta_context(z, zn, "tinsel-alpha-free"), -2);
+    ASSERT_EQ(opencode_meta_context(z, zn, "muse-ember-1.1-free"),
+              1048576);
+    ASSERT_EQ(opencode_meta_context(z, zn, "deepseek-v4.1-flash-ultra-fast"),
+              1000000);
     /* Tools: the tier catalog's capabilities.tools.supported is true
      * for EVERY chat row (probed 2026-12-05: 83/83 Zen, 31/31 Go), so
      * the whole tier claims it and the picker badges every row. */
