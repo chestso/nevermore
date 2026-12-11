@@ -209,7 +209,11 @@ jobs:
           # compiles the swept code and then freezes frames at an fd
           # dispatch or a tick; the floor names the version that paints
           # them, which is the intended signal.
-          ref: v0.16.0
+          # v0.16.1 is a warning fix, not an API move: the ANSI16 and
+          # ANSI256 SGR parameter buffers hold any int now, which GCC's
+          # -Wformat-truncation flagged on every build of the v0.16.0
+          # pin. No API or behaviour changes; all three pins carry it.
+          ref: v0.16.1
           path: nacre
           fetch-depth: 0
 
