@@ -3346,8 +3346,10 @@ static void test_run_command_cancel_is_prompt(void)
 static void test_run_command_cancel_kills_the_child(void)
 {
     char *leak = scratch_path("leaked.txt");
+    char *gate = scratch_path("leak-child.go");
     char *pidfile = scratch_path("leak-child.pid");
     remove(leak); /* scratch_dir is per-pid, but be explicit */
+    remove(gate);
     remove(pidfile);
 
     NmToolset *ts = nm_toolset_new_defaults();
@@ -3355,15 +3357,19 @@ static void test_run_command_cancel_kills_the_child(void)
     ASSERT_NOT_NULL(t);
 
     NmJson *jargs = nm_json_new_object();
-    /* The shell writes the marker file only if it survives the cancel;
-     * nm_json_set + nm_json_dump keep the path escaped whatever it
-     * holds. It also records its own pid ($$ IS the group leader: the
-     * spawn execs /bin/sh directly), which is the probe the liveness
-     * check below needs. */
+    /* The shell writes the marker file only if it survives the cancel
+     * AND the test releases the gate: the write point is the test's
+     * decision, never a wall clock the cancel can lose a race to (the
+     * old fixed `sleep 0.5` expired before the cancel on a stalled
+     * ASan runner). nm_json_set + nm_json_dump keep the path escaped
+     * whatever it holds. The shell also records its own pid ($$ IS the
+     * group leader: the spawn execs /bin/sh directly), which is the
+     * probe the liveness check below needs. */
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
-             "printf '%%d\\n' $$ > %s; sleep 0.5; printf 'leaked\\n' > %s",
-             pidfile, leak);
+             "printf '%%d\\n' $$ > %s; while [ ! -e %s ]; do sleep 0.01; "
+             "done; printf 'leaked\\n' > %s",
+             pidfile, gate, leak);
     nm_json_set(jargs, "cmd", nm_json_new_string(cmd));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
@@ -3386,8 +3392,9 @@ static void test_run_command_cancel_kills_the_child(void)
     t->end(e); /* cancel kills the group: shell + descendants */
 
     /* The cancel SIGKILLed the whole group. Once every member is gone
-     * no writer can exist, so the absence check is valid immediately —
-     * this replaces the old "sleep past the write point" (900 ms). */
+     * no writer can exist, so the marker cannot appear; release the
+     * gate anyway, so a survivor (the bug) writes it at once instead
+     * of the check having to snooze past a guessed write point. */
     struct timeval t0, now;
     gettimeofday(&t0, NULL);
     while (group_alive(child)) {
@@ -3398,14 +3405,18 @@ static void test_run_command_cancel_kills_the_child(void)
     }
     ASSERT_FALSE(group_alive(child));
 
-    FILE *g = fopen(leak, "rb");
-    if (g)
-        fclose(g);
-    ASSERT_NULL(g);
+    FILE *g = fopen(gate, "wb");
+    ASSERT_NOT_NULL(g);
+    fclose(g);
+    /* A survivor polls the gate every 10 ms; the marker that must
+     * never come gets its bounded look. */
+    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 250));
 
     remove(pidfile);
+    remove(gate);
     remove(leak);
     free(pidfile);
+    free(gate);
     free(leak);
     nm_toolset_free(ts);
 }
@@ -3417,9 +3428,11 @@ static void test_run_command_cancel_kills_the_child(void)
 static void test_run_command_cancel_kills_the_process_group(void)
 {
     char *up = scratch_path("grand-up.txt");
+    char *gate = scratch_path("grand.go");
     char *leak = scratch_path("leaked-grand.txt");
     char *pidfile = scratch_path("grand.pid");
     remove(up);
+    remove(gate);
     remove(leak);
     remove(pidfile);
 
@@ -3428,16 +3441,21 @@ static void test_run_command_cancel_kills_the_process_group(void)
     ASSERT_NOT_NULL(t);
 
     /* The background grandchild (in the shell's group) announces
-     * itself, then sleeps and writes the leak marker. The announce is
-     * what makes this deterministic: cancelling before the shell forks
-     * would leave no grandchild to detect. The shell records its own
-     * pid ($$ — the group leader) so the liveness probe below is a
-     * positive signal, not a sleep. */
+     * itself, then waits for the test's gate and writes the leak
+     * marker. The announce is what makes this deterministic:
+     * cancelling before the shell forks would leave no grandchild to
+     * detect. The gate makes the WRITE POINT deterministic too: on a
+     * stalled ASan runner the old fixed `sleep 0.4` expired before the
+     * cancel arrived, and the marker it legitimately wrote failed the
+     * absence check (mbedTLS CI job, 2026-12-11). The shell records
+     * its own pid ($$ — the group leader) so the liveness probe below
+     * is a positive signal, not a sleep. */
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
-             "printf '%%d\\n' $$ > %s; sh -c \"printf 'up\\n' > %s; sleep "
-             "0.4; printf 'grand\\n' > %s\" & wait",
-             pidfile, up, leak);
+             "printf '%%d\\n' $$ > %s; sh -c \"printf 'up\\n' > %s; while "
+             "[ ! -e %s ]; do sleep 0.01; done; printf 'grand\\n' > %s\" & "
+             "wait",
+             pidfile, up, gate, leak);
     NmJson *jargs = nm_json_new_object();
     nm_json_set(jargs, "cmd", nm_json_new_string(cmd));
     char *args = nm_json_dump(jargs);
@@ -3469,7 +3487,9 @@ static void test_run_command_cancel_kills_the_process_group(void)
     t->end(e); /* cancel kills the group: shell + grandchild */
 
     /* The group is SIGKILLed; once it is gone no writer can exist, so
-     * the marker's absence is meaningful at once. */
+     * the marker cannot appear. Release the gate anyway: a survivor
+     * (a kill that only reached the shell) writes it at once, which
+     * keeps the detection independent of a guessed write point. */
     struct timeval t0, now;
     gettimeofday(&t0, NULL);
     while (group_alive(leader)) {
@@ -3480,15 +3500,19 @@ static void test_run_command_cancel_kills_the_process_group(void)
     }
     ASSERT_FALSE(group_alive(leader));
 
-    FILE *g = fopen(leak, "rb");
-    if (g)
-        fclose(g);
-    ASSERT_NULL(g);
+    FILE *g = fopen(gate, "wb");
+    ASSERT_NOT_NULL(g);
+    fclose(g);
+    /* The grandchild polls the gate every 10 ms; the marker that must
+     * never come gets its bounded look. */
+    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 250));
 
     remove(up);
+    remove(gate);
     remove(leak);
     remove(pidfile);
     free(up);
+    free(gate);
     free(leak);
     free(pidfile);
     nm_toolset_free(ts);
