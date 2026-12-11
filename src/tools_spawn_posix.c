@@ -46,13 +46,21 @@
  * pipeline's grandchildren die with it. Async-signal-safe only. */
 static volatile sig_atomic_t g_command_pgid;
 
+/* A cancel that arrived while the spawn had not published its group
+ * yet: the handler cannot kill what it does not know, so it records the
+ * request and the spawn path finishes it. Exiting in the handler would
+ * orphan the command — the leak the group kill exists to prevent. */
+static volatile sig_atomic_t g_term_pending;
+
 static void run_command_term(int sig)
 {
     (void)sig;
     pid_t pg = (pid_t)g_command_pgid;
-    if (pg > 0)
+    if (pg > 0) {
         kill(-pg, SIGKILL);
-    _exit(128 + SIGTERM);
+        _exit(128 + SIGTERM);
+    }
+    g_term_pending = 1;
 }
 
 /* Resolve a bare argv[0] through PATH (posix_spawn's own search is not
@@ -387,6 +395,13 @@ static NmToolExec *spawn_begin(const char *const *argv)
         fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
     e->pid = pid;
     g_command_pgid = (sig_atomic_t)pid;
+    if (g_term_pending) {
+        /* The cancel landed between posix_spawn's return and the
+         * publication above. Kill the group here and die the way the
+         * handler would have, so the command cannot outlive us. */
+        kill(-pid, SIGKILL);
+        _exit(128 + SIGTERM);
+    }
     e->fd = fds[0];
     return e;
 }
@@ -616,6 +631,7 @@ static void run_command_end(NmToolExec *e)
         reap_child(e);
     }
     g_command_pgid = 0;
+    g_term_pending = 0;
     free(e->buf);
     free(e);
 }
