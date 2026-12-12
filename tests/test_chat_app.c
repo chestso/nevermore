@@ -57,9 +57,14 @@
 #include "colors.h"
 #include "image_bytes.h"
 #include "proc.h"
-#include "fake_clock.h"     /* nm_test_clock_advance_ms (virtual deadlines) */
-static void reap_all(void); /* RUN_TEST releases what a test left behind */
-#define TEST_AFTER_EACH() reap_all()
+#include "fake_clock.h"            /* nm_test_clock_advance_ms (virtual deadlines) */
+static void reap_all(void);        /* RUN_TEST releases what a test left behind */
+static void unpin_shell_env(void); /* ... and restores the ambient $SHELL */
+#define TEST_AFTER_EACH()  \
+    do {                   \
+        reap_all();        \
+        unpin_shell_env(); \
+    } while (0)
 #include "test_helpers.h"
 #include "test_net_helpers.h"
 #include "net_server.h"
@@ -82,6 +87,37 @@ static void test_unsetenv(const char *name)
 #else
     unsetenv(name);
 #endif
+}
+
+/* The shell tests that spawn never inherit the ambient $SHELL: chat_app
+ * honours it wherever the environment names one, so the box's login shell
+ * would decide WHICH spawn route every `!` run takes — an accident of
+ * whoever launched the binary, not a fact under test. Under wine-on-unix
+ * the routing has teeth: a $SHELL-named native executable loses its
+ * stdout (wine wires it to /dev/null) and comes back without a process
+ * handle, so the run ends silently having written nothing — the zero-take
+ * the record test first recorded as "Windows does not require the bytes".
+ * Unset for the duration of the run, restored by TEST_AFTER_EACH so a
+ * failing assert cannot leak it: the same shape as the COLORTERM pin. */
+static char g_she_saved[256];
+static int g_she_pinned;
+
+static void pin_shell_env(void)
+{
+    const char *she = getenv("SHELL");
+    g_she_pinned = she && *she && strlen(she) < sizeof(g_she_saved);
+    if (g_she_pinned) {
+        snprintf(g_she_saved, sizeof(g_she_saved), "%s", she);
+        test_unsetenv("SHELL");
+    }
+}
+
+static void unpin_shell_env(void)
+{
+    if (g_she_pinned) {
+        test_setenv("SHELL", g_she_saved);
+        g_she_pinned = 0;
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -10136,6 +10172,10 @@ static void test_mention_submit_sends_a_note(void)
 /* The prompt's `!` shell mode (D1-D9), through the nacre model      */
 /* ---------------------------------------------------------------- */
 
+/* Every test here that SPAWNS calls pin_shell_env() first, so the run takes
+ * the platform's default shell instead of whatever $SHELL happens to name
+ * (see pin_shell_env for why the ambient value cannot ride these). */
+
 /* A shell command that says one word, in the shell each platform's
  * default really is (cmd.exe on Windows, /bin/sh elsewhere), and one that
  * outlives any test. */
@@ -10184,6 +10224,7 @@ static int shell_count_substr(const char *hay, const char *needle)
  * lands in the transcript. */
 static void test_shell_line_runs_with_no_model(void)
 {
+    pin_shell_env();
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
     const char *before = harness_read(h);
     int notices = shell_count_substr(before, "no model for provider");
@@ -10238,6 +10279,7 @@ static void test_shell_line_waits_for_a_running_turn(void)
  * marker lands, the prompt keeps what it had, and the app is alive. */
 static void test_shell_escape_stops_the_command(void)
 {
+    pin_shell_env();
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     harness_type(h, "!" SHELL_LONG_CMD);
@@ -10286,6 +10328,7 @@ static void test_shell_mode_off_makes_bang_a_chat_line(void)
  * nowhere in it. */
 static void test_shell_exchange_never_reaches_the_wire(void)
 {
+    pin_shell_env();
     /* The control: two ordinary turns, no shell line. */
     struct ServerScript sc;
     script_init(&sc, 2);
@@ -10616,13 +10659,14 @@ static void test_record_images_and_their_specs(void)
 
 /* The record remembers the shell line and its bytes: the SUBMIT keeps
  * the `!` the user typed, the child's output rides VERBATIM, and the
- * run's block closes with its blank row. On Windows the child's bytes
- * are NOT required: under wine the drain yields nothing (a platform
- * fact this test exposed — the old byte test's "shell-ok" match was the
- * ECHOED line, a false positive), so what is asserted there is exactly
- * what nevermore owns: the user's line and the block's closing row. */
+ * run's block closes with its blank row. The child's bytes are REQUIRED
+ * on every platform: pin_shell_env() takes the ambient $SHELL out of the
+ * spawn decision, so no route can silently drop them — one such route
+ * (a $SHELL-named native exe under wine) is exactly how this test first
+ * recorded the zero-take it now guards against. */
 static void test_record_shell_line_and_output(void)
 {
+    pin_shell_env();
     AppHarness *h = harness_new("ollama:local", NULL, NULL);
 
     harness_type(h, "!" SHELL_SAY("shell-ok"));
@@ -10641,9 +10685,7 @@ static void test_record_shell_line_and_output(void)
     const NmTrEntry *e = rec_at(t, s);
     ASSERT_EQ(e->kind, NM_TR_SUBMIT);
     ASSERT_STR_EQ(rec_txt(e), "!" SHELL_SAY("shell-ok"));
-#ifndef _WIN32
-    int saw_shell = 0; /* read by the POSIX-only assert below */
-#endif
+    int saw_shell = 0; /* read by the assert at the end */
     int saw_blank = 0;
     for (size_t i = s + 1; i < n; i++) {
         e = rec_at(t, i);
@@ -10651,9 +10693,7 @@ static void test_record_shell_line_and_output(void)
             /* the child's own bytes, verbatim — the PTY's own CRLF is
              * the terminal's, so the containment is on the word */
             ASSERT_NOT_NULL(strstr(rec_txt(e), "shell-ok"));
-#ifndef _WIN32
             saw_shell = 1;
-#endif
         } else if (!e->text) {
             saw_blank = 1; /* the block's closing row */
         } else {
@@ -10661,9 +10701,7 @@ static void test_record_shell_line_and_output(void)
         }
     }
     ASSERT_TRUE(saw_blank); /* the block always closes */
-#ifndef _WIN32
     ASSERT_TRUE(saw_shell); /* the child's bytes arrived and were kept */
-#endif
     ASSERT_EQ(nm_transcript_dropped(t), 0u);
 }
 
