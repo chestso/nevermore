@@ -322,8 +322,6 @@ variable says so with an `_MS` suffix.
   proves it), `on`, `off`
 - `color` (default `auto`): `auto`, `16` (ANSI palette) or `rgb` (24-bit);
   `auto` goes by `COLORTERM`, and `rgb` is the escape hatch
-- `spinner_ramp` (default on): the thinking dot breathes `· • ● •`; off holds
-  one `●`
 - `served_notice` (default on): print which upstream served a round and at which
   service tier (`openrouter: served by Azure (flex tier)`), when it carries
   signal — a non-`default` tier, or an upstream that changed. `/context` reports

@@ -663,9 +663,10 @@ static int status_index(AppHarness *h, const char *needle)
 }
 
 /* Index of the first piece whose text IS `text` (pad included), or -1.
- * The glyph checks need this: the identity block legitimately contains
- * the same "· " spelling the spinner glyph uses, so a containment read
- * would find the model id when the dot is dark. */
+ * The glyph checks need this: a containment read answers on ANY piece
+ * that carries the needle somewhere inside it — the identity block's
+ * own "·" separator, another field's trailing pad — so the glyph
+ * assertions demand the piece BE the glyph. */
 static int status_index_exact(AppHarness *h, const char *text)
 {
     for (size_t i = 0; i < status_pieces(h); i++)
@@ -1716,12 +1717,12 @@ static void test_busy_frame_with_empty_tail_has_no_phantom_row(void)
      * STYLE, so there is no label beside it. */
     const TuiColor ansi10 = tui_color_ansi(10);
     const TuiColor gauge_c = nm_color_gauge(NM_COLOR_16);
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", ansi10)); /* · */
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", ansi10)); /* ● */
     ASSERT_TRUE(status_has_in(h, "-/- ", gauge_c));
     ASSERT_TRUE(status_has(h, "\xe2\x9c\xa7- ")); /* ✧- */
     /* The spinner's piece IS the row's first — the busy row's first
      * paint, with no separator ahead of it. */
-    ASSERT_EQ(status_index_exact(h, "\xc2\xb7 "), 0);
+    ASSERT_EQ(status_index_exact(h, "\xe2\x97\x8f "), 0);
     /* No busy label anywhere in the paint: the glyph is the whole
      * activity readout. */
     ASSERT_TRUE(strstr(declared, "thinking") == NULL);
@@ -1784,18 +1785,17 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
     harness_single_step(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
 
-    /* Tick 0: the ramp's first glyph (·) at the pulse's trough (the
-     * terminal background the palette assumes — the dot is fading in
-     * from it). */
+    /* Tick 0: the dot at the pulse's trough (the terminal background
+     * the palette assumes — the dot is fading in from it). */
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
     (void)render_frame(h); /* the view composes the row */
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(40, 42, 54)));
 
-    /* Eight FRAMES on: the peak — the palette's Green #50FA7B, on the
-     * ramp's big dot (step 2 of the ping-pong). A frame is one style
-     * period: the tick steps the animation only when its own clock (the
-     * frame that was shown, not the ask) says the period has elapsed. */
+    /* Eight FRAMES on: the peak — the palette's Green #50FA7B on the
+     * same held ●. A frame is one style period: the tick steps the
+     * animation only when its own clock (the frame that was shown, not
+     * the ask) says the period has elapsed. */
     for (int i = 0; i < 8; i++) {
         nm_test_clock_advance_ms(100);
         nm_chat_app_tick(h->app);
@@ -1846,7 +1846,7 @@ static void test_submit_paints_the_handoff_frame(void)
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
     /* The status row already says thinking, in the pulse's own first
      * frame: the trough the dot fades in from. */
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(40, 42, 54)));
 
     /* And the animation is where a turn's animation starts: the tick
      * that follows paints the same frame, because the handoff read it
@@ -1854,7 +1854,7 @@ static void test_submit_paints_the_handoff_frame(void)
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
     (void)render_frame(h);
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_rgb(40, 42, 54)));
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(40, 42, 54)));
 }
 
 /* The dot on a 16-COLOR terminal: no pulse — the bright ANSI16 green
@@ -1878,7 +1878,7 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
     (void)render_frame(h);
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10)));
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_ansi(10)));
     int lit_cols = status_cols(h);
 
     /* Ten frames on: the dark phase — the glyph's two columns are spaces
@@ -1892,7 +1892,7 @@ static void test_dot_blinks_and_holds_its_column_on_16_colors(void)
     tui_runtime_flush(h->rt);
     (void)render_frame(h);
     ASSERT_TRUE(status_has_in_exact(h, "  ", tui_color_ansi(10)));
-    ASSERT_FALSE(status_has_exact(h, "\xc2\xb7 ")); /* the dot is dark */
+    ASSERT_FALSE(status_has_exact(h, "\xe2\x97\x8f ")); /* the dot is dark */
     /* The row's own layout did not move: the same columns. */
     ASSERT_EQ(status_cols(h), lit_cols);
 
@@ -1924,7 +1924,7 @@ static void test_spinner_clears_when_round_completes(void)
     nm_chat_app_tick(h->app);
     tui_runtime_flush(h->rt);
     (void)render_frame(h);
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10))); /* · */
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_ansi(10))); /* ● */
 
     /* Drive the round to completion. harness_drive steps + flushes but
      * never ticks, so the only thing that can clear the cached glyph is
@@ -1940,7 +1940,7 @@ static void test_spinner_clears_when_round_completes(void)
     ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
     ASSERT_TRUE(status_has_in(h, "\xe2\x9c\xa7- ",
                               nm_color_gauge(NM_COLOR_16)));
-    ASSERT_FALSE(status_has_exact(h, "\xc2\xb7 "));
+    ASSERT_FALSE(status_has_exact(h, "\xe2\x97\x8f "));
     /* ... in the declared order. */
     ASSERT_TRUE(status_index(h, "-/- ") < status_index(h, "\xe2\x9c\xa7- "));
     ASSERT_TRUE(status_index(h, "\xe2\x9c\xa7- ") <
@@ -1949,14 +1949,14 @@ static void test_spinner_clears_when_round_completes(void)
                 status_index(h, IDENT("ollama:local", "test-model")));
 }
 
-/* The ramp glyphs are one display cell each in nacre's width table — the
- * status row's layout and the cursor arithmetic rest on that, and a
- * table change (or a glyph swap for an East-Asian-Wide one) must be
- * caught here rather than as a drifting row. */
+/* The spinner's glyphs are one display cell each in nacre's width
+ * table — the dot's ● and the star set's first · — because the status
+ * row's layout and the cursor arithmetic rest on that, and a table
+ * change (or a glyph swap for an East-Asian-Wide one) must be caught
+ * here rather than as a drifting row. */
 static void test_spinner_glyphs_are_one_cell(void)
 {
     ASSERT_EQ(tui_utf8_display_width("\xe2\x97\x8f"), 1); /* ● U+25CF */
-    ASSERT_EQ(tui_utf8_display_width("\xe2\x80\xa2"), 1); /* • U+2022 */
     ASSERT_EQ(tui_utf8_display_width("\xc2\xb7"), 1);     /* · U+00B7 */
 }
 
@@ -1996,7 +1996,7 @@ static void test_streaming_frame_shows_tail_and_spinner(void)
     ASSERT_TRUE(status_has_in(h, "-/- ", nm_color_gauge(NM_COLOR_16)));
     /* A spinner glyph is in the row, painted in its own color: the
      * 16-color tier's bright green (this harness pins the tier). */
-    ASSERT_TRUE(status_has_in_exact(h, "\xc2\xb7 ", tui_color_ansi(10)));
+    ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_ansi(10)));
     /* The live region took rows and the input is below them: the
      * declared cursor sits past the tail's rows. */
     ASSERT_TRUE(v.cursor.row >= 2);

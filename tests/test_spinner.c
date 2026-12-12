@@ -2,12 +2,12 @@
  *
  * Pure model, no terminal I/O and no nacre: the object contract (one
  * phase per object, a style switch resets it, a stop freezes it), the
- * dot's size ramp and brightness pulse, the 16-color blink, the star
+ * dot's held ● with its brightness pulse, the 16-color blink, the star
  * style's rotation, and the per-style cadence. The color tier is an
  * argument, which is what keeps this binary nacre-free — and therefore
  * running under the Wine pre-flight.
  *
- * The frames asserted here are the STYLE's data (the ramp glyphs, the
+ * The frames asserted here are the STYLE's data (the star set, the
  * green's two ends); the chat_app tests pin that the app paints them.
  */
 
@@ -36,20 +36,23 @@ static NmSpinner *running(NmSpinnerStyleId style)
     return s;
 }
 
-/* The size ramp ping-pongs through its OWN length: three frames become
- * the four-step cycle · • ● • (so the dot breathes instead of jumping
- * back to ·), one step every 4 ticks. */
-static void test_dot_ramp_pingpongs(void)
+/* The dot holds ONE glyph on either tier: ● through the whole breath.
+ * The color carries the animation, and the status row's column never
+ * shifts for it. */
+static void test_dot_holds_one_glyph(void)
 {
     NmSpinner *s = running(NM_SPINNER_PULSE_DOT);
     ASSERT_NOT_NULL(s);
-    static const char *expect[] = { "·", "·", "·", "·", "•", "•",
-                                    "•", "•", "●", "●", "●", "●",
-                                    "•", "•", "•", "•", "·" };
-    for (size_t i = 0; i < sizeof(expect) / sizeof(expect[0]); i++) {
+
+    for (int i = 0; i < 20; i++) {
         NmSpinnerFrame f = nm_spinner_tick(s, NM_COLOR_RGB);
         ASSERT_NOT_NULL(f.glyph);
-        ASSERT_STR_EQ(f.glyph, expect[i]);
+        ASSERT_STR_EQ(f.glyph, "●");
+    }
+    for (int i = 0; i < 20; i++) {
+        NmSpinnerFrame f = nm_spinner_tick(s, NM_COLOR_16);
+        ASSERT_NOT_NULL(f.glyph);
+        ASSERT_STR_EQ(f.glyph, "●");
     }
     nm_spinner_free(s);
 }
@@ -98,8 +101,8 @@ static void test_dot_pulse_rises_to_the_peak_and_falls(void)
 /* The 16-color tier: no pulse (one bright ANSI16 green), a blink
  * instead — lit for one half-period, dark for the next. The dark phase
  * still reports the frame's glyph, because the CALLER holds the column
- * with a space; and the ramp keeps its own clock through it, so the two
- * rhythms never couple. */
+ * with a space; and there is no ramp left to keep its own clock
+ * through it — the glyph never moves. */
 static void test_dot_blinks_on_the_16_color_tier(void)
 {
     NmSpinner *s = running(NM_SPINNER_PULSE_DOT);
@@ -118,47 +121,10 @@ static void test_dot_blinks_on_the_16_color_tier(void)
         ASSERT_NOT_NULL(f.glyph);
     }
 
-    /* 20 ticks in, the ramp is at its own step 5: the 16th..19th tick
-     * showed the first •, so the ramp kept its clock through the dark
-     * phase (a stopped clock would still be showing ·) */
+    /* 20 ticks in and back to lit: the glyph stood still through the
+     * whole dark phase (a stopped animation would report NULL). */
     NmSpinnerFrame f = nm_spinner_tick(s, NM_COLOR_16);
     ASSERT_EQ(f.lit, 1);
-    ASSERT_STR_EQ(f.glyph, "•");
-    nm_spinner_free(s);
-}
-
-/* The ramp-off variant (the config's `spinner_ramp off`): a fixed ●,
- * with the color pulse and the blink behaving exactly as the ramping
- * variant's. */
-static void test_fixed_variant_keeps_the_channels_and_drops_the_ramp(void)
-{
-    NmSpinner *s = running(NM_SPINNER_PULSE_DOT_FIXED);
-    ASSERT_NOT_NULL(s);
-
-    NmSpinnerFrame f = nm_spinner_tick(s, NM_COLOR_RGB);
-    ASSERT_STR_EQ(f.glyph, "●");
-    ASSERT_EQ(f.r, DOT_LOW_R);
-    ASSERT_EQ(f.lit, 1);
-
-    /* the pulse still climbs: 8 ticks later the peak */
-    for (int i = 0; i < 8; i++)
-        f = nm_spinner_tick(s, NM_COLOR_RGB);
-    ASSERT_EQ(f.g, DOT_PEAK_G);
-    ASSERT_STR_EQ(f.glyph, "●"); /* and the glyph never moved */
-
-    /* and the 16-color tier still blinks: tick 9 closes the lit phase
-     * (10..19 dark, 20..29 lit), and the glyph never moved — there is
-     * no ramp in this variant */
-    f = nm_spinner_tick(s, NM_COLOR_16);
-    ASSERT_EQ(f.lit, 1);
-    for (int i = 0; i < 10; i++) {
-        f = nm_spinner_tick(s, NM_COLOR_16);
-        ASSERT_EQ(f.lit, 0);
-    }
-    for (int i = 0; i < 10; i++) {
-        f = nm_spinner_tick(s, NM_COLOR_16);
-        ASSERT_EQ(f.lit, 1);
-    }
     ASSERT_STR_EQ(f.glyph, "●");
     nm_spinner_free(s);
 }
@@ -212,8 +178,8 @@ static void test_stop_freezes_the_phase(void)
     for (int i = 0; i < 5; i++)
         ASSERT_NULL(nm_spinner_tick(s, NM_COLOR_RGB).glyph);
 
-    /* resume at tick 8: the ramp's ● and the pulse's peak — a restart
-     * would show · at the low end */
+    /* resume at tick 8: the pulse's PEAK — a restart would fade in at
+     * the trough, and the glyph stands still through all of it */
     nm_spinner_set_running(s, 1);
     NmSpinnerFrame f = nm_spinner_tick(s, NM_COLOR_RGB);
     ASSERT_STR_EQ(f.glyph, "●");
@@ -231,7 +197,7 @@ static void test_style_switch_resets_the_phase(void)
     ASSERT_NOT_NULL(s);
 
     for (int i = 0; i < 6; i++)
-        nm_spinner_tick(s, NM_COLOR_RGB); /* mid-ramp */
+        nm_spinner_tick(s, NM_COLOR_RGB); /* advance the dot's pulse */
 
     nm_spinner_set_style(s, NM_SPINNER_STARS);
     ASSERT_STR_EQ(nm_spinner_tick(s, NM_COLOR_RGB).glyph, "·");
@@ -256,8 +222,9 @@ static void test_two_objects_do_not_share_state(void)
         nm_spinner_tick(dot, NM_COLOR_RGB);
         nm_spinner_tick(stars, NM_COLOR_RGB);
     }
-    /* each is at its own 5th tick: the dot's first •, the 5th star */
-    ASSERT_STR_EQ(nm_spinner_tick(dot, NM_COLOR_RGB).glyph, "•");
+    /* each is at its own 5th tick: the dot holds ● while it breathes,
+     * the stars are on their 5th frame */
+    ASSERT_STR_EQ(nm_spinner_tick(dot, NM_COLOR_RGB).glyph, "●");
     ASSERT_STR_EQ(nm_spinner_tick(stars, NM_COLOR_RGB).glyph, "✻");
 
     /* stopping one leaves the other running */
@@ -336,10 +303,9 @@ static void test_null_safety(void)
 int main(void)
 {
     printf("test_spinner:\n");
-    RUN_TEST(test_dot_ramp_pingpongs);
+    RUN_TEST(test_dot_holds_one_glyph);
     RUN_TEST(test_dot_pulse_rises_to_the_peak_and_falls);
     RUN_TEST(test_dot_blinks_on_the_16_color_tier);
-    RUN_TEST(test_fixed_variant_keeps_the_channels_and_drops_the_ramp);
     RUN_TEST(test_stars_rotate_without_pulsing_or_blinking);
     RUN_TEST(test_stop_freezes_the_phase);
     RUN_TEST(test_style_switch_resets_the_phase);

@@ -8,12 +8,11 @@
  *
  * The styles, and what each does on which terminal:
  *
- *   - NM_SPINNER_PULSE_DOT: the size ramp (· • ● •) plus, on a
- *     truecolor terminal, a brightness pulse of the green — the dot
- *     fades out of the terminal background into full green and back;
- *     on a 16-color terminal the same dot BLINKS instead.
- *   - NM_SPINNER_PULSE_DOT_FIXED: the same dot with the ramp off (the
- *     config's `spinner_ramp off`): a fixed ●, pulsing or blinking.
+ *   - NM_SPINNER_PULSE_DOT: a single ● — the glyph holds still and
+ *     the COLOR carries the whole animation: on a truecolor terminal a
+ *     brightness pulse of the green (the dot fades out of the terminal
+ *     background into full green and back), on a 16-color terminal the
+ *     same dot BLINKS instead.
  *   - NM_SPINNER_STARS: the star set (· ✢ * ✶ ✻ ✽) rotating — the
  *     rotation is the animation, so it neither pulses nor blinks.
  *
@@ -39,7 +38,6 @@ typedef struct NmSpinner NmSpinner;
 typedef enum
 {
     NM_SPINNER_PULSE_DOT,
-    NM_SPINNER_PULSE_DOT_FIXED,
     NM_SPINNER_STARS
 } NmSpinnerStyleId;
 
@@ -73,8 +71,8 @@ void nm_spinner_set_running(NmSpinner *s, int running);
 
 /* Advance one tick and return this tick's frame. A stopped (or NULL)
  * object returns { .glyph = NULL }. `depth` selects the color tier and
- * with it the animation: RGB pulses the dot, 16-color blinks it. The
- * size ramp, when the style has one, rides BOTH tiers. */
+ * with it the animation: RGB pulses the dot, 16-color blinks it; a
+ * rotating style turns identically on either tier. */
 NmSpinnerFrame nm_spinner_tick(NmSpinner *s, NmColorDepth depth);
 
 /* The frame the animation is ON, without advancing it: the phase's owner

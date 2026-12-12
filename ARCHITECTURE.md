@@ -1241,14 +1241,16 @@ Two halves, one sniffer.
 - **Spinner** (`spinner.{h,c}`): an object owning the phase of one animation,
   while the animation is a const style descriptor. Two spinners share no mutable
   state, and a style switch resets the phase, so a frame index can never outlive
-  the set it indexes. Two animations: the **dot** (`· • ● •` ping-pong;
-  `spinner_ramp` off holds `●`) while the model streams, and the rotating
-  **stars** (`· ✢ * ✶ ✻ ✽`) while a tool runs. On a truecolor terminal the dot's
-  green **pulses** (a 16-point cosine between Dracula's `#282A36` and `#50FA7B`,
-  sampled since the link carries no libm); on a 16-color terminal it **blinks**,
-  with the dark phase declared as spaces so the row never shifts. The tier is
-  passed into the tick, since the model knows nothing of nacre, and the frame
-  comes back by value, so no consumer can lean on pointer identity.
+  the set it indexes. Two animations: the **dot** (a single held `●` — the glyph
+  stands still and the COLOR carries the whole animation; the size ramp that
+  once breathed `· • ● •` was dropped by decision, knob and all) while the model
+  streams, and the rotating **stars** (`· ✢ * ✶ ✻ ✽`) while a tool runs. On a
+  truecolor terminal the dot's green **pulses** (a 16-point cosine between
+  Dracula's `#282A36` and `#50FA7B`, sampled since the link carries no libm); on
+  a 16-color terminal it **blinks**, with the dark phase declared as spaces so
+  the row never shifts. The tier is passed into the tick, since the model knows
+  nothing of nacre, and the frame comes back by value, so no consumer can lean
+  on pointer identity.
 - **The spinner is a timer with its own clock.** It is one entry in the app's
   timer table: `nm_spinner_next_ms` reports the ETA to the next frame, one
   style period after the frame that was actually painted, and

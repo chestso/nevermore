@@ -12,13 +12,6 @@
 
 #include "spinner.h"
 
-/* The dot's size ramp: middle dot, bullet, big dot. The cycle
- * ping-pongs it (· • ● • · …) so the dot breathes rather than jumping
- * back — the arithmetic is in spinner_frame_at. All three are one
- * display cell (nacre's width table: none is in its wide ranges). */
-static const char *const dot_ramp[] = { "·", "•", "●" };
-#define DOT_RAMP_N (sizeof(dot_ramp) / sizeof(dot_ramp[0]))
-
 /* The star set (the Claude Code frames, non-Ghostty array — the
  * portty spinner research records it). Rotation is the animation. */
 static const char *const star_frames[] = { "·", "✢", "*", "✶", "✻", "✽" };
@@ -42,25 +35,20 @@ static const uint8_t pulse_curve[16] = { 0, 10, 37, 79, 128, 176,
  * exists to avoid). */
 typedef struct
 {
-    int tick_ms;             /* the cadence: one tick is one animation step, and
-                                the app's timer deadline while an animation
-                                runs — so this is the one dial that scales
-                                every channel together (the ramp's 4-tick step,
-                                the blink's 10, the pulse's 16) and the size
-                                motion stays in phase with the color at any
-                                speed. 100 ms: the dot breathes over 1.6 s,
-                                half the rate it first shipped at. */
-    const char *const *ramp; /* NULL: a fixed glyph, no size ramp */
-    int n_ramp;
+    int tick_ms;               /* the cadence: one tick is one animation step, and
+                                  the app's timer deadline while an animation
+                                  runs — so this is the one dial that scales
+                                  every channel together (the blink's 10, the
+                                  pulse's 16) at any speed. 100 ms: the dot's
+                                  color breath cycles over 1.6 s, half the
+                                  rate it first shipped at. */
+    const char *const *frames; /* NULL: a fixed glyph, nothing rotates */
+    int n_frames;
     const char *fixed;
-    int ramp_every;  /* ticks per ramp step (the ramp's own clock)  */
-    int pingpong;    /* the ramp breathes (· • ● •) rather than
-                        cycling — a size ramp must, a rotation must
-                        not (a star set that ping-ponged would read
-                        as a stutter, not a rotation)                */
-    int pulses;      /* the brightness pulse applies (RGB tier)     */
-    int blinks;      /* the blink applies (16-color tier)           */
-    int blink_every; /* ticks per blink half-period                 */
+    int frames_every; /* ticks per frame step (the rotation's own clock) */
+    int pulses;       /* the brightness pulse applies (RGB tier)     */
+    int blinks;       /* the blink applies (16-color tier)           */
+    int blink_every;  /* ticks per blink half-period                 */
     struct
     {
         uint8_t r, g, b;
@@ -81,10 +69,7 @@ typedef struct
 static const NmSpinnerStyle styles[] = {
     [NM_SPINNER_PULSE_DOT] = {
         .tick_ms = 100,
-        .ramp = dot_ramp,
-        .n_ramp = (int)DOT_RAMP_N,
-        .ramp_every = 4,
-        .pingpong = 1,
+        .fixed = "●",
         .pulses = 1,
         .blinks = 1,
         .blink_every = 10,
@@ -92,21 +77,11 @@ static const NmSpinnerStyle styles[] = {
         .low = { 40, 42, 54 },
         .ansi16 = 10, /* bright green */
     },
-    [NM_SPINNER_PULSE_DOT_FIXED] = {
-        .tick_ms = 100,
-        .fixed = "●",
-        .pulses = 1,
-        .blinks = 1,
-        .blink_every = 10,
-        .peak = { 80, 250, 123 },
-        .low = { 40, 42, 54 },
-        .ansi16 = 10,
-    },
     [NM_SPINNER_STARS] = {
         .tick_ms = 100,
-        .ramp = star_frames,
-        .n_ramp = (int)STAR_N,
-        .ramp_every = 1,
+        .frames = star_frames,
+        .n_frames = STAR_N,
+        .frames_every = 1,
         /* The rotation IS the animation: a star that also pulsed
          * or blinked would say the same thing three ways. */
         .pulses = 0,
@@ -176,22 +151,15 @@ static NmSpinnerFrame spinner_frame_at(const NmSpinner *s, unsigned t,
     NmSpinnerFrame f = { 0 }; /* glyph NULL: not animating */
     const NmSpinnerStyle *st = &styles[s->style];
 
-    /* The glyph. A ping-ponging ramp breathes through ITS OWN length
-     * (3 frames become the 4-step cycle · • ● •); a rotating set just
-     * advances and wraps. Either way the index is computed from THIS
-     * style's length, so it is in range by construction and a style
-     * switch — which reset the phase — cannot leave a stale one
-     * pointing past a shorter set. */
-    if (st->ramp && st->n_ramp > 0) {
-        int n = st->n_ramp;
-        int step = (int)(t / (unsigned)st->ramp_every);
-        if (st->pingpong) {
-            int cycle = 2 * n - 2;
-            step %= cycle;
-            f.glyph = st->ramp[step < n ? step : cycle - step];
-        } else {
-            f.glyph = st->ramp[step % n];
-        }
+    /* The glyph. A rotating set advances and wraps at its own clock;
+     * a fixed style holds its one glyph (the dot — the color carries
+     * the whole animation for it). Either way the index is computed
+     * from THIS style's length, so it is in range by construction and
+     * a style switch — which reset the phase — cannot leave a stale
+     * one pointing past a shorter set. */
+    if (st->frames && st->n_frames > 0) {
+        int step = (int)(t / (unsigned)st->frames_every);
+        f.glyph = st->frames[step % st->n_frames];
     } else {
         f.glyph = st->fixed;
     }

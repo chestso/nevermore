@@ -50,7 +50,7 @@
 #define NM_CONFIG_VAL  1024
 #define NM_CONFIG_PATH 4096
 
-#define NM_CFG_NKEYS 30
+#define NM_CFG_NKEYS 29
 
 /* The scoped-key pool: `<base>.<provider>` is a family, not a fixed
  * list, and FOUR bases live in it — `model`, `routing`, `tier` and
@@ -205,8 +205,6 @@ static const struct
     { NM_CFG_KEY_COLOR, "NEVERMORE_COLOR", "auto",
       "which color table to paint from",
       "auto|16|rgb (truecolor/ansi fold in)" },
-    { NM_CFG_KEY_SPINNER_RAMP, "NEVERMORE_SPINNER_RAMP", "on",
-      "ramp the spinner with streamed volume", "on|off" },
     /* The served-by line's own key: a terminal-only notice, gated
      * separately. */
     { NM_CFG_KEY_SERVED_NOTICE, "NEVERMORE_SERVED_NOTICE", "on",
@@ -240,8 +238,10 @@ static const struct
     { NM_CFG_KEY_KEEPALIVE_IDLE, "NEVERMORE_KEEPALIVE_IDLE_MS",
       NM_STR(NM_KEEPALIVE_IDLE_MS),
       "keepalive idle time", "milliseconds (off refused)" },
-    /* Appended with the generic tool-worker change; the stable index
-     * list is append-only. */
+    /* Appended with the generic tool-worker change. The indices are
+     * the repo's own (the vocabulary walk, the pinned key_at rows):
+     * config FILES store names, so a removed row only renumbers those
+     * readers — `spinner_ramp`'s drop did exactly that, once. */
     { NM_CFG_KEY_TOOL_TIMEOUT, "NEVERMORE_TOOL_TIMEOUT_MS",
       NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT),
       "the tool worker's ceiling", "milliseconds, or off = no limit" },
@@ -1151,7 +1151,6 @@ static int normalize_value(const char *key, const char *raw, char *out,
     } else if (strcmp(key, NM_CFG_KEY_FAMILY_SKIP) == 0 ||
                strcmp(key, NM_CFG_KEY_SEARXNG_ENABLED) == 0 ||
                strcmp(key, NM_CFG_KEY_REMINDERS) == 0 ||
-               strcmp(key, NM_CFG_KEY_SPINNER_RAMP) == 0 ||
                strcmp(key, NM_CFG_KEY_MENTIONS) == 0 ||
                strcmp(key, NM_CFG_KEY_SHELL_MODE) == 0 ||
                strcmp(key, NM_CFG_KEY_SERVED_NOTICE) == 0 ||

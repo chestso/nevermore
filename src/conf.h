@@ -303,14 +303,6 @@ extern "C" {
  * NEVERMORE_COLOR. */
 #define NM_CFG_KEY_COLOR "color"
 
-/* The spinner's size ramp (the "ping-pong"): `on` (the default) lets
- * the thinking dot breathe through · • ● • while it works, `off` holds
- * it at a single ● — the color pulse on a truecolor terminal and the
- * blink on a 16-color one are unaffected either way, so this is a
- * matter of taste, not of capability. Env spelling:
- * NEVERMORE_SPINNER_RAMP. */
-#define NM_CFG_KEY_SPINNER_RAMP "spinner_ramp"
-
 /* Whether the prompt offers `@path` file mentions: a bool, default on.
  * On, typing `@` at a token boundary opens the file picker, Tab
  * re-enters on a token that is already complete, and a mention that

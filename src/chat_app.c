@@ -942,15 +942,6 @@ void nm_chat_app_on_tool(const NmTool *tool, const char *args_json,
     }
 }
 
-/* Is the dot's size ramp on? (The `spinner_ramp` key, default on.) The
- * knob picks the STYLE — the model has no ramp bit to keep honest. */
-static int spinner_ramp_on(const NmChatApp *app)
-{
-    return app->cfg ? nm_config_resolve_bool(app->cfg,
-                                             NM_CFG_KEY_SPINNER_RAMP, 1)
-                    : 1;
-}
-
 /* The terminal's color tier — which of Dracula's two published tables
  * the app paints from. The `color` key decides it: `16` and `rgb` force
  * one, and `auto` (the default) takes the terminal's own answer — the
@@ -1036,9 +1027,7 @@ static void spinner_follow_state(NmChatApp *app, NmAgentState state)
 {
     switch (state) {
     case NM_AGENT_STREAMING:
-        nm_spinner_set_style(app->spinner, spinner_ramp_on(app)
-                                               ? NM_SPINNER_PULSE_DOT
-                                               : NM_SPINNER_PULSE_DOT_FIXED);
+        nm_spinner_set_style(app->spinner, NM_SPINNER_PULSE_DOT);
         nm_spinner_set_running(app->spinner, 1);
         break;
     case NM_AGENT_RUNNING_TOOL:
