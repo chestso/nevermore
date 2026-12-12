@@ -3853,6 +3853,47 @@ static void open_providers_popup(NmChatApp *app, const char *query)
 }
 
 /* Returns 1 when the switch happened, 0 when the name is unknown. */
+/* ---------------------------------------------------------------- */
+/* The fresh-chat boundary                                           */
+/* ---------------------------------------------------------------- */
+
+/* Every place that ends a conversation and starts another — the
+ * /provider switch, /session load and /new — crosses ONE boundary, and
+ * the boundary is this function: the reset those sites used to carry
+ * verbatim, in one place. The pending set dies with the history it
+ * indexed (an id into a dead store is worse than a lost attachment),
+ * the hint is chat-scoped like the ids, the record resets BEFORE any
+ * notice line the caller prints (they are the fresh transcript's first
+ * events), and the stream hold-backs and the owed separator reset with
+ * the transcript. Returns the dropped count so each site reports it in
+ * its own order (chat_boundary_report_drops); what a site drops BESIDES
+ * the boundary — the provider switch's catalog teardown and agent
+ * rebuild — stays at the site. */
+static size_t chat_boundary(NmChatApp *app)
+{
+    size_t dropped = app->n_pending;
+    pending_clear(app);
+    app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
+    nm_transcript_reset(app->record);
+    send_msg(app, tui_msg_transcript_clear());
+    hold_discard(app, NM_STREAM_ID_CONTENT);
+    hold_discard(app, NM_STREAM_ID_REASONING);
+    app->pending_sep = 0;
+    app->reasoning_open = 0;
+    return dropped;
+}
+
+/* The boundary's attachment report — one sentence, every site, never
+ * silent. */
+static void chat_boundary_report_drops(NmChatApp *app, size_t dropped)
+{
+    if (!dropped)
+        return;
+    sys_line(app, "image: %zu pending attachment%s dropped with the "
+                  "session",
+             dropped, dropped == 1 ? "" : "s");
+}
+
 static int switch_provider(NmChatApp *app, const char *name)
 {
     const NmProvider *p = nm_provider_by_name(name);
@@ -3878,30 +3919,16 @@ static int switch_provider(NmChatApp *app, const char *name)
         sys_line(app, "%s", buf);
         return 0;
     }
-    /* New chat: reset every stream (emits nothing) and mark the
-     * boundary; the agent rebuild wipes the session — and the session
-     * owns the attached images, so the pending set goes with it. An id
-     * into a dead store would be worse than a lost attachment, so the
-     * drop is reported, not silent. The hold-back and owed-separator
-     * state reset with the transcript. */
-    size_t dropped = app->n_pending;
-    pending_clear(app);
-    app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
+    /* New chat: the shared boundary (chat_boundary — the pending set,
+     * the hint, the record, the hold-backs and the owed separator),
+     * then the parts only a provider switch carries. */
+    size_t dropped = chat_boundary(app);
     /* A catalog fetch for the OLD provider is dropped with the session
      * (a popup would otherwise open on a catalog nobody asked for, and
      * a warm would fill the wrong provider's cache). */
     nm_source_free(app->catalog_src);
     app->catalog_src = NULL;
     app->catalog_popup = 0;
-    /* The record resets with the transcript it records: a fresh chat's
-     * transcript is fresh by design (transcript.h), and the boundary
-     * lines below are its first events. */
-    nm_transcript_reset(app->record);
-    send_msg(app, tui_msg_transcript_clear());
-    hold_discard(app, NM_STREAM_ID_CONTENT);
-    hold_discard(app, NM_STREAM_ID_REASONING);
-    app->pending_sep = 0;
-    app->reasoning_open = 0;
     /* The store is the per-provider model memory: re-resolve the model
      * for the NEW provider, so a switch to one with no memory lands on
      * the ask instead of carrying the previous provider's id (the "no
@@ -3931,10 +3958,7 @@ static int switch_provider(NmChatApp *app, const char *name)
     nm_chat_app_warm_credits(app);
     if (!app->model)
         no_model_notice(app);
-    if (dropped)
-        sys_line(app, "image: %zu pending attachment%s dropped with the "
-                      "session",
-                 dropped, dropped == 1 ? "" : "s");
+    chat_boundary_report_drops(app, dropped);
     return 1;
 }
 
@@ -5181,35 +5205,20 @@ static void session_load(NmChatApp *app, const char *arg)
                                     "after it finishes");
         return;
     }
-    /* The new chat's boundary: the /provider reset minus the parts
-     * that stand (provider, model, catalog state). The pending
-     * attachments index the OLD store and die with it, reported like a
-     * provider switch's — an id into a dead store is worse than a lost
-     * attachment; the hold-backs and the owed separator reset with the
-     * transcript. */
-    size_t dropped = app->n_pending;
-    pending_clear(app);
-    app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
-    /* The load's own rule (transcript.h): the restored chat starts a
-     * NEW transcript, and its first events are the boundary and the
-     * notice below — never a projection of the loaded conversation. */
-    nm_transcript_reset(app->record);
-    send_msg(app, tui_msg_transcript_clear());
-    hold_discard(app, NM_STREAM_ID_CONTENT);
-    hold_discard(app, NM_STREAM_ID_REASONING);
-    app->pending_sep = 0;
-    app->reasoning_open = 0;
+    /* The new chat's boundary: the shared mechanics (chat_boundary),
+     * with the load's own rule on top — the restored chat starts a NEW
+     * transcript whose first events are the boundary and the notice
+     * below, never a projection of the loaded conversation
+     * (transcript.h). */
+    size_t dropped = chat_boundary(app);
     sys_line(app, "loaded session ← %s (%zu messages) — /session list "
                   "shows it",
              path, nm_session_len(nm_agent_session(app->agent)));
-    if (dropped)
-        sys_line(app, "image: %zu pending attachment%s dropped with the "
-                      "session",
-                 dropped, dropped == 1 ? "" : "s");
+    chat_boundary_report_drops(app, dropped);
 }
 
-/* /new — the fresh chat on the SAME provider and model: the boundary
- * /session load borrows whole, with a freshly minted empty session in
+/* /new — the fresh chat on the SAME provider and model: the shared
+ * boundary (chat_boundary) over a freshly minted empty session in
  * place of the file. This is the way out reminder.c's hot tier already
  * promises ("a new chat (/new) is needed to continue").
  *
@@ -5251,25 +5260,14 @@ static void new_command(NmChatApp *app, const char *arg)
                                     "it finishes");
         return;
     }
-    /* The boundary, verbatim from /session load's post-adopt block: the
-     * pending set dies with the history it indexed, the hint is
-     * chat-scoped, and the record resets BEFORE the notice lines below —
-     * they are the fresh transcript's first events. */
-    size_t dropped = app->n_pending;
-    pending_clear(app);
-    app->image_hint_shown = 0;
-    nm_transcript_reset(app->record);
-    send_msg(app, tui_msg_transcript_clear());
-    hold_discard(app, NM_STREAM_ID_CONTENT);
-    hold_discard(app, NM_STREAM_ID_REASONING);
-    app->pending_sep = 0;
-    app->reasoning_open = 0;
+    /* The shared boundary (chat_boundary): the same mechanics as
+     * /session load's, over a minted empty session instead of a file's
+     * — the record resets BEFORE the notice below, so the boundary is
+     * the fresh transcript's first event. */
+    size_t dropped = chat_boundary(app);
     sys_line(app, "— new chat (same provider and model; the previous "
                   "conversation ended — /session save <path> keeps one) —");
-    if (dropped)
-        sys_line(app, "image: %zu pending attachment%s dropped with the "
-                      "session",
-                 dropped, dropped == 1 ? "" : "s");
+    chat_boundary_report_drops(app, dropped);
 }
 
 static void session_command(NmChatApp *app, const char *arg)
