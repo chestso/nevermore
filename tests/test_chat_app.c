@@ -1760,8 +1760,7 @@ static void test_delta_line_continuation_is_preserved(void)
     ASSERT_TRUE(strstr(out, "Hello \r\nworld") == NULL);
 }
 
-/* Regression (bugs/streaming-dupes-and-cursor-move-to-top-of-terminal.md):
- * with an EMPTY tail (the whole "thinking" phase), the busy frame
+/* Regression: with an EMPTY tail (the whole "thinking" phase), the busy frame
  * must not begin with \r\n — that painted a phantom leading blank
  * row between the submitted prompt and the spinner, and nacre's
  * newline row counting then tracked one row more than the spinner
@@ -5177,8 +5176,7 @@ static size_t count_transcript_line(const char *hay, const char *line)
     return n;
 }
 
-/* Regression (bugs/streaming-content-rendered-multiple-times.md):
- * a delta batch that completes a line while the partial tail spans
+/* Regression: a delta batch that completes a line while the partial tail spans
  * multiple wrapped rows. The transcript seam must print each
  * completed line exactly once — no stale partial prefixes stranded
  * in the transcript. Two hard requirements from the review:
