@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -1130,28 +1131,6 @@ static void harness_submit(AppHarness *h, const char *s)
     harness_enter(h);
 }
 
-#ifndef _WIN32
-/* The agent's own entry in the app's wait set. The set is an array now
- * (agent stream/exec fd first, then one READ entry per process
- * session), so a test that wants "the agent's interest" looks up its
- * fd rather than assuming slot 0 is a single connection.
- *
- * POSIX-only: every caller pairs the flags with a select() on the fd,
- * so the Windows build (where a job's source is a waitable HANDLE, not
- * a socket) never reaches here. */
-static unsigned app_interest(NmChatApp *app)
-{
-    NmSource e[TUI_IO_SOURCE_MAX];
-    size_t n = nm_chat_app_interest(app, e, TUI_IO_SOURCE_MAX);
-    int afd = app_fd(app);
-    for (size_t i = 0; i < n; i++) {
-        if (e[i].handle == afd)
-            return e[i].flags;
-    }
-    return 0;
-}
-#endif /* !_WIN32 */
-
 /* Wait up to `timeout_ms` on an arbitrary source, the way nacre's loop
  * does. A Windows process job's readiness object is a waitable event, so
  * select() cannot be used on it — it would fail at once and every caller
@@ -1478,6 +1457,79 @@ static void harness_step_once(AppHarness *h)
             break;
     }
     tui_runtime_flush(h->rt);
+}
+
+/* Step until the agent reaches the async tool phase — what every "working on
+ * it" assertion stands on — the way the run loop does: wait on the app's source
+ * together with the server pump's, step, then the pump pass the step made
+ * possible. One helper for the eight sites that used to carry their own copy
+ * of this walk.
+ *
+ * A miss explains itself instead of naming a bare mismatch: the timeline of the
+ * states watched (with the worker fd's presence per step), the slowest iteration
+ * (starvation evidence), and whether the record carries a worker spawn failure —
+ * the environmental mode that folds a whole round between two samples (a
+ * pressured machine fails the fork with EAGAIN, the error result rides the next
+ * request, and the round completes without RUNNING_TOOL ever being observable). */
+#define TOOL_PHASE_FD_LIVE 1u /* the caller needs a live worker fd too */
+
+static int tool_phase_up(AppHarness *h, unsigned flags)
+{
+    enum
+    {
+        HIST = 16
+    };
+    long long hist_ms[HIST];
+    int hist_state[HIST], hist_fd[HIST];
+    int nh = 0, spins = 0;
+    long long worst = 0;
+
+    long long t0 = wall_ms();
+    /* Bounded BOTH ways (the suite's law for drive loops): the spin count caps
+     * a starved walk, the wall deadline caps a patient one. */
+    while (spins++ < 2000 && wall_ms() - t0 < 20000) {
+        NmAgentState st = nm_chat_app_state(h->app);
+        int fdok = app_fd(h->app) >= 0;
+        if (st == NM_AGENT_RUNNING_TOOL && (!flags || fdok))
+            return 1;
+        if (!nh || hist_state[nh - 1] != (int)st || hist_fd[nh - 1] != fdok) {
+            if (nh < HIST) { /* the EARLY shape is the story; the tail repeats */
+                hist_ms[nh] = wall_ms() - t0;
+                hist_state[nh] = (int)st;
+                hist_fd[nh] = fdok;
+                nh++;
+            }
+        }
+        long long tw = wall_ms();
+        app_wait(h, 10);
+        harness_step_ack(h);
+        tui_runtime_flush(h->rt);
+        long long dt = wall_ms() - tw;
+        if (dt > worst)
+            worst = dt;
+    }
+
+    fprintf(stderr,
+            "  [tool_phase_up] the tool phase was not observed after %d "
+            "spins (%lld ms):\n",
+            spins, wall_ms() - t0);
+    for (int i = 0; i < nh; i++)
+        fprintf(stderr, "      t=+%lldms state=%d fd_live=%d\n", hist_ms[i],
+                hist_state[i], hist_fd[i]);
+    fprintf(stderr, "      slowest iteration: %lld ms\n", worst);
+    NmTranscript *t = rec(h);
+    size_t n = nm_transcript_len(t);
+    for (size_t i = 0; i < n; i++) {
+        const char *txt = rec_txt(rec_at(t, i));
+        if (strstr(txt, "tool worker:")) {
+            fprintf(stderr,
+                    "      the record names it — entry %zu carries a worker "
+                    "spawn failure: \"%s\"\n",
+                    i, txt);
+            break;
+        }
+    }
+    return 0;
 }
 
 /* The exact bytes nacre's span path paints for one styled span (the status
@@ -3489,22 +3541,7 @@ static void test_credits_refresh_starts_mid_turn(void)
     AppHarness *h = harness_new("openrouter", "test-model", base);
 
     harness_submit(h, "run it");
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the router pump's —
-         * whichever end moved is serviced — then the step, then the
-         * pump pass that step made possible. */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     ASSERT_FALSE(nm_credits_fetch_in_flight(NM_PROVIDER_OPENROUTER));
 
     /* The deadline falls while the child runs (the store reads "never
@@ -4346,22 +4383,7 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the pump's — whichever
-         * end moved is serviced — then the step, then the pump pass
-         * that step made possible (the worker's share, inline). */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     /* The status row while a child runs carries the STAR style's first
@@ -4419,22 +4441,7 @@ static void test_cancel_during_tool_closes_the_block(void)
     harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the pump's — whichever
-         * end moved is serviced — then the step, then the pump pass
-         * that step made possible (the worker's share, inline). */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     tui_runtime_send(h->rt, tui_msg_interrupt());
@@ -4468,22 +4475,7 @@ static void test_escape_cancels_the_running_tool(void)
     harness_submit(h, "run it");
 
     /* Step until the command is running (RUNNING_TOOL with a live fd). */
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the pump's — whichever
-         * end moved is serviced — then the step, then the pump pass
-         * that step made possible (the worker's share, inline). */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     /* Escape, not the interrupt message: the key is the whole path. */
@@ -4549,15 +4541,7 @@ static void test_search_tool_yields_to_the_loop(void)
      * the state settles in RUNNING_TOOL the moment begin returns, and
      * nm_chat_app_step hands the loop back instead of reading the whole
      * tree inside this call. */
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL)
-            break;
-        app_wait(h, 10);
-        harness_step_ack(h);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, 0));
     ASSERT_TRUE(app_fd(h->app) >= 0); /* the worker's response pipe */
 
     /* The spinner's executing frame is painted while the search worker
@@ -4593,15 +4577,7 @@ static void test_search_tool_cancels_in_flight(void)
 
     harness_submit(h, "find it");
 
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL)
-            break;
-        app_wait(h, 10);
-        harness_step_ack(h);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, 0));
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     /* The key is handled on the next loop turn, not after the walk. */
@@ -7127,22 +7103,7 @@ static void test_interest_dedupes_active_exec_job(void)
     harness_submit(h, "start it");
 
     /* Step until the job is up (RUNNING_TOOL with a live fd). */
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the pump's — whichever
-         * end moved is serviced — then the step, then the pump pass
-         * that step made possible (the worker's share, inline). */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     int job_handle = app_fd(h->app);
     ASSERT_TRUE(job_handle >= 0);
     ASSERT_EQ(nm_proc_count(), 1);
@@ -7465,22 +7426,7 @@ static void test_exec_command_spinner_tier(void)
 
     harness_submit(h, "start the server");
 
-    int spins = 0;
-    while (spins++ < 2000) {
-        if (nm_chat_app_state(h->app) == NM_AGENT_RUNNING_TOOL &&
-            app_fd(h->app) >= 0)
-            break;
-        int fd = app_fd(h->app);
-        unsigned in = app_interest(h->app);
-        /* THE wait: the app's fd together with the pump's — whichever
-         * end moved is serviced — then the step, then the pump pass
-         * that step made possible (the worker's share, inline). */
-        nm_ts_wait(h->ts, fd, in, 10);
-        nm_chat_app_step(h->app);
-        nm_ts_pump(h->ts);
-        tui_runtime_flush(h->rt);
-    }
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_RUNNING_TOOL);
+    ASSERT_TRUE(tool_phase_up(h, TOOL_PHASE_FD_LIVE));
     ASSERT_TRUE(app_fd(h->app) >= 0);
 
     /* The yield window is open (a silent child): the spinner still
@@ -10732,6 +10678,19 @@ int main(int argc, char **argv)
     test_set_prog_path(argc > 0 ? argv[0] : NULL);
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN); /* writes to closed sockets: EPIPE, not a signal */
+    /* Process-table headroom: every non-job tool call spawns a worker, and a
+     * burst of system activity can transiently exhaust the per-user process
+     * ceiling — the fork fails, a whole round collapses into its terminal state
+     * between two samples, and the test never sees the phase it came for.
+     * Raising the soft limit to the hard one (never past it) gives short-lived
+     * children room; a no-op when the limits are equal or unlimited. */
+    {
+        struct rlimit lim;
+        if (getrlimit(RLIMIT_NPROC, &lim) == 0 && lim.rlim_cur < lim.rlim_max) {
+            lim.rlim_cur = lim.rlim_max;
+            (void)setrlimit(RLIMIT_NPROC, &lim);
+        }
+    }
 #endif
     if (test_wsa_init() != 0) {
         fprintf(stderr, "  FAIL: WSAStartup\n");
