@@ -1420,7 +1420,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
                 snprintf(err->message, sizeof(err->message),
                          "request body of %s exceeds this provider's %s "
                          "request-body limit — drop image attachments or "
-                         "lower image_live before retrying",
+                         "lower image_live, or start a fresh chat (/new)",
                          got, lim);
             }
             return NULL;

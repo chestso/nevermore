@@ -1729,6 +1729,7 @@ static void test_max_request_body_refuses_locally(void)
     ASSERT_TRUE(strstr(r.message, "exceeds") != NULL);
     ASSERT_TRUE(strstr(r.message, "64 B") != NULL);
     ASSERT_TRUE(strstr(r.message, "image_live") != NULL);
+    ASSERT_TRUE(strstr(r.message, "/new") != NULL);
     /* And it is the local sentence, not the transport's. */
     ASSERT_TRUE(strstr(r.message, "127.0.0.1") == NULL);
 }
