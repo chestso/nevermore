@@ -565,6 +565,19 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   first response byte is final (it can never reach the round-level retry, so
   a POST is never re-billed after the model started answering). The blocking
   transport stays out of the pool by construction.
+- **Content-Encoding is negotiated explicitly, and decoded below every caller.** Every request carries
+  `Accept-Encoding: gzip` — unconditional wire policy emitted at the ONE seam (`nm_socket_request_queue`, beside
+  the keep-alive switch); there is no knob. The response side is verdict-inline in `parse_head`: absent or
+  `identity` passes, `gzip` arms the exchange's decoder, and any other encoding is refused BY NAME — bytes never
+  reach a parser, which is what turns a misbehaving peer's compressed answer into a named error instead of one
+  opaque "not JSON". The decoder is `src/inflate.c`: hand-rolled DEFLATE/gzip member decode (zero dependencies),
+  incremental (feed/drain/finish, positions kept across would-block), CRC32+ISIZE verified per member, concatenated
+  members supported, overlap-safe match copies. `nm_read_body` routes an armed exchange through a wrapper that feeds
+  the untouched inner reader's wire bytes to the decoder and hands DECODED output to the caller — so every consumer
+  above counts decoded bytes, the fetch caps are already the bomb backstop, and SSE stays incremental. The module
+  keeps its own absolute ceiling (`NM_GZIP_MAX_OUT`) and an input budget over incompressible junk. No decode state
+  survives an exchange: arming, resetting and freeing are per-exchange, so a pooled connection carries nothing into
+  its next one.
 - `nm_socket_wait_ready_ms` retries EINTR (SIGWINCH can land mid-handshake).
 
 ## Agent loop

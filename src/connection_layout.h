@@ -20,6 +20,10 @@
 
 #include "transport.h" /* NM_ERR_DETAIL_MAX */
 
+/* The armed gzip decoder (opaque here; inflate.h defines it in the two
+ * translation units that create/free/drive it). */
+struct NmInflate;
+
 /* sockaddr_storage for the async-connect target (guarded: the
  * includer's platform headers define it; MSVC/MinGW via winsock2,
  * POSIX via sys/socket.h — both already included by the two .c
@@ -84,6 +88,17 @@ struct NmConnection
      * header is refused at capture — two claims are one claim this client
      * cannot honour truthfully. Reset per exchange. */
     char content_encoding[NM_RESPONSE_HEADER_VALUE_MAX + 1];
+
+    /* Gzip-exchange state: when the head's verdict armed one, `gz` is
+     * THIS exchange's decoder — nm_read_body feeds the untouched inner
+     * reader's wire bytes into it and hands decoded bytes to the caller,
+     * so every consumer above stays unaware. gz_stage is that pull's
+     * fixed buffer (memory-reuse: nothing allocated per read);
+     * gz_end_checked records that finish() ran and verified the stream
+     * at the framing end. Reset per exchange; freed at close. */
+    struct NmInflate *gz;
+    unsigned char gz_stage[4096];
+    int gz_end_checked;
     /* The reuse verdict, computed INLINE in parse_head's header loop
      * next to Transfer-Encoding / Content-Length — never read back
      * from the retained-header store, which keeps only the first 24

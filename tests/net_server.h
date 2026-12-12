@@ -70,6 +70,10 @@ typedef struct
      * itself - build it with test_send_reply()/test_reply_with_close
      * so it cannot be forgotten. */
     const char *reply;
+    /* The EXACT byte count of `reply`, for binary fixtures a C string
+     * cannot carry (a gzip body holds NULs). 0 = strlen(reply), so
+     * every text round keeps its old meaning untouched. */
+    size_t reply_len;
     NmTsAction action;     /* NM_TS_SERVE by zero */
     int close_after_reply; /* 1 = close the socket once the reply is fully
                             * written; 0 = hold it open for the next

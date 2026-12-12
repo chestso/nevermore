@@ -20,6 +20,8 @@
 #include "conf.h" /* the store the machinery reads (no proxies) */
 #include "transport_internal.h"
 
+#include "inflate.h" /* the decoder nm_read_body drives when armed */
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -929,6 +931,7 @@ void nm_connection_close(NmConnection *conn)
     nm_socket_shutdown(conn->fd);
     free(conn->resp.content_type);
     free(conn->req_buf);
+    nm_inflate_free(conn->gz);
     free(conn);
 }
 
@@ -989,8 +992,83 @@ const char *nm_response_header(const NmConnection *conn, const char *name)
     return NULL;
 }
 
+/* ---------------------------------------------------------------- */
+/* The gzip exchange (the decoder rides below nm_read_body)         */
+/* ---------------------------------------------------------------- */
+
+/* Classify and stamp an inflater reason (the always-set contract): OOM maps to
+ * ERR_NOMEM; everything else is a protocol violation — the peer answered with
+ * something this build refuses to decode. Borrowed statics from the module. */
+static void gz_stamp_error(NmConnection *conn, const char *why)
+{
+    conn->err = strcmp(why ? why : "", NM_INFLATE_E_OOM) == 0
+                    ? NM_TRANSPORT_ERR_NOMEM
+                    : NM_TRANSPORT_ERR_PROTOCOL;
+    snprintf(conn->err_detail, sizeof(conn->err_detail), "%s",
+             why ? why : "gzip decode failed");
+    nm_wire_tap_error(conn, "body", conn->err_detail);
+}
+
+/* One read step of an ARMED (gzip-encoded) exchange. The untouched inner reader
+ * keeps every framing verdict correct — Content-Length counts COMPRESSED octets,
+ * chunked de-chunks — and here its returned bytes are wire bytes: they are fed
+ * to the decoder, and the caller receives decoded output. Decoded bytes the
+ * decoder holds between calls stay held (the caller's buffer pace never bounds
+ * them); finish() runs once at the framing end and verifies the stream ended
+ * where it should. The same vocabulary as nm_read_body: >0 data, 0 complete,
+ * -1 error (stamped + tapped), -2 would-block (only when nothing was produced).
+ */
+static long gz_exchange(NmConnection *conn, char *buf, size_t buf_len)
+{
+    size_t prod = 0; /* decoded bytes handed over THIS call */
+    const char *ier = NULL;
+    for (;;) {
+        long d = nm_inflate_drain(conn->gz, (uint8_t *)buf + prod,
+                                  buf_len - prod, &ier);
+        if (d < 0) {
+            gz_stamp_error(conn, ier);
+            return -1;
+        }
+        if (d > 0) {
+            prod += (size_t)d;
+            if (prod == buf_len)
+                return (long)prod;
+            continue; /* drain again: the decoder may hold more */
+        }
+        /* Nothing held over: either verified-complete or input-needed. */
+        if (conn->gz_end_checked)
+            return (long)prod;
+        long n = nm_socket_read_body(conn, (char *)conn->gz_stage,
+                                     sizeof(conn->gz_stage));
+        if (n == NM_READ_WOULD_BLOCK)
+            return prod > 0 ? (long)prod : NM_READ_WOULD_BLOCK;
+        if (n < 0)
+            return -1; /* the inner stamped and tapped its own reason */
+        if (n == 0) {
+            /* Framing end: verify the stream ONCE, then hand over whatever
+             * remains (a re-entry after this returns 0 forever — the
+             * exchange is complete). */
+            if (nm_inflate_finish(conn->gz, &ier)) {
+                gz_stamp_error(conn, ier);
+                return -1;
+            }
+            conn->gz_end_checked = 1;
+            continue;
+        }
+        if (nm_inflate_feed(conn->gz, conn->gz_stage, (size_t)n, &ier)) {
+            gz_stamp_error(conn, ier);
+            return -1;
+        }
+        /* loop: drain what the feed decoded */
+    }
+}
+
 long nm_read_body(NmConnection *conn, char *buf, size_t buf_len)
 {
+    if (!conn || !buf || buf_len == 0)
+        return -1;
+    if (conn->gz)
+        return gz_exchange(conn, buf, buf_len);
     return nm_socket_read_body(conn, buf, buf_len);
 }
 

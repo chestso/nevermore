@@ -13,9 +13,12 @@
  * answer, a mid-stream drop and a capped body (never reused), the
  * idle window and the Keep-Alive hint (moved with the fake clock),
  * keepalive=off (two accepts + the byte pin), a 204 on a persistent
- * socket completing without waiting for EOF, the redial shapes
- * (repairs a dropped reuse, replays a POST body, fails final), and a
- * byte-after failure that is never redialled.
+ * socket completing without waiting for EOF, the gzip exchange rows (a
+ * real fetch drive consuming a compressed body end to end; the reset
+ * guard — a reused connection carries no decode state into its next
+ * plain exchange), the redial shapes (repairs a dropped reuse, replays a
+ * POST body, fails final), and a byte-after failure that is never
+ * redialled.
  */
 
 #include "clock.h" /* nm_until_ms */
@@ -584,6 +587,175 @@ static void test_byte_after_failure_is_not_redialled(void)
     ka_stop(s);
 }
 
+/* ---------------------------------------------------------------- */
+/* The gzip exchange (the decoder rides below nm_read_body)         */
+/* ---------------------------------------------------------------- */
+
+/* A gzip member around `payload`, in STORED blocks only — built HERE because
+ * the tree carries no compressor and must not grow one. The CRC32 is computed
+ * bitwise locally: independent arithmetic acting as the oracle (the module's
+ * own constants are not its own proof — the same shape the unit suite keeps).
+ * Recipe, verified against the system gzip while writing these rows:
+ *   python3 - <<'EOF' … same construction, gunzip -dc compares … EOF */
+
+static uint32_t ka_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(c & 1)));
+    }
+    return ~c;
+}
+
+static size_t ka_gz_stored(uint8_t *dst, size_t cap, const char *payload)
+{
+    size_t pl = strlen(payload);
+    if (cap < 10 + 1 + 4 + pl + 8 || pl > 65535)
+        return 0;
+    size_t n = 0;
+    dst[n++] = 0x1F;
+    dst[n++] = 0x8B;
+    dst[n++] = 8;
+    dst[n++] = 0; /* magic, CM=8(deflate), FLG */
+    memset(dst + n, 0, 4);
+    n += 4;          /* MTIME */
+    dst[n++] = 0x00; /* XFL */
+    dst[n++] = 0xFF; /* OS: unknown */
+    dst[n++] = 0x01; /* BFINAL=1, BTYPE=00, pad to byte */
+    dst[n++] = (uint8_t)(pl & 0xFF);
+    dst[n++] = (uint8_t)(pl >> 8);
+    uint16_t nl = (uint16_t)(~(uint16_t)pl);
+    dst[n++] = (uint8_t)(nl & 0xFF);
+    dst[n++] = (uint8_t)(nl >> 8);
+    memcpy(dst + n, payload, pl);
+    n += pl;
+    uint32_t c = ka_crc32((const uint8_t *)payload, pl);
+    dst[n++] = (uint8_t)(c & 0xFF);
+    dst[n++] = (uint8_t)((c >> 8) & 0xFF);
+    dst[n++] = (uint8_t)((c >> 16) & 0xFF);
+    dst[n++] = (uint8_t)((c >> 24) & 0xFF);
+    dst[n++] = (uint8_t)(pl & 0xFF);
+    dst[n++] = (uint8_t)((pl >> 8) & 0xFF);
+    dst[n++] = (uint8_t)((pl >> 16) & 0xFF);
+    dst[n++] = (uint8_t)((pl >> 24) & 0xFF);
+    return n;
+}
+
+#define KA_PROBE_JSON "{\"probe\":\"gzip-works\"}"
+
+static uint8_t g_gz_blob[128];
+static size_t g_gz_blob_len;
+
+static size_t gz_head_into(char *dst, size_t cap, size_t body_len)
+{
+    return (size_t)snprintf(dst, cap,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            "Content-Encoding: gzip\r\nContent-Length: %zu\r\n\r\n",
+                            body_len);
+}
+
+static void ka_blob_arm(void)
+{
+    if (!g_gz_blob_len) {
+        g_gz_blob_len = ka_gz_stored(g_gz_blob, sizeof(g_gz_blob), KA_PROBE_JSON);
+        ASSERT_TRUE(g_gz_blob_len > 0);
+    }
+}
+
+/* The consumer-transparency proof: a REAL fetch drive (acquire, queue, the
+ * step machine, the JSON parse) reading a REAL gzip body off the scripted peer.
+ * The wire carried compressed octets; the parser received plain text — anything
+ * less fails here, by construction. */
+static void test_fetch_consumes_a_gzipped_body(void)
+{
+    ka_blob_arm();
+    static char resp[512];
+    size_t n = gz_head_into(resp, sizeof(resp), g_gz_blob_len);
+    memcpy(resp + n, g_gz_blob, g_gz_blob_len);
+    n += g_gz_blob_len;
+
+    NmTsRound rs[1] = { { 0 } };
+    rs[0].reply = resp;
+    rs[0].reply_len = n;
+    NmTsServer *s = ka_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+
+    NmFetchStream *f = nm_fetch_begin(base, "GET", "/models", NULL, NULL, NULL,
+                                      0, NULL);
+    ASSERT_NOT_NULL(f);
+    NmCatalogStatus st = NM_CATALOG_PENDING;
+    for (int spins = 0; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
+        st = nm_fetch_step(f);
+        if (st != NM_CATALOG_PENDING)
+            break;
+        NmSource src = nm_fetch_source(f);
+        if (src.handle >= 0 && src.flags) {
+            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+                fprintf(stderr, "  (gzip fetch stalled: neither end moved)\n");
+        } else {
+            nm_ts_pump(s);
+        }
+    }
+    ASSERT_EQ(st, NM_CATALOG_OK);
+
+    NmJson *doc = nm_fetch_take(f);
+    ASSERT_NOT_NULL(doc);
+    NmJson *probe = nm_json_get(doc, "probe");
+    ASSERT_NOT_NULL(probe);
+    ASSERT_STR_EQ(nm_json_str(probe), "gzip-works");
+    nm_json_free(doc);
+    nm_fetch_end(f);
+    ka_stop(s);
+}
+
+/* The reset guard: exchange 1 decodes a gzipped body; exchange 2 — the SAME
+ * persistent socket, keep-alive on — answers PLAIN. The queue-side reset frees
+ * the armed decoder, and a stale arm would route the plain answer through the
+ * gzip wrapper, which names it at once ("not a gzip member: bad magic"). So two
+ * clean fetches on one accepted connection ARE the proof. */
+static void test_gz_exchange_leaves_no_decode_state(void)
+{
+    ka_blob_arm();
+    static char r1[512];
+    size_t n1 = gz_head_into(r1, sizeof(r1), g_gz_blob_len);
+    memcpy(r1 + n1, g_gz_blob, g_gz_blob_len);
+    n1 += g_gz_blob_len;
+
+    static char r2[256];
+    static const char BODY2[] = "{\"plain\":true}";
+    snprintf(r2, sizeof(r2),
+             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             strlen(BODY2), BODY2);
+
+    NmTsRound rs[2] = { { 0 }, { 0 } };
+    rs[0].reply = r1;
+    rs[0].reply_len = (size_t)n1;
+    rs[1].reply = r2;
+    NmTsServer *s = ka_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    keepalive_on();
+
+    ASSERT_EQ(fetch_run(s, base, "/models"), 0);
+    ASSERT_EQ(fetch_run(s, base, "/models"), 0);
+    ASSERT_EQ(nm_ts_accepts(s), 1);
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    /* The persistent wire on BOTH exchanges: no Connection field either. */
+    ASSERT_TRUE(strstr(nm_ts_request(s, 0), "Connection:") == NULL);
+    ASSERT_TRUE(strstr(nm_ts_request(s, 1), "Connection:") == NULL);
+
+    keepalive_off();
+    ka_stop(s);
+}
+
 /* The pin's tripwire: file scope (a static function, not a nested
  * one); main pins before the first test. */
 TEST_KEEPALIVE_PIN_CHECK();
@@ -615,6 +787,8 @@ int main(void)
     RUN_TEST(test_idle_window_and_hint);
     RUN_TEST(test_keepalive_off_is_todays_wire);
     RUN_TEST(test_204_on_a_persistent_socket);
+    RUN_TEST(test_fetch_consumes_a_gzipped_body);
+    RUN_TEST(test_gz_exchange_leaves_no_decode_state);
 
     RUN_TEST(test_redial_repairs_a_dropped_reuse);
     RUN_TEST(test_redial_replays_a_post_body);

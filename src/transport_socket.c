@@ -28,7 +28,16 @@
 
 #include "conf.h" /* the store the machinery reads (no proxies) */
 
+#include "inflate.h" /* the decoder the head's verdict arms */
+
 #include "addr_cache.h" /* the name service's answers, remembered */
+
+/* The transport-side ceiling on TOTAL decoded output of one exchange: the
+ * decompression-bomb backstop for a gzip body. Production callers keep
+ * tighter budgets anyway — the fetch caps count DECODED bytes (the wrapper
+ * below nm_read_body hands those over), so this is the last line, not the
+ * first. */
+#define NM_GZIP_MAX_OUT (64u * 1024u * 1024u)
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -1116,6 +1125,11 @@ static void reset_response_state(NmConnection *conn)
     conn->resp_head_hdr_n = 0;
     conn->http_minor = 1;
     conn->content_encoding[0] = '\0';
+    /* The armed decoder belongs to THIS exchange only: a pooled
+     * connection carries no decode state into its next one. */
+    nm_inflate_free(conn->gz);
+    conn->gz = NULL;
+    conn->gz_end_checked = 0;
     conn->reuse_ok = 0;
     conn->ka_hint_s = 0;
     conn->err = NM_TRANSPORT_OK;
@@ -1250,11 +1264,15 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
 
     /* Serialize into the owned buffer: request line + headers +
      * body, all in one contiguous byte stream so the drain can
-     * resume at any partial-send boundary. */
+     * resume at any partial-send boundary. The wire policy lives HERE
+     * (the keep-alive switch below is its neighbour): every request
+     * carries `Accept-Encoding: gzip` — unconditional, no knob — and
+     * the head's verdict refuses anything the decoder does not speak. */
     conn->req_len = 0;
     conn->req_off = 0;
     if (rb_printf(conn, "%s %s HTTP/1.1\r\n", method, path) != 0 ||
-        rb_printf(conn, "Host: %s\r\n", conn->host) != 0)
+        rb_printf(conn, "Host: %s\r\n", conn->host) != 0 ||
+        rb_puts(conn, "Accept-Encoding: gzip\r\n") != 0)
         return NM_TRANSPORT_ERR_SEND;
     for (size_t i = 0; i < n_headers; i++) {
         if (rb_printf(conn, "%s: %s\r\n", headers[i].name, headers[i].value) != 0)
@@ -1769,22 +1787,37 @@ static int parse_head(NmConnection *conn)
     }
 
     /* The encoding verdict, inline with the head (the reuse verdict's
-     * reason): an unencoded body passes; anything else is REFUSED BY
-     * NAME and never delivered as bytes. This build decodes nothing but
-     * identity today, so every other encoding is a peer misbehaving —
-     * and a JSON parser handed gzip produces one opaque "not JSON"
-     * error where this produces a named refusal. 204/304 carry no body
-     * by definition (the clamp above zeroed their lengths), so their
-     * headers claim nothing and must not trip the check. */
+     * reason): identity passes through; gzip ARMS the exchange's decoder
+     * (nm_read_body decodes transparently below it); anything else is
+     * REFUSED BY NAME and never delivered as bytes — this client asks for
+     * gzip only, so any other answer is a peer misbehaving, and a JSON
+     * parser handed opaque bytes produces one silent error where this
+     * produces a named refusal. 204/304 carry no body by definition (the
+     * clamp above zeroed their lengths), so their headers claim nothing
+     * and must not trip the negotiation. */
     if (conn->resp.status != 204 && conn->resp.status != 304 &&
         conn->content_encoding[0]) {
         const char *enc = conn->content_encoding;
-        if (strlen(enc) != 8 || strncasecmp(enc, "identity", 8) != 0) {
-            conn_set_err_detail(conn,
-                                "server sent %s-encoded response; this "
-                                "build decodes identity only",
-                                enc);
-            return -2;
+        size_t elen = strlen(enc);
+        int plain = (elen == 8 && strncasecmp(enc, "identity", 8) == 0);
+        if (!plain) {
+            if (elen == 4 && strncasecmp(enc, "gzip", 4) == 0) {
+                if (!conn->gz) {
+                    conn->gz = nm_inflate_new(NM_GZIP_MAX_OUT);
+                    if (!conn->gz) {
+                        conn_set_err_detail(conn,
+                                            "gzip decoder allocation failed");
+                        return -2;
+                    }
+                }
+            } else {
+                conn_set_err_detail(
+                    conn,
+                    "server sent %s-encoded response; this build "
+                    "decodes identity and gzip",
+                    enc);
+                return -2;
+            }
         }
     }
 
@@ -1906,6 +1939,13 @@ long nm_socket_read_body(NmConnection *conn, char *buf, size_t buf_len)
         if (hp < 0)
             return -1; /* err + detail stamped, tapped */
         if (hp == 0)
+            return NM_READ_WOULD_BLOCK;
+        if (conn->gz)
+            /* The head armed a decoder MID-CALL: from here the wrapper above
+             * nm_read_body owns every byte, and a bare WOULD-BLOCK (never
+             * data) is what guarantees no compressed octet crosses to a
+             * caller undecoded — the next call arrives armed and routes
+             * itself. */
             return NM_READ_WOULD_BLOCK;
     }
 

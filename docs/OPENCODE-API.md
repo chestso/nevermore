@@ -617,9 +617,13 @@ table has never heard of).
   `/api/providers.json`).
 - **The cost** (measured, this box, 2026-10-23): 5.9 MB, 2.6 s (1.2 s
   to the first byte, 2.1 s for the body at ~2.7 MB/s — the server
-  generates the document per request; gzip would make it 602 KB, but
-  the transport has no inflate; it is 6,762,311 B at the 2026-12-05
-  re-probe). Parsed whole it is a **50 MB** tree
+  generates the document per request; it is 6,762,311 B at the 2026-12-05
+  re-probe and 6,942,615 B on 2026-12-12). **Since 2026-12-12 the transport
+  speaks gzip** (ARCHITECTURE's transport section owns the mechanism): every
+  request asks, and the served answer arrives compressed — 721,585 B on the
+  wire measured the same day (~9.6× smaller; ~2.1 s vs ~3.0 s wall from this
+  box, edge-cached both ways), decoded and parsed whole by the landed stack.
+  Parsed whole it is a **50 MB** tree
   (36 ms); parsed with only the two entries we want (`opencode` and
   `opencode-go`) it is **~1 MB** (8 ms) — hence the kept parse
   (`nm_json_parse_kept`): the unwanted members are SCANNED, not built.

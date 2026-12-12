@@ -374,9 +374,16 @@ void nm_ts_pump(NmTsServer *s)
          * answer (nm_ts_reply_override arms its own bytes); arm the
          * script's bytes only when nothing of the previous round is
          * still pending - a hook-suppressed arm, and never a clobber
-         * of a half-flushed reply. */
-        if (s->out_off >= s->out_len)
-            nm_ts_reply_override(s, r->reply);
+         * of a half-flushed reply. A non-zero reply_len serves the
+         * exact byte count (binary fixtures); zero means strlen. */
+        if (s->out_off >= s->out_len) {
+            if (r->reply_len && r->reply) {
+                s->out = r->reply;
+                s->out_len = r->reply_len;
+            } else {
+                nm_ts_reply_override(s, r->reply);
+            }
+        }
         s->paced = r->chunk_events;
         s->close_after = r->close_after_reply;
     }

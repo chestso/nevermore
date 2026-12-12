@@ -5,9 +5,12 @@
  * beyond loopback; no real APIs ever (house rule).
  *
  * Cases: plain content-length body, chunked SSE body (split at odd
- * boundaries), 404 error head, connection-refused error path, and the
+ * boundaries), 404 error head, connection-refused error path, the
  * Content-Encoding refusals (the verdict names an undecodable encoding
- * at the head; identity passes; duplicates and lists are refused).
+ * at the head; identity passes; duplicates and lists are refused), and
+ * the gzip exchange rows (every request carries the ask; a real dynamic
+ * stream decodes byte-exact through small read steps; chunked and
+ * compressed compose).
  */
 
 #ifdef _WIN32
@@ -35,6 +38,7 @@
 #include "transport_internal.h" /* nm_connection_reusable */
 #include "addr_cache.h"         /* nm_addr_cache_put: seed the walk's list */
 #include "wire_recorder.h"
+#include "test_inflate_fixtures.h" /* gzip members for the exchange rows */
 #include "test_net_helpers.h"
 #include "test_keepalive_pin.h"
 #include "test_helpers.h"
@@ -2198,6 +2202,183 @@ static void test_ce_204_carries_no_claim(void)
     close(sc.fd);
 }
 
+/* ---------------------------------------------------------------- */
+/* The gzip exchange (the decoder rides below nm_read_body)         */
+/* ---------------------------------------------------------------- */
+
+/* One accepted connection serving up to two rounds; requests captured whole,
+ * replies sent at their EXACT length — a gzip body carries NULs, which is why
+ * this is its own server shape and not the verbatim one. */
+struct GzRound
+{
+    const char *resp;
+    size_t len;
+};
+
+struct GzCase
+{
+    int fd;
+    int port;
+    struct GzRound rounds[2];
+    int n_rounds;
+    char req[2][8192];
+    size_t req_len[2];
+};
+
+static void *gz_server_thread(void *arg)
+{
+    struct GzCase *gc = arg;
+    int cfd = accept(gc->fd, NULL, NULL);
+    if (cfd < 0)
+        return NULL;
+    for (int r = 0; r < gc->n_rounds; r++) {
+        gc->req_len[r] = 0;
+        gc->req[r][0] = '\0';
+        char b[1024];
+        for (;;) {
+            long n = recv(cfd, b, sizeof(b), 0);
+            if (n <= 0)
+                break;
+            if (gc->req_len[r] + (size_t)n < sizeof(gc->req[r])) {
+                memcpy(gc->req[r] + gc->req_len[r], b, (size_t)n);
+                gc->req_len[r] += (size_t)n;
+                gc->req[r][gc->req_len[r]] = '\0';
+            }
+            if (strstr(gc->req[r], "\r\n\r\n"))
+                break;
+        }
+        if (gc->req_len[r] == 0)
+            break; /* the peer left without asking */
+        const char *p = gc->rounds[r].resp;
+        size_t left = gc->rounds[r].len;
+        while (left) {
+            long w = send(cfd, p, left, 0);
+            if (w <= 0)
+                break;
+            p += w;
+            left -= (size_t)w;
+        }
+    }
+    close(cfd);
+    return NULL;
+}
+
+/* Read a body to completion through small steps (multiple wrapper turns,
+ * partial drains, exact framing-end verification included). Returns the total,
+ * or -1 when any step failed. */
+static long gz_read_all(NmConnection *c, char *body, size_t cap)
+{
+    long got = 0;
+    char step[37]; /* deliberately small: exercises the multi-step path */
+    for (;;) {
+        long k = nm_read_body(c, step, sizeof(step));
+        if (k < 0)
+            return -1;
+        if (k == 0)
+            break;
+        if ((size_t)got + (size_t)k > cap)
+            return -1;
+        memcpy(body + got, step, (size_t)k);
+        got += k;
+    }
+    return got;
+}
+
+static void test_gz_request_asks_and_decodes(void)
+{
+    static char resp[8192];
+    int n = snprintf(resp, sizeof(resp),
+                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                     "Content-Encoding: gzip\r\nContent-Length: %zu\r\n\r\n",
+                     (size_t)gz_text_b_LEN);
+    ASSERT_TRUE((size_t)n + gz_text_b_LEN < sizeof(resp));
+    memcpy(resp + n, gz_text_b, gz_text_b_LEN);
+    n += (int)gz_text_b_LEN;
+
+    struct GzCase gc;
+    memset(&gc, 0, sizeof(gc));
+    gc.rounds[0].resp = resp;
+    gc.rounds[0].len = (size_t)n;
+    gc.n_rounds = 1;
+    gc.fd = server_bind(&gc.port);
+    ASSERT_TRUE(gc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, gz_server_thread, &gc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = nm_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(nm_request(c, "GET", "/gz", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(nm_response(c)->status, 200);
+
+    static char body[8192];
+    long got = gz_read_all(c, body, sizeof(body));
+    ASSERT_EQ(got, (long)EXP_gz_text_b_LEN);
+    if (got > 0)
+        ASSERT_TRUE(memcmp(body, EXP_gz_text_b, (size_t)got) == 0);
+
+    /* The ask rode every request: the wire policy's one seam. */
+    ASSERT_TRUE(strstr(gc.req[0], "Accept-Encoding: gzip") != NULL);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(gc.fd);
+}
+
+static void test_gz_chunked_decodes(void)
+{
+    /* Chunked AND gzipped: both framings compose — the dechunker's output is
+     * the compressor's input, byte for byte. Odd deterministic chunk sizes so
+     * the seam never lands on a convenient boundary. */
+    static char resp[gz_text_a_LEN * 8 + 256];
+    size_t n = (size_t)snprintf(resp, sizeof(resp),
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                                "Content-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n");
+    size_t off = 0;
+    unsigned i = 0;
+    while (off < gz_text_a_LEN && n + 32 < sizeof(resp)) {
+        size_t take = (i++ % 3u) == 0 ? 5 : ((i % 3u) == 1 ? 17 : 1);
+        if (take > gz_text_a_LEN - off)
+            take = gz_text_a_LEN - off;
+        n += (size_t)snprintf(resp + n, sizeof(resp) - n, "%zx\r\n", take);
+        memcpy(resp + n, gz_text_a + off, take);
+        n += take;
+        resp[n++] = '\r';
+        resp[n++] = '\n';
+        off += take;
+    }
+    memcpy(resp + n, "0\r\n\r\n", 5);
+    n += 5;
+
+    struct GzCase gc;
+    memset(&gc, 0, sizeof(gc));
+    gc.rounds[0].resp = resp;
+    gc.rounds[0].len = n;
+    gc.n_rounds = 1;
+    gc.fd = server_bind(&gc.port);
+    ASSERT_TRUE(gc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, gz_server_thread, &gc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = nm_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(nm_request(c, "GET", "/gzc", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_TRUE(nm_response(c)->chunked);
+
+    static char body[8192];
+    long got = gz_read_all(c, body, sizeof(body));
+    ASSERT_EQ(got, (long)EXP_gz_text_a_LEN);
+    if (got > 0)
+        ASSERT_TRUE(memcmp(body, EXP_gz_text_a, (size_t)got) == 0);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(gc.fd);
+}
+
 #ifdef _WIN32
 /* A Windows set can hold a SOCKET and a waitable HANDLE at once, and no
  * single call waits on both (select takes no events,
@@ -2300,6 +2481,8 @@ int main(int argc, char *argv[])
     RUN_TEST(test_ce_duplicate_headers_are_refused);
     RUN_TEST(test_ce_identity_passes_through);
     RUN_TEST(test_ce_204_carries_no_claim);
+    RUN_TEST(test_gz_request_asks_and_decodes);
+    RUN_TEST(test_gz_chunked_decodes);
 #ifdef _WIN32
     RUN_TEST(test_source_wait_any_mixed_set);
 #endif
