@@ -448,6 +448,18 @@ provider, and it is set only when the wire actually reported something.
   (`chat_stream_finishing`), and however the tail ends the round is OK because
   the answer has already rendered.
 
+**A provider's request-body cap is a wire fact, and crossing it is refused
+locally.** Where a provider's own server bounds the request body (the Ollama
+family: 32 MiB, byte-exact — `docs/OLLAMA-CLOUD-API.md` §6.19), the cap rides
+the endpoint (`NmOpenaiEndpoint.max_request_body`, 0 = unknown/no cap) and
+`nm_openai_chat_begin` refuses an oversized composed body BEFORE headers,
+connection or queue: a local sentence naming the size, the cap and the way out,
+instead of the provider's opaque "failed to read request body", which reads
+like a transport failure and never succeeds on retry. The bound is not the
+policy — `image_live` still owns keeping bodies small; the cap is the backstop
+for a huge TEXT transcript, and the comparison is byte-exact (a body equal to
+the cap passes, one byte over is refused — the provider's own cliff).
+
 ### Transport
 
 Connection lifecycle and the TLS handshake are in `transport.c`; sockets,

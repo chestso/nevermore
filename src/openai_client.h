@@ -140,6 +140,17 @@ typedef struct NmOpenaiEndpoint
      * chat-endpoint builder; the zero value is NONE, so a hand-built
      * endpoint sends nothing. */
     NmEffortWire effort_wire;
+    /* The provider's REQUEST-body cap in bytes: the ceiling its own
+     * server enforces, or 0 = unknown/no cap (the shipped behavior for
+     * providers with no measured limit). Ollama's edge answers an
+     * oversized body with an opaque 400 ("failed to read request body"
+     * — byte-exact at 32 MiB, docs/OLLAMA-CLOUD-API.md §6.19) that reads
+     * like a transport failure and never succeeds on retry; naming the
+     * cap here lets chat_begin refuse LOCALLY before anything leaves the
+     * process, with the size, the cap and the way out instead. Another
+     * tail field (positional-initializer rule): set by the provider's
+     * chat-endpoint builder; the zero value refuses nothing. */
+    size_t max_request_body;
 } NmOpenaiEndpoint;
 
 /* POST {base_url}/chat/completions, stream: true. Parses SSE deltas

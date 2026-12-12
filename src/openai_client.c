@@ -25,6 +25,7 @@
 #include "openai_client.h"
 #include "clock.h" /* nm_monotonic_seconds (the pump's deadline) */
 #include "sse.h"
+#include "size.h" /* nm_size_text (the body-cap refusal's human sizes) */
 #include "transport_internal.h"
 
 /* Blocking-pump wait (nm_openai_chat): one 10ms readiness poll. */
@@ -1395,6 +1396,35 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
                      "internal: could not compose the request body");
         }
         return NULL;
+    }
+
+    /* The local body-cap refusal: the provider's own ceiling is a wire
+     * fact (ep->max_request_body, 0 = unknown/no cap). Refuse HERE —
+     * before headers, connection or queue — so an oversized body never
+     * leaves the process and the user gets the size, the cap and the way
+     * out instead of the provider's opaque error, which reads like a
+     * transport failure and never succeeds on retry (ollama cloud:
+     * 400 "failed to read request body", byte-exact at 32 MiB,
+     * docs/OLLAMA-CLOUD-API.md §6.19). The bound is not the policy: the
+     * image_live shrinker still owns keeping bodies small; this only
+     * makes crossing its ceiling a readable sentence. */
+    if (ep->max_request_body != 0) {
+        size_t body_len = strlen(body);
+        if (body_len > ep->max_request_body) {
+            char got[24], lim[24];
+            nm_size_text(body_len, got, sizeof(got));
+            nm_size_text(ep->max_request_body, lim, sizeof(lim));
+            free(body);
+            if (err) {
+                err->status = NM_CHAT_ERR_TRANSPORT;
+                snprintf(err->message, sizeof(err->message),
+                         "request body of %s exceeds this provider's %s "
+                         "request-body limit — drop image attachments or "
+                         "lower image_live before retrying",
+                         got, lim);
+            }
+            return NULL;
+        }
     }
 
     /* Headers: one builder shared with the fetch path — Content-Type,

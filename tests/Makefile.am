@@ -199,7 +199,7 @@ test_provider_SOURCES = test_provider.c net_server.c ../src/clock.c ../src/conf.
     ../src/authinfo.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
-    ../src/openai_client.c ../src/json.c ../src/sse.c \
+    ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
 test_provider_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_provider_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
@@ -212,7 +212,7 @@ test_source_SOURCES = test_source.c ../src/clock.c ../src/source.c ../src/conf.c
     ../src/authinfo.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
-    ../src/openai_client.c ../src/json.c ../src/sse.c \
+    ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
 test_source_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_source_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
@@ -236,7 +236,7 @@ test_wire_LDADD = -lpthread $(TEST_TLS_LIBS)
 test_keepalive_SOURCES = test_keepalive.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c \
     ../src/conf.c ../src/wire_recorder.c ../src/json.c ../src/sse.c \
-    ../src/openai_client.c $(TEST_TLS_SOURCE)
+    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE)
 test_keepalive_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_keepalive_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_keepalive_LDADD = $(TEST_TLS_LIBS)
@@ -260,7 +260,7 @@ test_wire_recorder_LDADD = $(TEST_TLS_LIBS)
 # the drives run the chat seam (chat_begin/step), one thread, no
 # timers.
 test_openai_client_SOURCES = test_openai_client.c net_server.c ../src/clock.c \
-    ../src/openai_client.c ../src/json.c ../src/sse.c \
+    ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES)
@@ -486,7 +486,7 @@ test_credit_SOURCES = test_credit.c net_server.c fake_clock.c ../src/conf.c \
     ../src/nevermore.c ../src/authinfo.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
-    ../src/openai_client.c ../src/json.c ../src/sse.c \
+    ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
 test_credit_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_credit_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)

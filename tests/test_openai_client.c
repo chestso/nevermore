@@ -280,7 +280,7 @@ static NmChatResult oc_canned_take(char *reply, const NmOpenaiEndpoint *ep,
 static void test_usage_rides_finish_reason_chunk(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -313,7 +313,7 @@ static void test_usage_rides_finish_reason_chunk(void)
 static void test_usage_standalone_chunk(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -346,7 +346,7 @@ static void test_usage_standalone_chunk(void)
 static void test_usage_cache_read_and_write_are_distinct(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -379,7 +379,7 @@ static void test_usage_cache_read_and_write_are_distinct(void)
 static void test_usage_reported_zero_is_not_absent(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -409,7 +409,7 @@ static void test_usage_reported_zero_is_not_absent(void)
 static void test_usage_credit_members_opencode(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -438,7 +438,7 @@ static void test_usage_credit_members_opencode(void)
 static void test_usage_absent_fires_nothing(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -465,7 +465,7 @@ static void test_usage_absent_fires_nothing(void)
 static void test_usage_null_chunk_fires_nothing(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 1, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -499,7 +499,7 @@ static void test_finish_reason_is_published(void)
      * mid-stream chunk carries `"finish_reason": null`). */
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0,
-                            NULL, NULL, NULL, 0, 0 };
+                            NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say a lot", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -541,7 +541,7 @@ static void test_native_finish_reason_is_published(void)
      * value wins, like its sibling. */
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0,
-                            NULL, NULL, NULL, 0, 0 };
+                            NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "do a thing", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -579,7 +579,7 @@ static void test_chat_stream_end_to_end(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -625,7 +625,7 @@ static void capture_round_seamed(char *body, size_t cap,
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL,
-                            cache_control, session_id, NULL, NULL, 0, 0 };
+                            cache_control, session_id, NULL, NULL, 0, 0, 0 };
     Capture cap2 = { 0 };
     NmChatRequest req = { "gpt-oss:20b", msgs, n_msgs, system, NULL, -1, -1,
                           NULL, capture_delta, NULL, &cap2, NULL };
@@ -661,7 +661,7 @@ static void capture_round_extra(char *body, size_t cap, const NmMessage *msgs,
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            hook, NULL, 0, 0 };
+                            hook, NULL, 0, 0, 0 };
     Capture cap2 = { 0 };
     NmChatRequest req = { "gpt-oss:20b", msgs, n_msgs, system, NULL, -1, -1,
                           NULL, capture_delta, NULL, &cap2, NULL };
@@ -711,7 +711,7 @@ static void capture_round_effort(char *body, size_t cap, NmEffortWire wire,
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     ep.effort_wire = wire;
     Capture cap2 = { 0 };
     NmChatRequest req = { "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL,
@@ -983,7 +983,7 @@ static void test_chat_image_large_body_growth(void)
         "0\r\n\r\n";
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     const char *parts[1] = { part };
     NmMessage msg = { "user", "big one", NULL, NULL, parts, 1, NULL, NULL };
     Capture cap = { 0 };
@@ -1010,7 +1010,7 @@ static void test_chat_image_large_body_growth(void)
 static void test_chat_image_delta_fires_whole_url(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "draw", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1043,7 +1043,7 @@ static void test_chat_image_delta_fires_whole_url(void)
 static void test_chat_image_delta_bare_url_is_forwarded(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "draw", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1093,7 +1093,7 @@ static void test_chat_image_single_huge_event(void)
     /* The round reply is the built body wrapped in chunked framing; the
      * canned round takes ownership and frees it. */
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test",
-                            NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+                            NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "draw", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1215,7 +1215,7 @@ static void test_chat_step_traffic_counts_comment_bytes(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1289,7 +1289,7 @@ static void test_chat_step_pending_between_events(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1382,7 +1382,7 @@ static void test_chat_step_drains_everything_available(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1485,7 +1485,7 @@ static void test_chat_step_whole_response_in_first_read_delivers_tools(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1557,7 +1557,7 @@ static void test_parallel_calls_with_same_index_stay_distinct(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "do two things", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1605,7 +1605,7 @@ static void test_fragmented_tool_args_merge_by_index_and_id(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "do two things", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1637,7 +1637,7 @@ static void test_chat_step_cancel_mid_stream(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { base, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1675,7 +1675,7 @@ static void test_chat_auth_error_carries_detail(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "bad-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1694,7 +1694,7 @@ static void test_chat_auth_error_carries_detail(void)
  * the result message. */
 static void test_chat_connect_refused_names_target(void)
 {
-    NmOpenaiEndpoint ep = { "http://127.0.0.1:1/v1", NULL, NULL, "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { "http://127.0.0.1:1/v1", NULL, NULL, "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1706,6 +1706,64 @@ static void test_chat_connect_refused_names_target(void)
     /* The loopback RST can beat begin's return or land in the first
      * step; either way the message must name the target. */
     ASSERT_TRUE(strstr(r.message, "127.0.0.1") != NULL);
+}
+
+/* The body cap (NmOpenaiEndpoint.max_request_body): the provider's own
+ * ceiling is a wire fact, and crossing it is refused LOCALLY — before
+ * headers, connection or queue — naming the size, the cap and the way
+ * out. The dead base_url is the proof of "before connection": had the
+ * request dialed, the transport would have named 127.0.0.1 instead (the
+ * test above proves that path says so). */
+static void test_max_request_body_refuses_locally(void)
+{
+    NmOpenaiEndpoint ep = { "http://127.0.0.1:1/v1", NULL, NULL, "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 64 };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmChatRequest req = {
+        "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
+    };
+
+    NmChatResult r = nm_openai_chat(&ep, &req);
+    ASSERT_EQ(r.status, NM_CHAT_ERR_TRANSPORT);
+    ASSERT_EQ(r.http_status, 0); /* no HTTP exchange happened at all */
+    /* The three facts, in our words: size, cap, way out. */
+    ASSERT_TRUE(strstr(r.message, "exceeds") != NULL);
+    ASSERT_TRUE(strstr(r.message, "64 B") != NULL);
+    ASSERT_TRUE(strstr(r.message, "image_live") != NULL);
+    /* And it is the local sentence, not the transport's. */
+    ASSERT_TRUE(strstr(r.message, "127.0.0.1") == NULL);
+}
+
+/* Under the cap the request flows as always, and the comparison is
+ * byte-exact: a body EQUAL to the cap passes, only more than it is
+ * refused — the provider's own cliff semantics (docs/OLLAMA-CLOUD-API.md
+ * §6.19: the cap answers 200, one byte over answers 400). Round one
+ * measures the composed body from what the peer received; round two sets
+ * the cap to exactly that length and expects the same round served. */
+static void test_max_request_body_boundary_is_byte_exact(void)
+{
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, (size_t)1 << 30 };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmChatRequest req = {
+        "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
+    };
+    static const char REPLY[] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},"
+        "\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+
+    char wire[4096];
+    NmChatResult r = oc_canned_take(sse_body_reply(REPLY), &ep, &req,
+                                    wire, sizeof(wire));
+    ASSERT_EQ(r.status, NM_CHAT_OK);
+    /* The peer's request minus the header block IS the body. */
+    const char *sep = strstr(wire, "\r\n\r\n");
+    ASSERT_TRUE(sep != NULL);
+    size_t body_len = strlen(sep + 4);
+    ASSERT_TRUE(body_len > 0);
+
+    ep.max_request_body = body_len; /* exact: == cap passes */
+    r = oc_canned_take(sse_body_reply(REPLY), &ep, &req, NULL, 0);
+    ASSERT_EQ(r.status, NM_CHAT_OK);
 }
 
 /* Truncated body: Content-Length promises more than the peer
@@ -1723,7 +1781,7 @@ static void test_chat_truncated_body_reports_byte_counts(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1763,7 +1821,7 @@ static void test_chat_no_done_after_finish_reason_is_complete(void)
         "0\r\n\r\n";
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1792,7 +1850,7 @@ static void test_chat_no_done_and_no_finish_reason_is_truncated(void)
         "0\r\n\r\n";
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -1827,7 +1885,7 @@ static void test_chat_long_error_body_is_clipped(void)
     reply[n + 700] = '\0';
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1866,7 +1924,7 @@ static void test_chat_midstream_error_event_is_fatal(void)
 {
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -1965,7 +2023,7 @@ static void test_extra_headers_ordered_between_auth_and_ua(void)
         { "x-opencode-session", "nm-0123456789abcdef0123456789abcdef", 0 },
         { "x-second", "two", 0 },
     };
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 2, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 2, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req2 = {
@@ -2000,7 +2058,7 @@ static void test_extra_headers_empty_value_is_skipped(void)
         { "x-null-value", NULL, 0 },      /* no value: skipped */
         { "x-live", "yes", 0 },           /* the one real pair */
     };
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 4, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 4, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req2 = {
@@ -2023,7 +2081,7 @@ static void test_extra_headers_empty_value_is_skipped(void)
 static void test_extra_headers_null_changes_nothing(void)
 {
     char req[4096] = { 0 }; /* what the peer received */
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req2 = {
@@ -2161,7 +2219,7 @@ static void test_extra_headers_redaction_marker(void)
         { "x-opencode-session", "nm-visible-session", 0 },
         { "x-future-key", "super-secret-value", 1 },
     };
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 2, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", extras, 2, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req2 = {
@@ -2204,7 +2262,7 @@ static void test_unmarked_extra_headers_logged_verbatim(void)
         { "x-route-affinity", "ed926fff3042616d", 0 },
         { "x-machine-id", "0123456789abcdef", 0 },
     };
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "sk-or-secret", "nevermore (nevermore agent)", extras, 3, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "sk-or-secret", "nevermore (nevermore agent)", extras, 3, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req2 = {
@@ -2240,7 +2298,7 @@ static void test_wiretap_401_records_error_with_status(void)
 
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "wiretap-secret-key",
                             "nevermore-test", NULL, 0, 0, NULL, 0, NULL,
-                            NULL, NULL, 0, 0 };
+                            NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     NmChatRequest req = {
         "gpt-4o", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
@@ -2274,7 +2332,7 @@ static void test_wiretap_stream_records_events(void)
     ASSERT_EQ(nm_wire_recorder_init("ollama:cloud", "gpt-oss:20b"), 1);
 
     NmOpenaiEndpoint ep = { NULL, "Bearer %s", "key", "nevermore-test",
-                            NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+                            NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2307,7 +2365,7 @@ static void test_wiretap_stream_records_events(void)
  * simply reflects what it was handed. */
 static void test_reasoning_content_serialized_when_attached(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = {
         "assistant", NULL,
         "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":"
@@ -2335,7 +2393,7 @@ static void test_reasoning_content_serialized_when_attached(void)
  * empty string (the composer's default). */
 static void test_reasoning_content_omitted_when_absent(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "assistant", "answered plainly", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2359,7 +2417,7 @@ static void test_reasoning_content_omitted_when_absent(void)
  * `"reasoning_content":""` rather than dropping it. */
 static void test_reasoning_content_empty_string_emits_field(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = {
         "assistant", NULL,
         "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":"
@@ -2388,7 +2446,7 @@ static void test_reasoning_content_empty_string_emits_field(void)
  * (nm_agent_signature_echo). */
 static void test_reasoning_details_serialized_when_attached(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = {
         "assistant", NULL,
         "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":"
@@ -2429,7 +2487,7 @@ static void test_reasoning_details_serialized_when_attached(void)
  * invents one (strict echo-back). */
 static void test_reasoning_details_omitted_when_absent(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msgs[2] = {
         { "assistant", "answered plainly", NULL, NULL, NULL, 0, NULL,
           NULL },
@@ -2456,7 +2514,7 @@ static void test_reasoning_details_omitted_when_absent(void)
  * not). */
 static void test_reasoning_details_malformed_omitted(void)
 {
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "assistant", "hi", NULL, NULL, NULL, 0, NULL,
                       "not json" };
     Capture cap = { 0 };
@@ -2487,7 +2545,7 @@ static void test_reasoning_details_malformed_omitted(void)
 static void test_reasoning_details_accumulate_across_chunks(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "do a thing", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2538,7 +2596,7 @@ static void test_reasoning_details_accumulate_across_chunks(void)
 static void test_reasoning_details_absent_never_fires(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2564,7 +2622,7 @@ static void test_reasoning_details_absent_never_fires(void)
 static void test_reasoning_details_fire_without_reasoning_text(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "go", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2594,7 +2652,7 @@ static void test_reasoning_details_fire_without_reasoning_text(void)
 static void test_reasoning_details_nonobject_elements_skipped(void)
 {
 
-    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0 };
+    NmOpenaiEndpoint ep = { NULL, "Bearer %s", "test-key", "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
     NmMessage msg = { "user", "go", NULL, NULL, NULL, 0, NULL, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
@@ -2716,6 +2774,8 @@ int main(int argc, char *argv[])
     RUN_TEST(test_chat_step_cancel_mid_stream);
     RUN_TEST(test_chat_auth_error_carries_detail);
     RUN_TEST(test_chat_connect_refused_names_target);
+    RUN_TEST(test_max_request_body_refuses_locally);
+    RUN_TEST(test_max_request_body_boundary_is_byte_exact);
     RUN_TEST(test_chat_truncated_body_reports_byte_counts);
     RUN_TEST(test_chat_no_done_after_finish_reason_is_complete);
     RUN_TEST(test_chat_no_done_and_no_finish_reason_is_truncated);

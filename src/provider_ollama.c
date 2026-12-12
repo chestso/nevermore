@@ -31,6 +31,18 @@
 #define OLLAMA_LOCAL_DEFAULT "http://localhost:11434/v1"
 #define OLLAMA_CLOUD_DEFAULT "https://ollama.com/v1"
 
+/* The request-body cap both tiers enforce locally (NmOpenaiEndpoint's
+ * max_request_body): Ollama's own server caps the request body at
+ * 32 MiB, byte-exact (33,554,432 B answers 200, +1 answers 400; measured
+ * 2026-10-20, docs/OLLAMA-CLOUD-API.md §6.19), and the OpenAI-compatible
+ * route reports it as the opaque "failed to read request body". The
+ * cloud edge IS that server. The LOCAL tier runs the same upstream
+ * routes.go MaxBytesReader — an assumption about daemon versions, noted
+ * here rather than hidden: a daemon old enough not to carry the cap
+ * would still legally accept these bodies, but a 32 MiB+ local request
+ * is already a memory problem, and the refusal names the way out. */
+#define OLLAMA_REQUEST_BODY_MAX (32u * 1024u * 1024u)
+
 /* The fallback catalog is GENERATED (tools/generate-catalogs.py): the
  * cloud's whole verbose list with full coverage - the label, the
  * context window and the vision claim. It is the CLOUD's catalog: the
@@ -82,6 +94,8 @@ static void ollama_chat_endpoint(const NmProvider *p, const NmChatRequest *req,
     ep->effort_wire =
         (p && p->id == NM_PROVIDER_OLLAMA_LOCAL) ? NM_EFFORT_NONE
                                                  : NM_EFFORT_TOP;
+    /* One wire fact for both tiers: the 32 MiB server-side cap above. */
+    ep->max_request_body = OLLAMA_REQUEST_BODY_MAX;
 }
 
 const NmOpenaiCompat nm_ollama_compat = {
