@@ -500,6 +500,12 @@ const NmSession *nm_agent_session(const NmAgent *a);
  * bytes, and is untouched. */
 int nm_agent_adopt_session(NmAgent *a, NmSession *s);
 
+/* The system prompt this agent stamps into every session it mints fresh:
+ * the assembled context text, borrowed; valid for the agent's lifetime.
+ * Backs `/new` — a fresh chat rides the same prompt the next session built
+ * by this agent would carry, never the ended conversation's copy. */
+const char *nm_agent_system_prompt(const NmAgent *a);
+
 /* The attached image's captured facts (alt name, format, dims, byte
  * count) for the UI's attach line, or NULL when the id is unknown. */
 const NmImage *nm_agent_image(const NmAgent *a, size_t id);

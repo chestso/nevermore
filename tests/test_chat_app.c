@@ -8426,6 +8426,121 @@ static void test_session_load_refuses_garbage(void)
                        "session: nothing yet — no turn has run") != NULL);
 }
 
+/* /new — the fresh chat on the same provider and model. The boundary is
+ * the command's whole record; the session becomes the minted one (one
+ * message: the SAME assembled system prompt, not the ended conversation's
+ * copy); and the real-stack proof is the next request's wire: the fresh
+ * prefix plus the new user message, and nothing the old chat said. */
+static void test_new_starts_a_fresh_chat(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"live answer\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"kept going\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "live question");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h), "live answer") != NULL);
+
+    /* The live session's shape before the boundary: prompt + exchange.
+     * The prompt is COPIED: the adopt frees the old session, and the
+     * borrowed pointer would dangle across the boundary. */
+    const NmSession *sess = nm_agent_session(nm_chat_app_agent(h->app));
+    ASSERT_EQ(nm_session_len(sess), 3u);
+    char *prompt = strdup(nm_session_get(sess, 0)->content);
+    ASSERT_NOT_NULL(prompt);
+
+    harness_submit(h, "/new");
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "— new chat (same provider and model;") != NULL);
+    ASSERT_TRUE(strstr(out, "/session save <path> keeps one") != NULL);
+
+    /* The session IS the minted one: one message, the system role, and
+     * the agent's own current prompt byte-for-byte. */
+    sess = nm_agent_session(nm_chat_app_agent(h->app));
+    ASSERT_EQ(nm_session_len(sess), 1u);
+    ASSERT_EQ(nm_session_get(sess, 0)->role, NM_ROLE_SYSTEM);
+    ASSERT_TRUE(strcmp(nm_session_get(sess, 0)->content, prompt) == 0);
+    free(prompt);
+
+    /* The real-stack prefix proof: round two carries the fresh prefix
+     * and its own message; the ended chat never rides the wire. */
+    harness_submit(h, "continue");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_TRUE(strstr(greq(sc.ts), "\"model\":\"test-model\"") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "continue") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "live question") == NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "live answer") == NULL);
+}
+
+/* The pending attachments index the ended history, so they die with it —
+ * reported like a provider switch's drop, never silent. */
+static void test_new_drops_pending_attachments(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    const char *path = chat_png_fixture("chat-new.png");
+    char cmd[320];
+    snprintf(cmd, sizeof(cmd), "/image %s", path);
+    harness_submit(h, cmd);
+    ASSERT_TRUE(strstr(harness_read(h), "image: chat-new.png") != NULL);
+
+    harness_submit(h, "/new");
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "— new chat") != NULL);
+    ASSERT_TRUE(strstr(out,
+                       "image: 1 pending attachment dropped with the "
+                       "session") != NULL);
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    remove(path);
+}
+
+/* /new takes no arguments: an argument is refused by name, and the chat
+ * stands untouched. */
+static void test_new_takes_no_arguments(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_submit(h, "/new now");
+    ASSERT_TRUE(strstr(harness_read(h), "chat: /new takes no arguments") !=
+                NULL);
+    harness_submit(h, "/session");
+    ASSERT_TRUE(strstr(harness_read(h), "nothing yet") != NULL);
+}
+
+/* While a turn is in flight the line waits in the input (the silent
+ * type-ahead no-op) and NOTHING swaps — the live session stands until the
+ * cancel ends the turn and the buffered line submits then. */
+static void test_new_waits_for_the_turn(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] = ""; /* stalls: no bytes, so the turn stays in flight */
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    harness_submit(h, "stall please");
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    const NmSession *live = nm_agent_session(nm_chat_app_agent(h->app));
+    ASSERT_EQ(nm_session_len(live), 2u); /* the prompt + this turn */
+
+    harness_submit(h, "/new");
+    ASSERT_TRUE(strstr(harness_read(h), "— new chat") == NULL);
+    ASSERT_EQ(nm_agent_session(nm_chat_app_agent(h->app)), live);
+
+    /* The cancel ends the turn; the buffered line submits now. */
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    harness_enter(h);
+    ASSERT_TRUE(strstr(harness_read(h), "— new chat") != NULL);
+    ASSERT_EQ(nm_session_len(nm_agent_session(nm_chat_app_agent(h->app))),
+              1u);
+}
+
 /* Nothing has been said yet: the commands say so rather than invent a
  * session or write an empty file. */
 static void test_session_commands_without_a_turn(void)
@@ -10806,6 +10921,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_session_load_replaces_the_chat);
     RUN_TEST(test_session_load_waits_for_the_turn);
     RUN_TEST(test_session_load_refuses_garbage);
+    RUN_TEST(test_new_starts_a_fresh_chat);
+    RUN_TEST(test_new_drops_pending_attachments);
+    RUN_TEST(test_new_takes_no_arguments);
+    RUN_TEST(test_new_waits_for_the_turn);
     RUN_TEST(test_session_commands_without_a_turn);
     RUN_TEST(test_transcript_command_saves_markdown);
     RUN_TEST(test_model_picker_table);

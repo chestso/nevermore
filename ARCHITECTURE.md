@@ -708,7 +708,9 @@ marker in `content`.
 which backs `/session`, `/session list` and `/session save`. The session is
 append-only and the agent is its only writer, so the one non-const door is a
 whole-session SWAP — `nm_agent_adopt_session(a, s)`, which backs
-`/session load`: refused while a turn is in flight, and on success the agent
+`/session load` and `/new` (the fresh chat adopts a session minted with
+`nm_agent_system_prompt`, the agent's own current prompt — never the ended
+conversation's copy): refused while a turn is in flight, and on success the agent
 owns the loaded session, kills the `<env>` git stage, closes the capability
 clause's gate (a loaded message 0 is final; re-deriving it would change the
 prefix the loaded chat already paid for) and resets what a fresh agent starts

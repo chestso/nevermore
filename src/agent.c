@@ -1599,6 +1599,18 @@ int nm_agent_adopt_session(NmAgent *a, NmSession *s)
     return 0;
 }
 
+/* The prompt a fresh session of THIS agent is minted with: the context's
+ * assembled text (borrowed, valid for the agent's lifetime). `/new` mints
+ * through it, so the fresh chat's wire prefix is the same prompt the next
+ * boot would carry — never the ended conversation's possibly-stale copy
+ * (an adopted file's message 0 included). */
+const char *nm_agent_system_prompt(const NmAgent *a)
+{
+    if (!a || !a->context)
+        return NULL;
+    return nm_context_system_prompt(a->context);
+}
+
 /* Reset the per-round accumulation (start of each round). */
 static void round_reset(NmAgent *a)
 {

@@ -2963,6 +2963,9 @@ static void print_help(NmChatApp *app)
                   "  /image save [n] [path]\n"
                   "                     write image n (default: the newest)\n"
                   "                     to a file (default: nevermore-image-<n>)\n"
+                  "  /new               a fresh chat on the same provider and\n"
+                  "                     model (the transcript starts over;\n"
+                  "                     /session save keeps the old one)\n"
                   "  /session           the session: message counts, images\n"
                   "  /session list      every message, numbered\n"
                   "  /session save [p]  write the session as markdown\n"
@@ -5205,6 +5208,70 @@ static void session_load(NmChatApp *app, const char *arg)
                  dropped, dropped == 1 ? "" : "s");
 }
 
+/* /new — the fresh chat on the SAME provider and model: the boundary
+ * /session load borrows whole, with a freshly minted empty session in
+ * place of the file. This is the way out reminder.c's hot tier already
+ * promises ("a new chat (/new) is needed to continue").
+ *
+ * What STANDS where a /provider switch would drop it: the provider, the
+ * model, the catalog state and the credits store — they are facts about
+ * the KEY and the machine, not about the conversation. The balance's
+ * folded history happened; un-folding it would lie. What GOES: the wire
+ * history (the old session, freed by the adopt), the transcript's rows
+ * (the record starts over with this boundary as its first events — the
+ * command itself is in the transcript, every user action is), and the
+ * pending attachments (an id into the dead history is worse than a lost
+ * attachment, so the drop is reported like a provider switch's). The old
+ * chat is NOT saved anywhere: an auto-write would clobber a prior save
+ * silently, and refusing until saved is a modal nag — the notice names
+ * the remedy instead. */
+static void new_command(NmChatApp *app, const char *arg)
+{
+    if (*arg) {
+        sys_role(app, NM_SGR_ERROR, "chat: /new takes no arguments");
+        return;
+    }
+    if (app_busy(app)) {
+        sys_role(app, NM_SGR_ERROR, "chat: a turn or command is running — "
+                                    "/new after it finishes");
+        return;
+    }
+    NmSession *s = nm_session_new(nm_agent_system_prompt(app->agent));
+    if (!s) {
+        sys_role(app, NM_SGR_ERROR, "chat: cannot start a new chat — out "
+                                    "of memory");
+        return;
+    }
+    if (nm_agent_adopt_session(app->agent, s) != 0) {
+        /* Unreachable past the app_busy refusal; kept so the seam owns
+         * its own failure, not the caller's ordering (session_load's
+         * same rule). */
+        nm_session_free(s);
+        sys_role(app, NM_SGR_ERROR, "chat: a turn is in flight — /new after "
+                                    "it finishes");
+        return;
+    }
+    /* The boundary, verbatim from /session load's post-adopt block: the
+     * pending set dies with the history it indexed, the hint is
+     * chat-scoped, and the record resets BEFORE the notice lines below —
+     * they are the fresh transcript's first events. */
+    size_t dropped = app->n_pending;
+    pending_clear(app);
+    app->image_hint_shown = 0;
+    nm_transcript_reset(app->record);
+    send_msg(app, tui_msg_transcript_clear());
+    hold_discard(app, NM_STREAM_ID_CONTENT);
+    hold_discard(app, NM_STREAM_ID_REASONING);
+    app->pending_sep = 0;
+    app->reasoning_open = 0;
+    sys_line(app, "— new chat (same provider and model; the previous "
+                  "conversation ended — /session save <path> keeps one) —");
+    if (dropped)
+        sys_line(app, "image: %zu pending attachment%s dropped with the "
+                      "session",
+                 dropped, dropped == 1 ? "" : "s");
+}
+
 static void session_command(NmChatApp *app, const char *arg)
 {
     const char *p = arg;
@@ -5573,6 +5640,10 @@ static void run_command(NmChatApp *app, const char *text, TuiCmd **cmd_out)
         image_command(app, arg);
         return;
     }
+    if (NAME_IS("new")) {
+        new_command(app, arg);
+        return;
+    }
     if (NAME_IS("session")) {
         session_command(app, arg);
         return;
@@ -5739,8 +5810,8 @@ static void complete_commands(NmChatApp *app, const char *prefix, int word_start
     (void)word_start;
     static const char *const commands[] = {
         "/help", "/model", "/provider", "/config", "/context", "/credits",
-        "/skills", "/image", "/session", "/transcript", "/ps", "/kill",
-        "/quit",
+        "/skills", "/image", "/new", "/session", "/transcript", "/ps",
+        "/kill", "/quit",
         "/routing", "/tier", "/maxprice", "/preset", "/effort", NULL
     };
     const char *matches[20];
