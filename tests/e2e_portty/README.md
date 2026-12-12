@@ -25,6 +25,11 @@ Under `make check` the Makefile exports both variables
 `PATH`), so the same driver covers the release build, `build-asan`
 (the ASan binary is what gets driven there), and `distcheck`.
 
+The same rig is the debugging tool: `NM_E2E_NEVERMORE` points at any build (the
+ASan tree included), an ad-hoc `*.script` beside the driver replays any gesture
+you can type, and a failing run prints the raw PTY capture's tail with escapes
+visible — the first thing worth seeing when the grid lies.
+
 ## What the driver does
 
 1. **Preconditions** (each failing one exits 77, the automake SKIP —
@@ -67,6 +72,15 @@ state, not a gap. `COFFER_BIN` overrides which `coffer` the driver
 execs (default: `coffer` from `PATH`).
 
 ## Writing a scenario
+
+Scope first: this set is BASIC SMOKE plus the debugging rig, deliberately
+not everything. A scenario earns its place only by proving what no unit test
+can — the BUILT binary's bytes through a real terminal (a turn end to end, a
+`!` run). Everything else stays where the unit tests own it: grid and reflow
+facts are nacre's, and the colour tiers, the tool-round phases, the web-search
+semantics and the codec bytes are nevermore's own pins. Two scenarios ship; no
+third is owed unless that built-binary-through-a-terminal question appears
+again.
 
 Add `<name>.script` (the CLI's vocabulary: `wait-for`, `send`,
 `raw`, `assert-contains`, `assert-not-contains`, `await-exit`,
