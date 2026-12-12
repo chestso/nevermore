@@ -380,8 +380,8 @@ test_agent_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_agent_LDADD = $(NACRE_LIBS) -lpthread $(TEST_TLS_LIBS)
 
 # Spinner: pure model — the spinner OBJECT (one phase per object, a
-# style switch resets it), the dot's size ramp + color pulse, the
-# 16-color blink, the star rotation, cycle + stop semantics. No
+# style switch resets it), the dot's color pulse, the 16-color
+# blink, the star rotation, cycle + stop semantics. No
 # terminal I/O and no nacre here (the color tier is an argument), so the
 # binary also runs under the Wine pre-flight; chat_app wires the ticks
 # to nacre's on_tick and pins the app-side paint.
