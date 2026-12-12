@@ -153,6 +153,8 @@ nevermore_SOURCES = \
     transport.c \
     connection_layout.h \
     transport_socket.c \
+    inflate.h \
+    inflate.c \
     addr_cache.h \
     addr_cache.c \
     wire_recorder.h \

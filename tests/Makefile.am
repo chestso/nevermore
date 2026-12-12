@@ -4,6 +4,7 @@
 check_PROGRAMS = \
     test_sse \
     test_json \
+    test_inflate \
     test_addr_cache \
     test_authinfo \
     test_config \
@@ -124,6 +125,11 @@ test_sse_CFLAGS = $(TEST_CFLAGS)
 # JSON parser/builders (pure C).
 test_json_SOURCES = test_json.c ../src/json.c
 test_json_CFLAGS = $(TEST_CFLAGS)
+
+# The gzip decoder (pure C; its fixtures are embedded vectors proven against
+# the system gzip by scripts/gen-inflate-fixtures.py).
+test_inflate_SOURCES = test_inflate.c ../src/inflate.c
+test_inflate_CFLAGS = $(TEST_CFLAGS)
 
 # The name service's answers, remembered: a pure table, so the only
 # dependency is the clock — and this binary owns it (fake_clock.c INSTEAD
