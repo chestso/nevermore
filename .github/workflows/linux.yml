@@ -222,7 +222,11 @@ jobs:
           # ANSI256 SGR parameter buffers hold any int now, which GCC's
           # -Wformat-truncation flagged on every build of the v0.16.0
           # pin. No API or behaviour changes; all three pins carry it.
-          ref: v0.16.1
+          # v0.16.2-v0.16.4 are packaging moves with no API or behaviour
+          # change: the tarball ships the docs its README links to, nacre.pc
+          # carries the sanitizer flags of the build it was installed from,
+          # and the hand-kept NEWS changelog is gone. The pin follows.
+          ref: v0.16.4
           path: nacre
           fetch-depth: 0
 
@@ -356,7 +360,7 @@ jobs:
           # nacre.pc is a hard error, so a tarball job cannot skip the
           # dependency it does not compile. The tag is the one the linux
           # build job's note explains.
-          ref: v0.16.1
+          ref: v0.16.4
           path: nacre
           fetch-depth: 0
 
