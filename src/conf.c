@@ -50,80 +50,6 @@
 #define NM_CONFIG_VAL  1024
 #define NM_CONFIG_PATH 4096
 
-#define NM_CFG_NKEYS 29
-
-/* The scoped-key pool: `<base>.<provider>` is a family, not a fixed
- * list, and FOUR bases live in it — `model`, `routing`, `tier` and
- * `max_price` — times the registry cap (NM_PROVIDER_MAX, 16). Only the
- * two PERSISTED layers have a scoped spelling (-m and $NEVERMORE_MODEL
- * are run-level overrides, bound to the resolved provider, never
- * stored), so a fixed table suffices; but the cap is
- * a DATA-LOSS boundary, not a scratch limit: past it the loader drops
- * the overflow with a warning, and a real config (a model for a few
- * providers plus one provider's three knobs) reaches 9-12. 32 holds a
- * full knob set for every provider with room to spare. */
-#define NM_CFG_NSCOPED 32
-
-typedef struct
-{
-    const char *name;
-    const char *env;
-    const char *def; /* built-in default text, NULL = none */
-    char user[NM_CONFIG_VAL];
-    char shadow[NM_CONFIG_VAL];
-    char env_v[NM_CONFIG_VAL];
-    char cli[NM_CONFIG_VAL];
-    char runtime[NM_CONFIG_VAL];
-} CfgKey;
-
-/* A provider-scoped key (`model.<provider>`): the plain key's user and
- * shadow spellings, per provider. The scoped pool lives beside the
- * fixed key table; nm_config_scoped_key_at lists the SET ones. */
-typedef struct
-{
-    char name[NM_CFG_SCOPED_KEY]; /* "model.<provider>" */
-    char user[NM_CONFIG_VAL];
-    char shadow[NM_CONFIG_VAL];
-} CfgScoped;
-
-struct NmConfig
-{
-    CfgKey keys[NM_CFG_NKEYS];
-    CfgScoped scoped[NM_CFG_NSCOPED];
-    int n_scoped;
-    char user_path[NM_CONFIG_PATH];
-    char shadow_path[NM_CONFIG_PATH];
-    int user_present;
-    int shadow_count;
-    /* The run-level model overrides (-m and $NEVERMORE_MODEL): the CLI
-     * and environment layers of ONE provider's model, bound after the
-     * provider layers are set (nm_config_bind_model). Empty scope = no
-     * override. */
-    char model_cli[NM_CONFIG_VAL];
-    char model_env[NM_CONFIG_VAL];
-    char model_scope[NM_CFG_SCOPED_KEY];
-    /* Reused rewrite scratch (serialization). */
-    char *out;
-    size_t out_cap;
-};
-
-/* Path overrides (test seam). Process-global: the paths are a process
- * property, and a test overrides them before nm_config_load. */
-static char g_user_override[NM_CONFIG_PATH];
-static char g_shadow_override[NM_CONFIG_PATH];
-
-/* The process-global store the machinery reads (see conf.h).
- * main.c installs it; tests install a scratch one (or leave it NULL
- * for built-in defaults). */
-static NmConfig *g_store;
-
-void nm_config_set_store(NmConfig *c) { g_store = c; }
-NmConfig *nm_config_store(void) { return g_store; }
-
-/* ---------------------------------------------------------------- */
-/* Key table / validation                                            */
-/* ---------------------------------------------------------------- */
-
 /* The key vocabulary with its environment spelling, built-in default
  * and the user-facing words (what the knob does, which values it
  * takes) — the ONE declaration init_keys, nm_config_default,
@@ -132,7 +58,10 @@ NmConfig *nm_config_store(void) { return g_store; }
  * macro where a module owns the value. The `vals` text restates the
  * branch of normalize_value that actually enforces the grammar —
  * never looser, never wider (the refusal and the /config card quote
- * it, so a drift would lie on every error message). */
+ * it, so a drift would lie on every error message). The table sits ABOVE
+ * struct NmConfig on purpose: keys[] is sized from it, so the count stays
+ * DERIVED (below), never typed — a row added or dropped cannot desync it.
+ */
 static const struct
 {
     const char *name;
@@ -140,7 +69,7 @@ static const struct
     const char *def;  /* NULL = no built-in default */
     const char *desc; /* one line: what the knob does */
     const char *vals; /* the accepted grammar, user's terms */
-} KEYS[NM_CFG_NKEYS] = {
+} KEYS[] = {
     /* provider HAS a built-in default: it is the active-provider source
      * the scoped `model.<provider>` lookup keys on, so it must always
      * resolve (main.c used to hardcode the same fallback). */
@@ -246,6 +175,84 @@ static const struct
       NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT),
       "the tool worker's ceiling", "milliseconds, or off = no limit" },
 };
+
+#define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
+
+/* The scoped-key pool: `<base>.<provider>` is a family, not a fixed
+ * list, and FOUR bases live in it — `model`, `routing`, `tier` and
+ * `max_price` — times the registry cap (NM_PROVIDER_MAX, 16). Only the
+ * two PERSISTED layers have a scoped spelling (-m and $NEVERMORE_MODEL
+ * are run-level overrides, bound to the resolved provider, never
+ * stored), so a fixed table suffices; but the cap is
+ * a DATA-LOSS boundary, not a scratch limit: past it the loader drops
+ * the overflow with a warning, and a real config (a model for a few
+ * providers plus one provider's three knobs) reaches 9-12. 32 holds a
+ * full knob set for every provider with room to spare. */
+#define NM_CFG_NSCOPED 32
+
+typedef struct
+{
+    const char *name;
+    const char *env;
+    const char *def; /* built-in default text, NULL = none */
+    char user[NM_CONFIG_VAL];
+    char shadow[NM_CONFIG_VAL];
+    char env_v[NM_CONFIG_VAL];
+    char cli[NM_CONFIG_VAL];
+    char runtime[NM_CONFIG_VAL];
+} CfgKey;
+
+/* A provider-scoped key (`model.<provider>`): the plain key's user and
+ * shadow spellings, per provider. The scoped pool lives beside the
+ * fixed key table; nm_config_scoped_key_at lists the SET ones. */
+typedef struct
+{
+    char name[NM_CFG_SCOPED_KEY]; /* "model.<provider>" */
+    char user[NM_CONFIG_VAL];
+    char shadow[NM_CONFIG_VAL];
+} CfgScoped;
+
+struct NmConfig
+{
+    CfgKey keys[NM_CFG_NKEYS];
+    CfgScoped scoped[NM_CFG_NSCOPED];
+    int n_scoped;
+    char user_path[NM_CONFIG_PATH];
+    char shadow_path[NM_CONFIG_PATH];
+    int user_present;
+    int shadow_count;
+    /* The run-level model overrides (-m and $NEVERMORE_MODEL): the CLI
+     * and environment layers of ONE provider's model, bound after the
+     * provider layers are set (nm_config_bind_model). Empty scope = no
+     * override. */
+    char model_cli[NM_CONFIG_VAL];
+    char model_env[NM_CONFIG_VAL];
+    char model_scope[NM_CFG_SCOPED_KEY];
+    /* Reused rewrite scratch (serialization). */
+    char *out;
+    size_t out_cap;
+};
+
+/* Path overrides (test seam). Process-global: the paths are a process
+ * property, and a test overrides them before nm_config_load. */
+static char g_user_override[NM_CONFIG_PATH];
+static char g_shadow_override[NM_CONFIG_PATH];
+
+/* The process-global store the machinery reads (see conf.h).
+ * main.c installs it; tests install a scratch one (or leave it NULL
+ * for built-in defaults). */
+static NmConfig *g_store;
+
+void nm_config_set_store(NmConfig *c) { g_store = c; }
+NmConfig *nm_config_store(void) { return g_store; }
+
+/* ---------------------------------------------------------------- */
+/* Key table / validation                                            */
+/* ---------------------------------------------------------------- */
+
+/* The vocabulary table (KEYS[]) and the derived NM_CFG_NKEYS live above
+ * struct NmConfig — keys[] is sized from the table, so the count can never
+ * drift from it. What follows is what reads them. */
 
 static void init_keys(NmConfig *c)
 {
