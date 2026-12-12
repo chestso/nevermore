@@ -442,10 +442,11 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
             "exec_command: arguments are not a JSON object"));
     }
 
-    const char *cmd = nm_json_str(nm_json_get(args, "cmd"));
+    const char *cmd = nm_json_str(nm_json_get(args, "command"));
     if (!cmd || !*cmd) {
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error("exec_command: missing cmd"));
+        return fail_exec(
+            nm_tool_result_error("exec_command: missing command"));
     }
     /* The workdir arg, else the call context's working directory, else
      * inherit ours. */
@@ -834,8 +835,8 @@ static NmToolResult kill_job_exec(const NmTool *tool,
 
 static const char exec_command_schema[] =
     "{\"type\":\"object\",\"properties\":{"
-    "\"cmd\":{\"type\":\"string\",\"description\":\"Shell command to start "
-    "(runs in its own terminal).\"},"
+    "\"command\":{\"type\":\"string\",\"description\":\"Shell command to "
+    "start (runs in its own terminal).\"},"
     "\"shell\":{\"type\":\"string\",\"description\":\"Shell binary to run the "
     "command with (a path or a bare name). Defaults to the platform shell: "
     "/bin/sh, or cmd.exe on Windows.\"},"
@@ -845,7 +846,7 @@ static const char exec_command_schema[] =
     "\"workdir\":{\"type\":\"string\",\"description\":\"Working directory "
     "(defaults to the agent's working directory).\"},"
     "\"yield_time_ms\":{\"type\":\"integer\",\"description\":\"" NM_EXEC_YIELD_DESC "\"}},"
-    "\"required\":[\"cmd\"]}";
+    "\"required\":[\"command\"]}";
 
 const NmTool nm_tool_exec_command = {
     .name = "exec_command",

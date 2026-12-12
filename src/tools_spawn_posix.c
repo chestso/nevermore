@@ -261,14 +261,14 @@ static const char *run_command_argv(const char *args_json, char **cmd_out)
     NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
     if (!args)
         return NULL;
-    const char *cmd_raw = nm_json_str(nm_json_get(args, "cmd"));
+    const char *cmd_raw = nm_json_str(nm_json_get(args, "command"));
     char *cmd = cmd_raw ? strdup(cmd_raw) : NULL;
     nm_json_free(args);
     if (!cmd)
-        return NULL; /* malformed args, no cmd key, or OOM */
+        return NULL; /* malformed args, no command key, or OOM */
     if (!*cmd) {
-        /* An EMPTY cmd is not a malformed argument object: hand it back
-         * so the caller refuses by name (the Windows twin already
+        /* An EMPTY command is not a malformed argument object: hand it
+         * back so the caller refuses by name (the Windows twin already
          * does). */
         *cmd_out = cmd;
         return NULL;
@@ -648,7 +648,8 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     const char *prog = run_command_argv(args_json, &cmd);
     if (!prog) {
         NmToolResult r = nm_tool_result_error(
-            cmd ? "missing or empty cmd" : "arguments are not a JSON object");
+            cmd ? "missing or empty command"
+                : "arguments are not a JSON object");
         free(cmd);
         return r;
     }
@@ -690,12 +691,12 @@ static int run_command_parent_no_timeout(void)
 
 static const char run_command_schema[] =
     "{\"type\":\"object\",\"properties\":{"
-    "\"cmd\":{\"type\":\"string\",\"description\":\"Short, non-interactive "
-    "shell command to execute (runs under /bin/sh -c, with no terminal and "
-    "no stdin).\"},"
+    "\"command\":{\"type\":\"string\",\"description\":\"Short, non-"
+    "interactive shell command to execute (runs under /bin/sh -c, with no "
+    "terminal and no stdin).\"},"
     "\"workdir\":{\"type\":\"string\",\"description\":\"Working directory "
     "(reserved; the agent's working directory applies).\"}},"
-    "\"required\":[\"cmd\"]}";
+    "\"required\":[\"command\"]}";
 
 const NmTool nm_tool_run_command = {
     .name = "run_command",

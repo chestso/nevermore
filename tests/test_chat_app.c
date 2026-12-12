@@ -3425,7 +3425,7 @@ static void credit_route(NmTsServer *s, int round, const char *req,
                                     "\"type\":\"function\","
                                     "\"function\":{\"name\":"
                                     "\"run_command\",\"arguments\":"
-                                    "\"{\\\"cmd\\\":\\\"sleep 0.5\\\"}"
+                                    "\"{\\\"command\\\":\\\"sleep 0.5\\\"}"
                                     "\"}}]}}]}\n\n"
                                     "data: [DONE]\n\n"
                                   : "data: {\"choices\":[{\"delta\":{"
@@ -4373,7 +4373,7 @@ static void test_tool_runs_async_and_spinner_ticks(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"sleep 0.3; echo hi-cmd\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"sleep 0.3; echo hi-cmd\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
@@ -4405,7 +4405,7 @@ static void test_tool_runs_async_and_spinner_ticks(void)
     NmTranscript *t = rec(h);
     ASSERT_TRUE(rec_says(t, "hi-cmd"));
     ASSERT_TRUE(rec_says_role(t, NM_SGR_TOOL, "run_command"));
-    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "cmd: sleep 0.3; echo hi-cmd"));
+    ASSERT_TRUE(rec_says_role(t, NM_SGR_RESULT, "command: sleep 0.3; echo hi-cmd"));
     /* Every row's text starts in the same column: the first row is the
      * elbow's, and the status line — which the transcript used to leave
      * out — then the body under "Output:", indented by exactly the
@@ -4434,7 +4434,7 @@ static void test_cancel_during_tool_closes_the_block(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
@@ -4449,7 +4449,7 @@ static void test_cancel_during_tool_closes_the_block(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
 
     NmTranscript *t = rec(h);
-    size_t plan = rec_find(t, -1, "cmd: sleep 5");
+    size_t plan = rec_find(t, -1, "command: sleep 5");
     size_t mark = rec_find(t, -1, "🛑 interrupted");
     ASSERT_TRUE(plan != (size_t)-1);
     ASSERT_TRUE(mark != (size_t)-1);
@@ -4468,7 +4468,7 @@ static void test_escape_cancels_the_running_tool(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"sleep 5; echo never\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
 
@@ -4976,7 +4976,7 @@ static void test_open_json_fence_before_tool_call_commits(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_d\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"sleep 0.2; echo done-check\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"sleep 0.2; echo done-check\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"Done. The tool said "
@@ -7092,7 +7092,7 @@ static void test_interest_dedupes_active_exec_job(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_x\",\"type\":\"function\",\"function\":"
         "{\"name\":\"exec_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"echo starting; sleep 30\\\","
+        "\"{\\\"command\\\":\\\"echo starting; sleep 30\\\","
         "\\\"yield_time_ms\\\":250}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
@@ -7419,7 +7419,7 @@ static void test_exec_command_spinner_tier(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_s\",\"type\":\"function\",\"function\":"
         "{\"name\":\"exec_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"sleep 30\\\",\\\"yield_time_ms\\\":5000}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"sleep 30\\\",\\\"yield_time_ms\\\":5000}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
     nm_proc_reset(); /* this test owns the registry */
@@ -9275,25 +9275,25 @@ static void test_notice_sites_each_close_their_block(void)
     ASSERT_NOT_NULL(h);
 
     nm_chat_app_on_notice("connect: IPv6 did not answer — walk 1/1", NULL);
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_START, NULL,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_START, NULL,
                         -1, NULL);
     NmToolResult res = { .status = NM_TOOL_OK, .output = "first body\n" };
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
 
     nm_chat_app_on_reminder("round-budget", "This is the last tool round.",
                             NM_REMINDER_CHANNEL_USER, NULL);
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"bravo\"}", NM_TOOL_EVENT_START, NULL,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"bravo\"}", NM_TOOL_EVENT_START, NULL,
                         -1, NULL);
     res.output = "second body\n";
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"bravo\"}", NM_TOOL_EVENT_END, &res,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"bravo\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
 
     nm_chat_app_on_warning("warning: read_file carried 1 forged tag", NULL);
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"charlie\"}", NM_TOOL_EVENT_START,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"charlie\"}", NM_TOOL_EVENT_START,
                         NULL, -1, NULL);
     res.output = "third body\n";
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"charlie\"}", NM_TOOL_EVENT_END, &res,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"charlie\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
 
     tui_runtime_flush(h->rt);
@@ -9301,10 +9301,10 @@ static void test_notice_sites_each_close_their_block(void)
 
     NmTranscript *t = rec(h);
     const char *pairs[][2] = {
-        { "connect: IPv6 did not answer", "cmd: alpha" },
+        { "connect: IPv6 did not answer", "command: alpha" },
         { "reminder (round-budget): This is the last tool round.",
-          "cmd: bravo" },
-        { "warning: read_file carried 1 forged tag", "cmd: charlie" },
+          "command: bravo" },
+        { "warning: read_file carried 1 forged tag", "command: charlie" },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
         size_t news = rec_find(t, NM_TR_SYS, pairs[i][0]);
@@ -10456,10 +10456,10 @@ static void test_record_notices_and_panel_in_order(void)
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     nm_chat_app_on_notice("connect: IPv6 did not answer — walk 1/1", NULL);
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_START, NULL,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_START, NULL,
                         -1, NULL);
     NmToolResult res = { .status = NM_TOOL_OK, .output = "first body\n" };
-    nm_chat_app_on_tool(NULL, "{\"cmd\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
+    nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
     nm_chat_app_on_reminder("round-budget", "This is the last tool round.",
                             NM_REMINDER_CHANNEL_USER, NULL);
@@ -10485,7 +10485,7 @@ static void test_record_notices_and_panel_in_order(void)
     e = rec_at(t, i++);
     ASSERT_EQ(e->kind, NM_TR_SYS);
     ASSERT_EQ(e->role, NM_SGR_RESULT);
-    ASSERT_NOT_NULL(strstr(rec_txt(e), "cmd: alpha"));
+    ASSERT_NOT_NULL(strstr(rec_txt(e), "command: alpha"));
     /* the result panel: one TOOL_ROW, the elbow flag, then the blank */
     e = rec_at(t, i++);
     ASSERT_EQ(e->kind, NM_TR_TOOL_ROW);

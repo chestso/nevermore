@@ -1543,10 +1543,10 @@ static const char PARALLEL_SAME_INDEX_SSE[] =
     "Connection: close\r\n"
     "Content-Type: text/event-stream\r\n"
     "Transfer-Encoding: chunked\r\n\r\n"
-    "10e\r\n"
+    "112\r\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
     "\"id\":\"call_a\",\"type\":\"function\",\"function\":"
-    "{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}},"
+    "{\"name\":\"run_command\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}},"
     "{\"index\":0,\"id\":\"call_b\",\"type\":\"function\",\"function\":"
     "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/x.c\\\"}\"}}]}}]}\n\n\r\n"
     "e\r\ndata: [DONE]\n\n\r\n"
@@ -1570,7 +1570,7 @@ static void test_parallel_calls_with_same_index_stay_distinct(void)
     ASSERT_EQ(cap.n_tool_calls, (size_t)2);
     ASSERT_STR_EQ(cap.tool_calls[0].id, "call_a");
     ASSERT_STR_EQ(cap.tool_calls[0].name, "run_command");
-    ASSERT_STR_EQ(cap.tool_calls[0].args_json, "{\"cmd\":\"ls\"}");
+    ASSERT_STR_EQ(cap.tool_calls[0].args_json, "{\"command\":\"ls\"}");
     ASSERT_STR_EQ(cap.tool_calls[1].id, "call_b");
     ASSERT_STR_EQ(cap.tool_calls[1].name, "read_file");
     ASSERT_STR_EQ(cap.tool_calls[1].args_json, "{\"path\":\"src/x.c\"}");
@@ -1586,10 +1586,10 @@ static const char FRAGMENTED_TOOLS_SSE[] =
     "Connection: close\r\n"
     "Content-Type: text/event-stream\r\n"
     "Transfer-Encoding: chunked\r\n\r\n"
-    "96\r\n"
+    "9a\r\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
     "\"id\":\"call_a\",\"type\":\"function\",\"function\":"
-    "{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\"}}]}}]}\n\n\r\n"
+    "{\"name\":\"run_command\",\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\n\r\n"
     "5f\r\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
     "\"function\":{\"arguments\":\"\\\"ls\\\"}\"}}]}}]}\n\n\r\n"
@@ -1618,7 +1618,7 @@ static void test_fragmented_tool_args_merge_by_index_and_id(void)
     ASSERT_EQ(cap.n_tool_calls, (size_t)2);
     ASSERT_STR_EQ(cap.tool_calls[0].id, "call_a");
     ASSERT_STR_EQ(cap.tool_calls[0].name, "run_command");
-    ASSERT_STR_EQ(cap.tool_calls[0].args_json, "{\"cmd\":\"ls\"}");
+    ASSERT_STR_EQ(cap.tool_calls[0].args_json, "{\"command\":\"ls\"}");
     ASSERT_STR_EQ(cap.tool_calls[1].id, "call_b");
     ASSERT_STR_EQ(cap.tool_calls[1].name, "read_file");
     ASSERT_STR_EQ(cap.tool_calls[1].args_json, "{\"path\":\"src/x.c\"}");

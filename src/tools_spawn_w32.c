@@ -202,7 +202,7 @@ static NmToolExec *run_command_begin(const NmTool *tool,
     NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
     if (!args)
         return NULL; /* the worker body refuses with the exact sentence */
-    const char *cmd_raw = nm_json_str(nm_json_get(args, "cmd"));
+    const char *cmd_raw = nm_json_str(nm_json_get(args, "command"));
     char *cmd = (cmd_raw && *cmd_raw) ? strdup(cmd_raw) : NULL;
     nm_json_free(args);
     if (!cmd)
@@ -342,11 +342,11 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
     if (!args)
         return nm_tool_result_error("arguments are not a JSON object");
-    const char *cmd = nm_json_str(nm_json_get(args, "cmd"));
+    const char *cmd = nm_json_str(nm_json_get(args, "command"));
     int bad = !cmd || !*cmd;
     nm_json_free(args);
     if (bad)
-        return nm_tool_result_error("missing or empty cmd");
+        return nm_tool_result_error("missing or empty command");
 
     NmToolExec *e = run_command_begin(NULL, args_json, ctx);
     if (!e)
@@ -375,12 +375,12 @@ static int run_command_parent_no_timeout(void)
 
 static const char run_command_schema[] =
     "{\"type\":\"object\",\"properties\":{"
-    "\"cmd\":{\"type\":\"string\",\"description\":\"Short, non-interactive "
-    "shell command to execute (runs under cmd.exe /c, with no console and "
-    "no stdin).\"},"
+    "\"command\":{\"type\":\"string\",\"description\":\"Short, non-"
+    "interactive shell command to execute (runs under cmd.exe /c, with no "
+    "console and no stdin).\"},"
     "\"workdir\":{\"type\":\"string\",\"description\":\"Working directory "
     "(reserved; the agent's working directory applies).\"}},"
-    "\"required\":[\"cmd\"]}";
+    "\"required\":[\"command\"]}";
 
 /* The worker body drives the capture; the parent points the vtable at the
  * one generic process runner, which polls the worker's response pipe. */

@@ -2939,7 +2939,7 @@ static void test_run_command_exit_zero(void)
     NmToolset *ts = nm_toolset_new_defaults();
     /* cmd.exe: "echo hi" prints "hi"; no `>&2` on the stderr case. */
     NmToolResult r =
-        nm_toolset_execute(ts, "run_command", "{\"cmd\":\"echo hi\"}", NULL);
+        nm_toolset_execute(ts, "run_command", "{\"command\":\"echo hi\"}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     /* The one shape: the exit status IS the first line, then the body
@@ -2956,10 +2956,10 @@ static void test_run_command_exit_nonzero(void)
 #ifdef _WIN32
     /* cmd.exe: "exit 3" after echo; stderr redirect syntax differs. */
     NmToolResult r = nm_toolset_execute(
-        ts, "run_command", "{\"cmd\":\"echo err 1>&2 & exit 3\"}", NULL);
+        ts, "run_command", "{\"command\":\"echo err 1>&2 & exit 3\"}", NULL);
 #else
     NmToolResult r = nm_toolset_execute(
-        ts, "run_command", "{\"cmd\":\"echo err >&2; exit 3\"}", NULL);
+        ts, "run_command", "{\"command\":\"echo err >&2; exit 3\"}", NULL);
 #endif
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(r.output);
@@ -3026,7 +3026,7 @@ static void test_run_command_sigpipe_is_default(void)
     void (*saved)(int) = signal(SIGPIPE, SIG_IGN);
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = nm_toolset_execute(ts, "run_command",
-                                        "{\"cmd\":\"kill -s PIPE $$\"}",
+                                        "{\"command\":\"kill -s PIPE $$\"}",
                                         NULL);
     signal(SIGPIPE, saved);
     nm_toolset_free(ts);
@@ -3065,14 +3065,14 @@ static void test_tool_plan_lists_args_in_order(void)
 static void test_tool_plan_escapes_newlines(void)
 {
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd", nm_json_new_string("make -j4\n./run"));
+    nm_json_set(jargs, "command", nm_json_new_string("make -j4\n./run"));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
 
     char *plan = nm_tool_plan("run_command", args);
     free(args);
     /* A multi-line value stays on one plan line (JSON escapes it). */
-    ASSERT_STR_EQ(plan, "run_command\n  cmd: make -j4\\n./run");
+    ASSERT_STR_EQ(plan, "run_command\n  command: make -j4\\n./run");
     free(plan);
 }
 
@@ -3082,7 +3082,7 @@ static void test_tool_plan_clamps_long_values(void)
     memset(big, 'a', sizeof(big) - 1);
     big[sizeof(big) - 1] = '\0';
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd", nm_json_new_string(big));
+    nm_json_set(jargs, "command", nm_json_new_string(big));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
 
@@ -3090,7 +3090,7 @@ static void test_tool_plan_clamps_long_values(void)
     free(args);
     ASSERT_NOT_NULL(plan);
     /* prefix + NM_TOOL_PLAN_VALUE_MAX value bytes + a 3-byte ellipsis */
-    size_t prefix = strlen("run_command\n  cmd: ");
+    size_t prefix = strlen("run_command\n  command: ");
     ASSERT_EQ(strlen(plan), prefix + NM_TOOL_PLAN_VALUE_MAX + 3);
     ASSERT_TRUE(strncmp(plan + prefix, big, NM_TOOL_PLAN_VALUE_MAX) == 0);
     ASSERT_TRUE(strcmp(plan + prefix + NM_TOOL_PLAN_VALUE_MAX, "…") == 0);
@@ -3132,7 +3132,7 @@ static void test_run_command_async(void)
     ASSERT_NOT_NULL(t->begin);
 
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd",
+    nm_json_set(jargs, "command",
                 nm_json_new_string("sleep 0.3; printf 'hello async\\n'; "
                                    "exit 3"));
     char *args = nm_json_dump(jargs);
@@ -3214,7 +3214,7 @@ static void test_run_command_async_silent_reports_empty(void)
     for (int i = 0; i < DIRT_CHUNKS; i++)
         free(dirt[i]);
 
-    NmToolExec *e = t->begin(t, "{\"cmd\":\"exit 0\"}", NULL);
+    NmToolExec *e = t->begin(t, "{\"command\":\"exit 0\"}", NULL);
     ASSERT_NOT_NULL(e);
     NmToolResult r = { 0 };
     ASSERT_EQ(drive_until_done(t, e, &r, 10000), 0);
@@ -3254,7 +3254,7 @@ static void test_run_command_output_is_clamped(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = nm_toolset_execute(ts, "run_command",
-                                        "{\"cmd\":\"seq 1 20000\"}", NULL);
+                                        "{\"command\":\"seq 1 20000\"}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     ASSERT_TRUE(strstr(r.output, "bytes omitted") != NULL);
@@ -3274,7 +3274,7 @@ static void test_run_command_cancel_is_prompt(void)
     ASSERT_NOT_NULL(t);
 
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd",
+    nm_json_set(jargs, "command",
                 nm_json_new_string("sleep 30; printf 'never\\n'"));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
@@ -3335,7 +3335,7 @@ static void test_run_command_cancel_kills_the_child(void)
              "printf 'up\\n' > %s; while [ ! -e %s ]; do sleep 0.01; done; "
              "printf 'leaked\\n' > %s",
              up, gate, leak);
-    nm_json_set(jargs, "cmd", nm_json_new_string(cmd));
+    nm_json_set(jargs, "command", nm_json_new_string(cmd));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
 
@@ -3395,7 +3395,7 @@ static void test_run_command_cancel_kills_the_process_group(void)
              "0.01; done; printf 'grand\\n' > %s\" & wait",
              up, gate, leak);
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd", nm_json_new_string(cmd));
+    nm_json_set(jargs, "command", nm_json_new_string(cmd));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
 
@@ -3508,7 +3508,7 @@ static void test_run_command_stdin_is_dev_null(void)
     struct timeval t0, t1;
     gettimeofday(&t0, NULL);
     NmToolResult r = nm_toolset_execute(ts, "run_command",
-                                        "{\"cmd\":\"if read x; then echo "
+                                        "{\"command\":\"if read x; then echo "
                                         "got:$x; else echo eof; fi\"}",
                                         NULL);
     gettimeofday(&t1, NULL);
@@ -3538,8 +3538,8 @@ static void test_run_command_async_stdin_is_dev_null(void)
     ASSERT_NOT_NULL(t);
 
     NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "cmd", nm_json_new_string("if read x; then echo "
-                                                 "got:$x; else echo eof; fi"));
+    nm_json_set(jargs, "command", nm_json_new_string("if read x; then echo "
+                                                     "got:$x; else echo eof; fi"));
     char *args = nm_json_dump(jargs);
     nm_json_free(jargs);
 
@@ -3595,7 +3595,7 @@ static char *args_dump(NmJson *j)
 static char *exec_args(const char *cmd, int yield_ms)
 {
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string(cmd));
+    nm_json_set(j, "command", nm_json_new_string(cmd));
     if (yield_ms > 0)
         nm_json_set(j, "yield_time_ms", nm_json_new_number(yield_ms));
     return args_dump(j);
@@ -3682,7 +3682,7 @@ static NmToolResult run_command_driven(const char *cmd, int budget_ms,
     if (declared_dl)
         *declared_dl = -2;
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string(cmd));
+    nm_json_set(j, "command", nm_json_new_string(cmd));
     char *args = nm_json_dump(j);
     nm_json_free(j);
     char budget[32];
@@ -3750,7 +3750,7 @@ static void test_run_command_lingering_child_is_stopped(void)
     rc_set_budget("off");
 
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd",
+    nm_json_set(j, "command",
                 nm_json_new_string("printf 'x\\n'; exec 1>&- 2>&-; sleep 30"));
     char *args = nm_json_dump(j);
     nm_json_free(j);
@@ -3812,7 +3812,7 @@ static void test_run_command_deadline_can_be_disabled(void)
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, "run_command");
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("sleep 30"));
+    nm_json_set(j, "command", nm_json_new_string("sleep 30"));
     char *args = nm_json_dump(j);
     nm_json_free(j);
     rc_set_budget("off");
@@ -3933,7 +3933,7 @@ static void test_exec_command_yield_string_form(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("sleep 2"));
+    nm_json_set(j, "command", nm_json_new_string("sleep 2"));
     nm_json_set(j, "yield_time_ms", nm_json_new_string("1"));
     char *args = args_dump(j);
     NmToolResult r = exec_virtual("exec_command", args, 0);
@@ -3952,7 +3952,7 @@ static void test_exec_command_yield_garbage_string_uses_default(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("sleep 0.3; echo ok"));
+    nm_json_set(j, "command", nm_json_new_string("sleep 0.3; echo ok"));
     nm_json_set(j, "yield_time_ms", nm_json_new_string("soon"));
     char *args = args_dump(j);
     NmToolResult r = nm_toolset_execute(ts, "exec_command", args, NULL);
@@ -4181,13 +4181,13 @@ static void test_write_stdin_yield_string_form(void)
     nm_toolset_free(ts);
 }
 
-/* Missing/empty cmd is an error result, not a spawn. */
-static void test_exec_command_missing_cmd(void)
+/* Missing/empty command is an error result, not a spawn. */
+static void test_exec_command_missing_command(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = nm_toolset_execute(ts, "exec_command", "{}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
-    ASSERT_NOT_NULL(strstr(r.output, "missing cmd"));
+    ASSERT_NOT_NULL(strstr(r.output, "missing command"));
     nm_tool_result_free(&r);
 
     r = nm_toolset_execute(ts, "exec_command", "{not json", NULL);
@@ -4196,7 +4196,7 @@ static void test_exec_command_missing_cmd(void)
     nm_tool_result_free(&r);
 
     r = nm_toolset_execute(ts, "exec_command",
-                           "{\"cmd\":\"\",\"yield_time_ms\":250}", NULL);
+                           "{\"command\":\"\",\"yield_time_ms\":250}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     nm_tool_result_free(&r);
     ASSERT_EQ(nm_proc_count(), 0);
@@ -4209,7 +4209,7 @@ static void test_exec_command_workdir(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("pwd"));
+    nm_json_set(j, "command", nm_json_new_string("pwd"));
     nm_json_set(j, "workdir", nm_json_new_string("/"));
     nm_json_set(j, "yield_time_ms", nm_json_new_number(5000));
     char *args = args_dump(j);
@@ -4248,7 +4248,7 @@ static void test_exec_command_login_refused_when_gated_off(void)
     int before = nm_proc_count();
     NmToolResult r = nm_toolset_execute(
         ts, "exec_command",
-        "{\"cmd\":\"echo hi\",\"login\":true,\"yield_time_ms\":5000}", NULL);
+        "{\"command\":\"echo hi\",\"login\":true,\"yield_time_ms\":5000}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(r.output);
     ASSERT_NOT_NULL(strstr(r.output, "login shells are disabled by config"));
@@ -4270,7 +4270,7 @@ static void test_exec_command_login_on_a_loginless_shell(void)
     int before = nm_proc_count();
     NmToolResult r = nm_toolset_execute(
         ts, "exec_command",
-        "{\"cmd\":\"echo hi\",\"shell\":\"cmd.exe\",\"login\":true,"
+        "{\"command\":\"echo hi\",\"shell\":\"cmd.exe\",\"login\":true,"
         "\"yield_time_ms\":5000}",
         NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
@@ -4307,13 +4307,13 @@ static void test_exec_command_shell_validation_refusals(void)
         const char *json;
         const char *want;
     } cases[] = {
-        { "{\"cmd\":\"echo hi\",\"shell\":\"\"}", "shell must name" },
-        { "{\"cmd\":\"echo hi\",\"shell\":\"-c\"}", "must not start with" },
+        { "{\"command\":\"echo hi\",\"shell\":\"\"}", "shell must name" },
+        { "{\"command\":\"echo hi\",\"shell\":\"-c\"}", "must not start with" },
         /* A control character (\u0001 here; a \u0000 cannot reach the
          * spawn at all — the C string ends there). */
-        { "{\"cmd\":\"echo hi\",\"shell\":\"sh\\u0001\"}",
+        { "{\"command\":\"echo hi\",\"shell\":\"sh\\u0001\"}",
           "control characters" },
-        { "{\"cmd\":\"echo hi\",\"shell\":\"sh\\\"x\"}",
+        { "{\"command\":\"echo hi\",\"shell\":\"sh\\\"x\"}",
           "double quote" },
         { NULL, NULL },
     };
@@ -4333,7 +4333,7 @@ static void test_exec_command_shell_validation_refusals(void)
     /* A 300-character shell name is refused too (the validation is a
      * bound, not a suggestion). */
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("echo hi"));
+    nm_json_set(j, "command", nm_json_new_string("echo hi"));
     nm_json_set(j, "shell", nm_json_new_string(long_shell));
     char *args = args_dump(j);
     NmToolResult r = nm_toolset_execute(ts, "exec_command", args, NULL);
@@ -4352,7 +4352,7 @@ static void test_exec_command_login_garbage_refused(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = nm_toolset_execute(
         ts, "exec_command",
-        "{\"cmd\":\"echo hi\",\"login\":\"maybe\"}", NULL);
+        "{\"command\":\"echo hi\",\"login\":\"maybe\"}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(strstr(r.output, "login must be true or false"));
     nm_tool_result_free(&r);
@@ -4360,7 +4360,7 @@ static void test_exec_command_login_garbage_refused(void)
     /* The string spellings ARE accepted (models emit both). */
     ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_LOGIN_SHELL, "on"), 0);
     r = nm_toolset_execute(ts, "exec_command",
-                           "{\"cmd\":\"echo hi\",\"login\":\"true\","
+                           "{\"command\":\"echo hi\",\"login\":\"true\","
                            "\"yield_time_ms\":5000}",
                            NULL);
     ASSERT_TRUE(strstr(r.output, "login must be") == NULL);
@@ -4379,7 +4379,7 @@ static void test_exec_command_login_gate_on_runs_a_login_shell(void)
     if (access("/bin/bash", X_OK) != 0)
         return; /* no bash: nothing to assert */
     NmToolset *ts = nm_toolset_new_defaults();
-    const char *cfg = "{\"cmd\":\"shopt -q login_shell && echo IS-LOGIN || "
+    const char *cfg = "{\"command\":\"shopt -q login_shell && echo IS-LOGIN || "
                       "echo NOT-LOGIN\",\"shell\":\"/bin/bash\","
                       "\"login\":%s,\"yield_time_ms\":5000}";
     char args[256];
@@ -4403,7 +4403,7 @@ static void test_exec_command_login_gate_on_runs_a_login_shell(void)
     /* Gate ON + login ABSENT: the gate's own default applies. */
     r = nm_toolset_execute(
         ts, "exec_command",
-        "{\"cmd\":\"shopt -q login_shell && echo IS-LOGIN || echo NOT-LOGIN\","
+        "{\"command\":\"shopt -q login_shell && echo IS-LOGIN || echo NOT-LOGIN\","
         "\"shell\":\"/bin/bash\",\"yield_time_ms\":5000}",
         NULL);
     ASSERT_EQ(r.status, NM_TOOL_OK);
@@ -4421,7 +4421,7 @@ static void test_exec_command_missing_shell_reports_why(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = nm_toolset_execute(
         ts, "exec_command",
-        "{\"cmd\":\"echo hi\",\"shell\":\"/nonexistent/nevermore-shell\","
+        "{\"command\":\"echo hi\",\"shell\":\"/nonexistent/nevermore-shell\","
         "\"yield_time_ms\":5000}",
         NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
@@ -4800,7 +4800,7 @@ static void test_exec_job_roundtrip_on_windows(void)
     nm_proc_reset();
 
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string("findstr /r \".*\""));
+    nm_json_set(j, "command", nm_json_new_string("findstr /r \".*\""));
     nm_json_set(j, "yield_time_ms", nm_json_new_number(300));
     char *args = nm_json_dump(j);
     nm_json_free(j);
@@ -4878,7 +4878,7 @@ static void test_run_command_worker_on_windows(void)
 
     NmJson *j = nm_json_new_object();
     /* ~1 s of silence, then output and a nonzero exit. */
-    nm_json_set(j, "cmd",
+    nm_json_set(j, "command",
                 nm_json_new_string("ping -n 2 127.0.0.1 >nul & echo hello "
                                    "async & exit /b 3"));
     char *args = nm_json_dump(j);
@@ -4932,7 +4932,7 @@ static void test_run_command_worker_on_windows(void)
 
     /* Cancelling a live long child must not wait it out. */
     j = nm_json_new_object();
-    nm_json_set(j, "cmd",
+    nm_json_set(j, "command",
                 nm_json_new_string("ping -n 31 127.0.0.1 >nul"));
     args = nm_json_dump(j);
     nm_json_free(j);
@@ -4961,7 +4961,7 @@ static void test_run_command_silent_child_times_out_on_windows(void)
 
     rc_set_budget("500");
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd",
+    nm_json_set(j, "command",
                 nm_json_new_string("ping -n 31 127.0.0.1 >nul"));
     char *args = nm_json_dump(j);
     nm_json_free(j);
@@ -5025,7 +5025,7 @@ static char *shape_dump(NmJson *j)
 static char *shape_cmd_args(const char *cmd, long yield_ms)
 {
     NmJson *j = nm_json_new_object();
-    nm_json_set(j, "cmd", nm_json_new_string(cmd));
+    nm_json_set(j, "command", nm_json_new_string(cmd));
     if (yield_ms > 0)
         nm_json_set(j, "yield_time_ms", nm_json_new_number(yield_ms));
     return shape_dump(j);
@@ -5201,7 +5201,7 @@ static void test_every_tool_result_has_one_shape(void)
     args = shape_cmd_args("", 5000);
     r = nm_toolset_execute(ts, "run_command", args, NULL);
     shape_assert_refusal(&r);
-    ASSERT_TRUE(strstr(r.output, "missing or empty cmd") != NULL);
+    ASSERT_TRUE(strstr(r.output, "missing or empty command") != NULL);
     nm_tool_result_free(&r);
     free(args);
 
@@ -5567,7 +5567,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_exec_command_yield_window_clamped);
     RUN_TEST(test_exec_command_yield_clamp_is_reported);
     RUN_TEST(test_exec_command_yield_in_range_not_annotated);
-    RUN_TEST(test_exec_command_missing_cmd);
+    RUN_TEST(test_exec_command_missing_command);
     RUN_TEST(test_exec_command_workdir);
     RUN_TEST(test_exec_command_schema_names_shell_and_login);
     RUN_TEST(test_exec_command_login_refused_when_gated_off);

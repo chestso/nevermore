@@ -1643,7 +1643,7 @@ static void test_agent_run_command_is_async(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"" ASYNC_CMD "\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"" ASYNC_CMD "\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
@@ -1714,7 +1714,7 @@ static void test_agent_turn_runs_async_command(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"run_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"" ASYNC_CMD "\\\"}\"}}]}}]}\n\n"
+        "\"{\\\"command\\\":\\\"" ASYNC_CMD "\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
@@ -1895,7 +1895,7 @@ static void test_agent_exec_command_yields_job(void)
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
         "\"id\":\"call_c\",\"type\":\"function\",\"function\":"
         "{\"name\":\"exec_command\",\"arguments\":"
-        "\"{\\\"cmd\\\":\\\"" JOB_TOKEN_CMD "\\\","
+        "\"{\\\"command\\\":\\\"" JOB_TOKEN_CMD "\\\","
         "\\\"yield_time_ms\\\":400}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
