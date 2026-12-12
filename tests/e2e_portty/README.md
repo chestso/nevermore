@@ -71,8 +71,8 @@ execs (default: `coffer` from `PATH`).
 Add `<name>.script` (the CLI's vocabulary: `wait-for`, `send`,
 `raw`, `assert-contains`, `assert-not-contains`, `await-exit`,
 `assert-exit`, `resize`, `render`), a one-line wrapper
-`e2e_<name>.sh`, then the `TESTS` entry and the four `EXTRA_DIST`
-files in `tests/Makefile.am`.
+`e2e_<name>.sh`, then the `TESTS` entry and its `EXTRA_DIST`
+entries in `tests/Makefile.am`.
 
 Two rules that come from the app, not from the inspector:
 
@@ -96,3 +96,5 @@ Two rules that come from the app, not from the inspector:
 | `e2e-driver.sh` | the shared driver (not a `TESTS` entry itself) |
 | `e2e_turn.sh`   | scenario 1's `TESTS` entry                     |
 | `turn.script`   | scenario 1: boot, one `table-fence` turn, quit |
+| `e2e_shell.sh`  | scenario 2's `TESTS` entry                     |
+| `shell.script`  | scenario 2: boot, one `!` shell run, quit      |
