@@ -1,21 +1,34 @@
 /* Socket helpers shared by the wire tests: WSAStartup on Windows
  * (the tests talk raw sockets directly, not through transport.c),
- * a scratch-dir resolver that works on both platforms, small MinGW
- * shims, and the offline-catalog pin every app/provider test needs.
- * POSIX/Windows dual. */
+ * a scratch-dir resolver that works on both platforms and wipes what
+ * an earlier run left there, small MinGW shims, and the
+ * offline-catalog pin every app/provider test needs. POSIX/Windows
+ * dual. */
 
 #ifndef TEST_NET_HELPERS_H
 #define TEST_NET_HELPERS_H
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifdef _WIN32
-#include <direct.h> /* _chdir/_getpid */
+#include <direct.h> /* _chdir/_getpid/_rmdir */
+#include <io.h>     /* _findfirst */
 #include <process.h>
+#include <stdint.h> /* intptr_t */
 #define getpid      _getpid
 #define mkdir(d, m) _mkdir(d)
+/* Spelled out so this header stays free of <windows.h>, which every
+ * test TU would then inherit (its min/max macros, its winsock
+ * ordering). */
+#ifndef FILE_ATTRIBUTE_REPARSE_POINT
+#define FILE_ATTRIBUTE_REPARSE_POINT 0x0400
+#endif
+#else
+#include <dirent.h>
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -120,39 +133,11 @@ static int test_bind_last_localhost_addr(int *port)
 
 /* The scratch cwd is a pid formatting, never a user path:
  * "/tmp/nm-test-cwd-2147483647" is 28 bytes, and Windows' spelling
- * under C:/Users/Public is 36. This is both the room the two helpers
+ * under C:/Users/Public is 36. This is both the room the helpers
  * below keep and the bound a caller appends a leaf to — so a
  * "%s/leaf" snprintf into a buffer sized from it is provably a fit
  * instead of a 511-byte maybe (-Wformat-truncation). */
 #define TEST_SCRATCH_DIR_MAX 64
-
-/* Pin the process cwd to a scratch directory (per-pid temp dir).
- *
- * Why: agents discover AGENTS.md from the working directory. A test
- * that runs inside the repo tree would pick up the repo's own
- * AGENTS.md — which is git-excluded, so CI checkouts would behave
- * differently from a dev box (and the extra ~20 KiB changes the
- * captured wire request size). Test agents must start somewhere
- * with no context files.
- *
- * Returns 0 on success. Call from main() before any agent is built.
- * Some test binaries (json, sse, wire) never build one, so the
- * definition is marked unused — -Wall stays clean either way. */
-static int test_chdir_to_scratch(void) TEST_NET_HELPERS_UNUSED;
-static int test_chdir_to_scratch(void)
-{
-    static char dir[TEST_SCRATCH_DIR_MAX];
-#ifdef _WIN32
-    snprintf(dir, sizeof(dir), "C:/Users/Public/nm-test-cwd-%d",
-             (int)getpid());
-    mkdir(dir, 0755);
-    return _chdir(dir) == 0 ? 0 : -1;
-#else
-    snprintf(dir, sizeof(dir), "/tmp/nm-test-cwd-%d", (int)getpid());
-    mkdir(dir, 0755);
-    return chdir(dir) == 0 ? 0 : -1;
-#endif
-}
 
 /* The scratch cwd test_chdir_to_scratch() selected (the current
  * directory), for tests that need their own subdirectory beside it —
@@ -168,6 +153,153 @@ static const char *test_scratch_dir(void)
     snprintf(dir, sizeof(dir), "/tmp/nm-test-cwd-%d", (int)getpid());
 #endif
     return dir;
+}
+
+/* "dir/leaf", on the heap: the walk below appends to a path of any
+ * depth, so the size is computed rather than a fixed buffer a deep
+ * tree could outgrow. NULL on OOM. */
+static char *test_join_path(const char *dir, const char *leaf)
+    TEST_NET_HELPERS_UNUSED;
+static char *test_join_path(const char *dir, const char *leaf)
+{
+    size_t n = strlen(dir) + 1 + strlen(leaf) + 1;
+    char *p = malloc(n);
+    if (p)
+        snprintf(p, n, "%s/%s", dir, leaf);
+    return p;
+}
+
+/* Remove `path` and whatever is under it. Returns 1 when the path is
+ * gone afterwards — including when it never existed — and 0 when
+ * anything survived, so the caller fails loudly instead of inheriting
+ * it.
+ *
+ * A LINK IS REMOVED, NEVER WALKED. The scratch dir is a predictable
+ * name in a directory every account can write (/tmp, C:/Users/Public),
+ * and a fixture tree can hold links of its own (test_mention_source
+ * and test_tools build them), so following one would delete whatever
+ * it points at: somebody else's files, or this run's own fixture
+ * standing beside the tree being wiped.
+ *
+ * Removing entries while enumerating them is safe here because
+ * nothing is ever added: an entry a platform's readdir happened to
+ * skip is caught by the final rmdir, which removes only an EMPTY
+ * directory — so a skipped entry is a reported failure, never a
+ * silently inherited file. */
+static int test_wipe_tree(const char *path) TEST_NET_HELPERS_UNUSED;
+static int test_wipe_tree(const char *path)
+{
+#ifdef _WIN32
+    struct _finddata_t self;
+    intptr_t s = _findfirst(path, &self); /* the path itself */
+    if (s == -1)
+        return 1; /* absent, or unreadable: the mkdir that follows says */
+    _findclose(s);
+    if (!(self.attrib & _A_SUBDIR))
+        return remove(path) == 0; /* a file, or a link to one */
+    if (self.attrib & FILE_ATTRIBUTE_REPARSE_POINT)
+        return _rmdir(path) == 0; /* a junction or a directory symlink */
+    int ok = 1;
+    char *glob = test_join_path(path, "*");
+    struct _finddata_t e;
+    intptr_t h = glob ? _findfirst(glob, &e) : -1;
+    free(glob);
+    if (h == -1)
+        return _rmdir(path) == 0; /* empty, or unreadable: then it fails */
+    do {
+        if (strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0)
+            continue;
+        char *child = test_join_path(path, e.name);
+        if (!child) {
+            ok = 0;
+            continue;
+        }
+        int child_ok = test_wipe_tree(child);
+        free(child);
+        ok = child_ok && ok;
+    } while (_findnext(h, &e) == 0);
+    _findclose(h);
+    return _rmdir(path) == 0 && ok;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode))
+        return unlink(path) == 0; /* a file, or a link to one */
+    DIR *d = opendir(path);
+    if (!d)
+        return 0;
+    int ok = 1;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char *child = test_join_path(path, e->d_name);
+        if (!child) {
+            ok = 0;
+            continue;
+        }
+        int child_ok = test_wipe_tree(child);
+        free(child);
+        ok = child_ok && ok;
+    }
+    closedir(d);
+    return rmdir(path) == 0 && ok;
+#endif
+}
+
+/* Wipe the scratch dir and create it fresh, ONCE per process: a run
+ * handed a PID an earlier run used must start from nothing, not from
+ * that run's files (under wine the PID repeats, and a layer that
+ * merges what it loads — the config shadow — fails exact-content
+ * asserts on an inherited file). Every later call is a no-op, which
+ * is what lets a test re-enter the scratch cwd mid-run
+ * (test_mention_source does, after a fixture chdir) without losing
+ * the fixtures it just built.
+ *
+ * Returns 0 on success. The guard is a per-TU static, which is the
+ * process here: only a binary's own main TU calls it. A wipe that
+ * cannot finish is a FAILURE, never a silent inheritance. */
+static int test_scratch_prepare(void) TEST_NET_HELPERS_UNUSED;
+static int test_scratch_prepare(void)
+{
+    static int state; /* 0 = not yet, 1 = ready, -1 = failed */
+    if (state != 0)
+        return state > 0 ? 0 : -1;
+    const char *dir = test_scratch_dir();
+    if (!test_wipe_tree(dir) || mkdir(dir, 0755) != 0) {
+        fprintf(stderr, "  FAIL: scratch dir %s is not this run's to wipe\n",
+                dir);
+        state = -1;
+        return -1;
+    }
+    state = 1;
+    return 0;
+}
+
+/* Pin the process cwd to a scratch directory (per-pid temp dir,
+ * wiped and created by test_scratch_prepare()).
+ *
+ * Why: agents discover AGENTS.md from the working directory. A test
+ * that runs inside the repo tree would pick up the repo's own
+ * AGENTS.md — which is git-excluded, so CI checkouts would behave
+ * differently from a dev box (and the extra ~20 KiB changes the
+ * captured wire request size). Test agents must start somewhere
+ * with no context files.
+ *
+ * Returns 0 on success. Call from main() before any agent is built.
+ * Some test binaries (json, sse, wire) never build one, so the
+ * definition is marked unused — -Wall stays clean either way. */
+static int test_chdir_to_scratch(void) TEST_NET_HELPERS_UNUSED;
+static int test_chdir_to_scratch(void)
+{
+    if (test_scratch_prepare() != 0)
+        return -1;
+#ifdef _WIN32
+    return _chdir(test_scratch_dir()) == 0 ? 0 : -1;
+#else
+    return chdir(test_scratch_dir()) == 0 ? 0 : -1;
+#endif
 }
 
 /* Pin the model catalogs offline for the whole test process.

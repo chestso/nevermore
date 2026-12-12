@@ -24,6 +24,7 @@ check_PROGRAMS = \
     test_tools \
     test_web_search \
     test_proc \
+    test_scratch \
     test_agent \
     test_spinner \
     test_history \
@@ -356,6 +357,13 @@ test_web_search_LDADD = -lpthread $(TEST_TLS_LIBS)
 # exercised for real on POSIX, and reports unsupported on Windows).
 test_proc_SOURCES = test_proc.c ../src/proc.c $(PROCESS_SOURCE)
 test_proc_CFLAGS = $(TEST_CFLAGS)
+
+# The scratch dir's contract (test_net_helpers.h): what the wipe
+# removes, the link it must never walk, and the once-per-process
+# prepare that keeps an inherited PID's files out of a run. Pure
+# harness: no src/ source, no nacre, no socket.
+test_scratch_SOURCES = test_scratch.c
+test_scratch_CFLAGS = $(TEST_CFLAGS)
 
 # Agent: the full stream -> tool -> stream loop against a canned
 # loopback SSE server (the openai vtable with a test endpoint).

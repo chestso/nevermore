@@ -70,7 +70,9 @@ through `test_bind_loopback` (macOS/BSD silently drop a second SYN, Windows
 refuses it), and take a connection BEFORE writing to it (`nm_ts_wait` with no
 client fd) — a send into a not-yet-accepted socket is a race the kernel happens
 to buffer on Linux. Pin everything the machine could vary (cwd, skills dir,
-catalog, `COLORTERM`), or the capture is not reproducible.
+catalog, `COLORTERM`), or the capture is not reproducible. The per-PID scratch
+dir `test_scratch_dir()` hands out is wiped and recreated once per process; a
+fixed path is not, so remove a fixture there before writing it.
 
 **An assertion's subject is a decision nevermore owns.** Ask "whose bug is
 it?" of a failing one: if the answer can only be "nacre", the test belongs in

@@ -402,7 +402,7 @@ static void test_parse_http10_minor_recorded(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     char logpath[640]; /* dir (511) + "/wire-minor-<pid>.ndjson" */
-    mkdir(test_scratch_dir(), 0755);
+    ASSERT_TRUE(test_scratch_prepare() == 0);
     snprintf(logpath, sizeof(logpath), "%s/wire-minor-%d.ndjson",
              test_scratch_dir(), (int)getpid());
 #ifdef _WIN32

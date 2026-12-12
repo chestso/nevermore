@@ -79,7 +79,7 @@ static char g_log[16384];
 
 static void recorder_arm(void)
 {
-    mkdir(test_scratch_dir(), 0755);
+    ASSERT_TRUE(test_scratch_prepare() == 0);
     snprintf(g_rec_path, sizeof(g_rec_path), "%s/ka-%d.ndjson",
              test_scratch_dir(), (int)getpid());
 #ifdef _WIN32
