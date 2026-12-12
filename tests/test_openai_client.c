@@ -2193,7 +2193,7 @@ static void test_document_fetch_keeps_only_the_named_members(void)
     ASSERT_EQ(nm_json_len(doc), 1);
     ASSERT_NOT_NULL(nm_json_get(doc, "ours"));
     ASSERT_NULL(nm_json_get(doc, "theirs"));
-    ASSERT_EQ(nm_json_num(nm_json_get(nm_json_get(doc, "ours"), "v")), 1);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_get(nm_json_get(doc, "ours"), "v")), 1);
     nm_json_free(doc);
     nm_fetch_end(f);
     /* The wire evidence is read BEFORE the stop frees the capture. */

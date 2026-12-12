@@ -17,7 +17,7 @@ static void test_json_parse_object(void)
     ASSERT_NOT_NULL(v);
     ASSERT_EQ(nm_json_type(v), NM_JSON_OBJECT);
     ASSERT_EQ(nm_json_len(v), 2);
-    ASSERT_EQ(nm_json_num(nm_json_get(v, "a")), 1);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_get(v, "a")), 1);
     ASSERT_STR_EQ(nm_json_str(nm_json_get(v, "b")), "x");
     nm_json_free(v);
 }
@@ -51,8 +51,8 @@ static void test_json_parse_escapes_and_unicode(void)
     ASSERT_STR_EQ(nm_json_str(nm_json_get(v, "esc")), "aA\n\\/\t");
     NmJson *num = nm_json_get(v, "num");
     ASSERT_EQ(nm_json_len(num), 3);
-    ASSERT_EQ(nm_json_num(nm_json_at(num, 1)), 2.5);
-    ASSERT_EQ(nm_json_num(nm_json_at(num, 2)), -300);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(num, 1)), 2.5);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(num, 2)), -300);
     nm_json_free(v);
 }
 
@@ -272,16 +272,16 @@ static void test_json_parse_accepts_valid_numbers(void)
     NmJson *v = nm_json_parse(s, strlen(s), &err);
     ASSERT_NOT_NULL(v);
     ASSERT_EQ(nm_json_len(v), 12);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 0)), 0);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 1)), 0);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 2)), 42);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 3)), -17);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 4)), 3.5);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 5)), -0.25);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 6)), 1e10);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 7)), 1e10);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 8)), 2000);
-    ASSERT_EQ(nm_json_num(nm_json_at(v, 9)), 0.002);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 0)), 0);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 1)), 0);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 2)), 42);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 3)), -17);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 4)), 3.5);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 5)), -0.25);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 6)), 1e10);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 7)), 1e10);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 8)), 2000);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_at(v, 9)), 0.002);
     nm_json_free(v);
 }
 
@@ -447,7 +447,7 @@ static void test_json_dump_large_number_is_valid_json(void)
     const char *err = NULL;
     NmJson *rt = nm_json_parse(d, strlen(d), &err);
     ASSERT_NOT_NULL(rt);
-    ASSERT_EQ(nm_json_num(rt), 1e19);
+    ASSERT_DBL_EQ(nm_json_num(rt), 1e19);
     nm_json_free(rt);
     free(d);
     nm_json_free(v);
@@ -776,10 +776,10 @@ static void test_json_kept_parse_keeps_only_the_named_members(void)
     /* The kept member is a full tree, not a stub. */
     NmJson *m = nm_json_get(nm_json_get(v, "ours"), "models");
     ASSERT_NOT_NULL(m);
-    ASSERT_EQ(nm_json_num(nm_json_get(nm_json_get(nm_json_get(m, "m1"),
-                                                  "limit"),
-                                      "context")),
-              10);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_get(nm_json_get(nm_json_get(m, "m1"),
+                                                      "limit"),
+                                          "context")),
+                  10);
     nm_json_free(v);
 }
 
@@ -806,7 +806,7 @@ static void test_json_kept_parse_skips_the_bulk(void)
     NmJson *v = nm_json_parse_kept(s, n, keys, 1, &err);
     ASSERT_NOT_NULL(v);
     ASSERT_EQ(nm_json_len(v), 1);
-    ASSERT_EQ(nm_json_num(nm_json_get(nm_json_get(v, "ours"), "v")), 1);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_get(nm_json_get(v, "ours"), "v")), 1);
     ASSERT_NULL(nm_json_get(v, "bulk"));
     nm_json_free(v);
     free(s);
@@ -842,7 +842,7 @@ static void test_json_kept_parse_without_keys_keeps_everything(void)
     NmJson *v = nm_json_parse_kept(s, strlen(s), NULL, 0, &err);
     ASSERT_NOT_NULL(v);
     ASSERT_EQ(nm_json_len(v), 2);
-    ASSERT_EQ(nm_json_num(nm_json_get(v, "b")), 2);
+    ASSERT_DBL_EQ(nm_json_num(nm_json_get(v, "b")), 2);
     nm_json_free(v);
 }
 

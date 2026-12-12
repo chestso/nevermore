@@ -117,14 +117,44 @@ static TEST_HELPERS_UNUSED int test_fail_count = 0;
 
 #define ASSERT_FALSE(expr) ASSERT_TRUE(!(expr))
 
+/* Is `x` a floating operand? `_Generic` does not evaluate its
+ * controlling expression, so `x` may be a call. */
+#define TEST_EQ_REAL_(x) \
+    _Generic((x), float: 1, double: 1, long double: 1, default: 0)
+
+/* Each operand is evaluated ONCE, into a local, and the failure line
+ * prints what was compared. (It used to evaluate `a` a second time to
+ * print it, which ran a side-effecting operand twice and reported the
+ * second answer.) The locals are the `long long` the line prints; a
+ * FLOATING operand is refused here rather than truncated into a silent
+ * pass — it belongs in ASSERT_DBL_EQ. */
 #define ASSERT_EQ(a, b)                                                           \
     do {                                                                          \
-        if ((a) != (b)) {                                                         \
+        _Static_assert(!TEST_EQ_REAL_((a)) && !TEST_EQ_REAL_((b)),                \
+                       "a floating operand belongs in ASSERT_DBL_EQ");            \
+        long long _eq_a = (long long)(a);                                         \
+        long long _eq_b = (long long)(b);                                         \
+        if (_eq_a != _eq_b) {                                                     \
             fprintf(stderr, "  FAIL: %s:%d: %s == %s (%lld != %lld)\n", __FILE__, \
-                    __LINE__, #a, #b, (long long)(a), (long long)(b));            \
+                    __LINE__, #a, #b, _eq_a, _eq_b);                              \
             test_fail_count++;                                                    \
             return;                                                               \
         }                                                                         \
+    } while (0)
+
+/* The floating equality ASSERT_EQ refuses: the operands are doubles
+ * compared exactly, each evaluated once, and the line prints both. */
+#define ASSERT_DBL_EQ(a, b)                                                 \
+    do {                                                                    \
+        double _eq_a = (double)(a);                                         \
+        double _eq_b = (double)(b);                                         \
+        if (_eq_a != _eq_b) {                                               \
+            fprintf(stderr,                                                 \
+                    "  FAIL: %s:%d: %s == %s (%.17g != %.17g)\n", __FILE__, \
+                    __LINE__, #a, #b, _eq_a, _eq_b);                        \
+            test_fail_count++;                                              \
+            return;                                                         \
+        }                                                                   \
     } while (0)
 
 #define ASSERT_NULL(a)     ASSERT_TRUE((a) == NULL)

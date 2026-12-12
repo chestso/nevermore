@@ -26,21 +26,6 @@ static int put_file(const char *path, const char *body)
     return fclose(f) == 0 && ok ? 0 : -1;
 }
 
-/* The fixture builders assert for themselves: ASSERT_EQ evaluates its
- * argument a second time to print the value, so a side effect must
- * never ride one. */
-static void need_dir(const char *path)
-{
-    int r = mkdir(path, 0755);
-    ASSERT_EQ(r, 0);
-}
-
-static void need_file(const char *path, const char *body)
-{
-    int r = put_file(path, body);
-    ASSERT_EQ(r, 0);
-}
-
 /* Is `path` itself gone? Never stat(): a dangling link would read as
  * gone, and a link this helper removed must really be gone. */
 static int gone(const char *path)
@@ -96,14 +81,13 @@ static void test_prepare_wipes_the_inherited_tree(void)
     char stale[700], sub[700], deep[740];
     mkdir(test_scratch_dir(), 0755);
     under(stale, sizeof(stale), "stale.txt");
-    need_file(stale, "an earlier run");
+    ASSERT_EQ(put_file(stale, "an earlier run"), 0);
     under(sub, sizeof(sub), "sub");
     mkdir(sub, 0755);
     under(deep, sizeof(deep), "sub/leaf.txt");
-    need_file(deep, "an earlier run");
+    ASSERT_EQ(put_file(deep, "an earlier run"), 0);
 
-    int ready = test_scratch_prepare();
-    ASSERT_EQ(ready, 0);
+    ASSERT_EQ(test_scratch_prepare(), 0);
     ASSERT_TRUE(gone(stale));
     ASSERT_TRUE(gone(deep));
     ASSERT_TRUE(is_dir(test_scratch_dir())); /* recreated, not just removed */
@@ -116,9 +100,8 @@ static void test_prepare_runs_once_per_process(void)
 {
     char keep[700];
     under(keep, sizeof(keep), "keep.txt");
-    need_file(keep, "this run");
-    int ready = test_scratch_prepare();
-    ASSERT_EQ(ready, 0);
+    ASSERT_EQ(put_file(keep, "this run"), 0);
+    ASSERT_EQ(test_scratch_prepare(), 0);
     ASSERT_TRUE(!gone(keep));
 }
 
@@ -126,15 +109,15 @@ static void test_wipe_removes_a_nested_tree(void)
 {
     char tree[700], dir[740], file[780];
     under(tree, sizeof(tree), "wipe-tree");
-    need_dir(tree);
+    ASSERT_EQ(mkdir(tree, 0755), 0);
     under(dir, sizeof(dir), "wipe-tree/a");
-    need_dir(dir);
+    ASSERT_EQ(mkdir(dir, 0755), 0);
     under(dir, sizeof(dir), "wipe-tree/a/b");
-    need_dir(dir);
+    ASSERT_EQ(mkdir(dir, 0755), 0);
     under(file, sizeof(file), "wipe-tree/a/b/c.txt");
-    need_file(file, "x");
+    ASSERT_EQ(put_file(file, "x"), 0);
     under(file, sizeof(file), "wipe-tree/top.txt");
-    need_file(file, "x");
+    ASSERT_EQ(put_file(file, "x"), 0);
 
     ASSERT_TRUE(test_wipe_tree(tree));
     ASSERT_TRUE(gone(tree));
@@ -153,7 +136,7 @@ static void test_wipe_removes_a_plain_file(void)
 {
     char p[700];
     under(p, sizeof(p), "plain.txt");
-    need_file(p, "x");
+    ASSERT_EQ(put_file(p, "x"), 0);
     ASSERT_TRUE(test_wipe_tree(p));
     ASSERT_TRUE(gone(p));
 }
@@ -165,9 +148,9 @@ static void test_wipe_never_walks_a_link(void)
 {
     char victim[700], keep[740], link[700], tree[700], inner[740];
     under(victim, sizeof(victim), "victim");
-    need_dir(victim);
+    ASSERT_EQ(mkdir(victim, 0755), 0);
     under(keep, sizeof(keep), "victim/keep.txt");
-    need_file(keep, "not ours to delete");
+    ASSERT_EQ(put_file(keep, "not ours to delete"), 0);
 
     under(link, sizeof(link), "wipe-link");
     if (!make_link(link, victim)) {
@@ -179,10 +162,9 @@ static void test_wipe_never_walks_a_link(void)
     ASSERT_TRUE(!gone(keep));
 
     under(tree, sizeof(tree), "wipe-inner");
-    need_dir(tree);
+    ASSERT_EQ(mkdir(tree, 0755), 0);
     under(inner, sizeof(inner), "wipe-inner/link");
-    int linked = make_link(inner, victim);
-    ASSERT_TRUE(linked); /* the first link proved this box can */
+    ASSERT_TRUE(make_link(inner, victim)); /* the first link made one */
     ASSERT_TRUE(test_wipe_tree(tree));
     ASSERT_TRUE(gone(tree));
     ASSERT_TRUE(!gone(keep));

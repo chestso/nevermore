@@ -25,6 +25,7 @@ check_PROGRAMS = \
     test_web_search \
     test_proc \
     test_scratch \
+    test_helpers \
     test_agent \
     test_spinner \
     test_history \
@@ -364,6 +365,13 @@ test_proc_CFLAGS = $(TEST_CFLAGS)
 # harness: no src/ source, no nacre, no socket.
 test_scratch_SOURCES = test_scratch.c
 test_scratch_CFLAGS = $(TEST_CFLAGS)
+
+# The assert macros' contract (test_helpers.h): an operand is evaluated
+# once, so a failure line reports what was compared and a side effect
+# in an argument runs one time. Pure harness: no src/ source, no nacre,
+# no socket.
+test_helpers_SOURCES = test_helpers.c
+test_helpers_CFLAGS = $(TEST_CFLAGS)
 
 # Agent: the full stream -> tool -> stream loop against a canned
 # loopback SSE server (the openai vtable with a test endpoint).
