@@ -11,22 +11,6 @@ in any terminal (nacre's runtime handles capability detection).
 | Soft-wrap + reflow      | terminal-native        | coffer reflow (per-line, on resize) | committed transcript rows are emitted unwrapped; portty wraps and reflows them                                                    | terminal soft-wrap (same) |
 | Mouse (future)          | SGR mouse              | coffer                              | model/catalog pickers                                                                                                             | numbered lists            |
 
-## Dropped by decision (not deferred — do not re-add)
-
-User calls, and the tracked tree no longer promises any of them:
-
-- **OSC 52 clipboard** — dropped 2026-10-11.
-- **OSC 5555 Lottie spinner** — dropped 2026-10-12. nacre carries no
-  OSC 5555 carrier at all, so the drop was the docs and the three
-  comments in the spinner module and its test that promised the tier.
-  What ships is the frame model (`nm_spinner_tick`): a dot that pulses
-  on a truecolor terminal and blinks on a 16-color one.
-- **The dot's size ramp** (`· • ● •`) and its
-  `spinner_ramp` knob — dropped 2026-12-12: the dot holds one `●`
-  and the COLOR carries the whole animation (the pulse on truecolor,
-  the blink on 16), so the knob picked between a behavior and the same
-  behavior with less motion.
-
 ## E2E testing
 
 `tests/e2e_portty/` (Phase 7) drives the built binary through coffer's

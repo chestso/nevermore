@@ -1241,9 +1241,8 @@ Two halves, one sniffer.
 - **Spinner** (`spinner.{h,c}`): an object owning the phase of one animation,
   while the animation is a const style descriptor. Two spinners share no mutable
   state, and a style switch resets the phase, so a frame index can never outlive
-  the set it indexes. Two animations: the **dot** (a single held `●` — the glyph
-  stands still and the COLOR carries the whole animation; the size ramp that
-  once breathed `· • ● •` was dropped by decision, knob and all) while the model
+  the set it indexes. Two animations: the **dot** (a single held `●` — the
+  glyph stands still and the COLOR carries the whole animation) while the model
   streams, and the rotating **stars** (`· ✢ * ✶ ✻ ✽`) while a tool runs. On a
   truecolor terminal the dot's green **pulses** (a 16-point cosine between
   Dracula's `#282A36` and `#50FA7B`, sampled since the link carries no libm); on
