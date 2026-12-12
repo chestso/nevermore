@@ -75,6 +75,15 @@ struct NmConnection
                        parser learned to keep it; the reuse verdict
                        needs it too (an HTTP/1.0 answer needs an
                        explicit keep-alive) */
+
+    /* The response's Content-Encoding, captured inline in parse_head
+     * (raw value trimmed, "" = absent). Same reason the reuse verdict
+     * below is inline and never read back from the retained-header
+     * store: the store is capped, and a negotiation verdict that read
+     * there could miss the header past the cap. A second Content-Encoding
+     * header is refused at capture — two claims are one claim this client
+     * cannot honour truthfully. Reset per exchange. */
+    char content_encoding[NM_RESPONSE_HEADER_VALUE_MAX + 1];
     /* The reuse verdict, computed INLINE in parse_head's header loop
      * next to Transfer-Encoding / Content-Length — never read back
      * from the retained-header store, which keeps only the first 24

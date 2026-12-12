@@ -5,7 +5,9 @@
  * beyond loopback; no real APIs ever (house rule).
  *
  * Cases: plain content-length body, chunked SSE body (split at odd
- * boundaries), 404 error head, connection-refused error path.
+ * boundaries), 404 error head, connection-refused error path, and the
+ * Content-Encoding refusals (the verdict names an undecodable encoding
+ * at the head; identity passes; duplicates and lists are refused).
  */
 
 #ifdef _WIN32
@@ -2067,6 +2069,135 @@ static void test_source_wait_any_readiness(void)
     close(lfd);
 }
 
+/* ---------------------------------------------------------------- */
+/* Content-Encoding negotiation                                     */
+/* ---------------------------------------------------------------- */
+
+/* The refusal shape, driven end to end: a canned peer claims an encoding
+ * this build cannot honour, and the exchange dies AT THE HEAD with a
+ * reason that names it — never bytes into a parser. The verbatim server
+ * is used because the fixture owns the wire contract (no close splice). */
+static void ce_assert_refused(const char *response, const char *needle)
+{
+    struct ServerCase sc = { response, 0, 0, 0 };
+    sc.len = strlen(response);
+    sc.fd = server_bind(&sc.port);
+    ASSERT_TRUE(sc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0),
+              NM_TRANSPORT_ERR_PROTOCOL);
+    const char *err = nm_connection_last_error(c);
+    ASSERT_TRUE(strstr(err, needle) != NULL);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(sc.fd);
+}
+
+static void test_ce_unknown_encoding_is_refused_by_name(void)
+{
+    static const char RESP[] =
+        "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\n"
+        "Content-Length: 4\r\n\r\njunk";
+    ce_assert_refused(RESP, "br");
+}
+
+static void test_ce_list_is_refused_by_name(void)
+{
+    /* A comma list claims a pipeline; naming the whole value beats
+     * guessing which token would have been honoured. */
+    static const char RESP[] =
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, br\r\n"
+        "Content-Length: 4\r\n\r\njunk";
+    ce_assert_refused(RESP, "gzip, br");
+}
+
+static void test_ce_duplicate_headers_are_refused(void)
+{
+    static const char RESP[] =
+        "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\n"
+        "Content-Encoding: zstd\r\n"
+        "Content-Length: 4\r\n\r\njunk";
+    ce_assert_refused(RESP, "duplicate Content-Encoding");
+}
+
+static void test_ce_identity_passes_through(void)
+{
+    /* identity IS the absence of an encoding: it passes the verdict and
+     * the body arrives byte-exact. */
+    struct ServerCase sc = {
+        "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\n"
+        "Content-Type: text/plain\r\n"
+        "Content-Length: 5\r\n\r\nhello",
+        0, 0, 0
+    };
+    sc.len = strlen(sc.response);
+    sc.fd = server_bind(&sc.port);
+    ASSERT_TRUE(sc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+
+    char buf[256];
+    long total = 0;
+    char body[64];
+    body[0] = '\0';
+    for (;;) {
+        long n = nm_read_body(c, buf, sizeof(buf));
+        if (n <= 0)
+            break;
+        memcpy(body + total, buf, n);
+        total += (size_t)n;
+    }
+    body[total] = '\0'; /* NUL-terminate before ASSERT_STR_EQ */
+    ASSERT_EQ(total, 5);
+    ASSERT_STR_EQ(body, "hello");
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(sc.fd);
+}
+
+static void test_ce_204_carries_no_claim(void)
+{
+    /* 204 carries no body by definition: its headers claim nothing, so
+     * even a brazen encoding must not trip the verdict — the exchange
+     * completes exactly as a bodiless 204 always did. */
+    struct ServerCase sc = {
+        "HTTP/1.1 204 No Content\r\nContent-Encoding: br\r\n\r\n",
+        0, 0, 0
+    };
+    sc.len = strlen(sc.response);
+    sc.fd = server_bind(&sc.port);
+    ASSERT_TRUE(sc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+
+    char buf[16];
+    ASSERT_EQ(nm_read_body(c, buf, sizeof(buf)), 0);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(sc.fd);
+}
+
 #ifdef _WIN32
 /* A Windows set can hold a SOCKET and a waitable HANDLE at once, and no
  * single call waits on both (select takes no events,
@@ -2164,6 +2295,11 @@ int main(int argc, char *argv[])
     RUN_TEST(test_family_skip_policy_off_is_inert);
     RUN_TEST(test_family_skip_names_itself_in_the_failure);
     RUN_TEST(test_source_wait_any_readiness);
+    RUN_TEST(test_ce_unknown_encoding_is_refused_by_name);
+    RUN_TEST(test_ce_list_is_refused_by_name);
+    RUN_TEST(test_ce_duplicate_headers_are_refused);
+    RUN_TEST(test_ce_identity_passes_through);
+    RUN_TEST(test_ce_204_carries_no_claim);
 #ifdef _WIN32
     RUN_TEST(test_source_wait_any_mixed_set);
 #endif

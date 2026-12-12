@@ -1115,6 +1115,7 @@ static void reset_response_state(NmConnection *conn)
     conn->resp_hdr_n = 0;
     conn->resp_head_hdr_n = 0;
     conn->http_minor = 1;
+    conn->content_encoding[0] = '\0';
     conn->reuse_ok = 0;
     conn->ka_hint_s = 0;
     conn->err = NM_TRANSPORT_OK;
@@ -1648,6 +1649,26 @@ static int parse_head(NmConnection *conn)
             have_cl = 1;
             cl_seen = cl;
             conn->resp.content_len = cl;
+        } else if (llen > 17 && strncasecmp(line, "Content-Encoding:", 17) == 0) {
+            /* The raw value, trimmed and bounded, for the inline verdict
+             * below. A SECOND header is refused at capture: two encodings
+             * are one claim this client cannot honour truthfully, and
+             * naming the duplicate beats parsing a composed list nobody
+             * asked for. An empty value claims nothing and is skipped. */
+            size_t j = 17;
+            while (j < llen && (line[j] == ' ' || line[j] == '\t'))
+                j++;
+            size_t vlen = llen - j;
+            if (vlen > 0) {
+                if (conn->content_encoding[0]) {
+                    conn_set_err_detail(conn, "duplicate Content-Encoding");
+                    return -2;
+                }
+                if (vlen > NM_RESPONSE_HEADER_VALUE_MAX)
+                    vlen = NM_RESPONSE_HEADER_VALUE_MAX;
+                memcpy(conn->content_encoding, line + j, vlen);
+                conn->content_encoding[vlen] = '\0';
+            }
         } else if (llen >= 11 && strncasecmp(line, "Connection:", 11) == 0) {
             /* The verdict reads the RESPONSE's own mind, inline (see
              * the layout note): `close` forbids reuse and wins over
@@ -1745,6 +1766,26 @@ static int parse_head(NmConnection *conn)
         nm_wire_tap_response_head(conn, conn->resp.status, st, version,
                                   conn->resp.content_type, conn->resp.chunked,
                                   conn->resp.content_len);
+    }
+
+    /* The encoding verdict, inline with the head (the reuse verdict's
+     * reason): an unencoded body passes; anything else is REFUSED BY
+     * NAME and never delivered as bytes. This build decodes nothing but
+     * identity today, so every other encoding is a peer misbehaving —
+     * and a JSON parser handed gzip produces one opaque "not JSON"
+     * error where this produces a named refusal. 204/304 carry no body
+     * by definition (the clamp above zeroed their lengths), so their
+     * headers claim nothing and must not trip the check. */
+    if (conn->resp.status != 204 && conn->resp.status != 304 &&
+        conn->content_encoding[0]) {
+        const char *enc = conn->content_encoding;
+        if (strlen(enc) != 8 || strncasecmp(enc, "identity", 8) != 0) {
+            conn_set_err_detail(conn,
+                                "server sent %s-encoded response; this "
+                                "build decodes identity only",
+                                enc);
+            return -2;
+        }
     }
 
     /* Body bytes that arrived with the head: move them to the front
