@@ -182,3 +182,41 @@ mid-stream and Ctrl+C mid-stream then resubmit; a `/provider` switch, the
 history round trip, 40-column wrap; the spinner in all three color tiers; the
 connect walk against a black-holed address; an image attach and the sixel tier;
 live turns through openrouter and `opencode:go`.
+
+### Wine smoke (optional — avoiding a boot into Windows)
+
+The manual proof that the Windows PE boots and runs `!` commands, on any box
+with a mingw cross toolchain and wine, without Windows hardware. It is never
+CI and never a gate: anybody who downloads the tarball with a wine setup can
+run it, which is the whole point.
+
+1. Cross-build from the commit being proven — `scripts/w32-wine-check.sh
+   --no-zip` leaves `build-w32/src/nevermore.exe` behind. The pre-flights wipe
+   their trees per run, so never drive somebody else's leftover.
+2. Drive it on a real unix PTY — tmux is enough — with the fidelity pins:
+   - `WINEPATH` at the MinGW runtime dir (wherever
+     `x86_64-w64-mingw32-gcc -print-sysroot` puts `libwinpthread-1.dll`, or
+     the loader refuses with wine exit 53); `WINEDEBUG=-all`; `COLORTERM`
+     pinned; and **SHELL deliberately unset** — the shell-request path honours
+     `$SHELL` even on Windows, so the dev box's shell would change what runs,
+     while unset reaches the cmd.exe default a Windows user gets.
+   - Boot may print connect-walk notices while the default catalog endpoint is
+     probed; that is noise, not failure.
+3. In the pane: once the banner lands, type `!ver` + Enter, and expect
+   `Microsoft Windows` on its own row — the echoed input (`!ver`) cannot
+   contain the string contiguously, so the row can only come from the child's
+   bytes. `/quit` leaves; the pane closing is the exit signal.
+
+What the capture rules mean: every byte from a PE under wine-on-unix-PTY rides
+a console bridge that rewrites all of them — glyphs double-encoded whatever
+the console code page says (the fd/stdio delivery path ignores it), LF→CRLF,
+cursor moves suppressed or recomputed, escape prefixes dropped, stray
+characters on busy frames. Native controls through the same path are
+byte-exact; the mangling sits below every write API. So assert ASCII
+single-token NEEDLES (spaces are not safe) or grid semantics — never a full
+SGR sequence with its ESC, never exact paint chunks, never spacing. POSIX
+children inherit the pty as STDERR, so a command's error text can land
+outside the app's transcript: do not assert stderr's presence or absence. Not
+covered here: the Esc interrupt ladder (the polite interrupt IS the Job
+Object kill under wine, so the grace deadline is moot there) and anything a
+real console answers differently — hardware remains the only judge.
