@@ -28,6 +28,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/resource.h>
@@ -60,10 +61,12 @@
 #include "fake_clock.h"            /* nm_test_clock_advance_ms (virtual deadlines) */
 static void reap_all(void);        /* RUN_TEST releases what a test left behind */
 static void unpin_shell_env(void); /* ... and restores the ambient $SHELL */
+static void unpin_tmpdir(void);    /* ... and the ambient $TMPDIR */
 #define TEST_AFTER_EACH()  \
     do {                   \
         reap_all();        \
         unpin_shell_env(); \
+        unpin_tmpdir();    \
     } while (0)
 #include "test_helpers.h"
 #include "test_net_helpers.h"
@@ -118,6 +121,33 @@ static void unpin_shell_env(void)
         test_setenv("SHELL", g_she_saved);
         g_she_pinned = 0;
     }
+}
+
+/* The clipboard tests pin TMPDIR to their own scratch subdir so the
+ * temp file's disappearance is observable; restored after each test. */
+static char g_tmpdir_saved[512];
+static int g_tmpdir_pinned;
+static int g_tmpdir_had;
+
+static void pin_tmpdir(const char *dir)
+{
+    const char *old = getenv("TMPDIR");
+    g_tmpdir_had = old != NULL;
+    if (old && strlen(old) < sizeof(g_tmpdir_saved))
+        snprintf(g_tmpdir_saved, sizeof(g_tmpdir_saved), "%s", old);
+    test_setenv("TMPDIR", dir);
+    g_tmpdir_pinned = 1;
+}
+
+static void unpin_tmpdir(void)
+{
+    if (!g_tmpdir_pinned)
+        return;
+    if (g_tmpdir_had)
+        test_setenv("TMPDIR", g_tmpdir_saved);
+    else
+        test_unsetenv("TMPDIR");
+    g_tmpdir_pinned = 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -7602,6 +7632,657 @@ static void test_status_row_pending_image_indicator(void)
     nm_credits_reset();
 }
 
+/* ---------------------------------------------------------------- */
+/* The clipboard fetch (clip_ui.h + A5 triggers)                    */
+/* ---------------------------------------------------------------- */
+
+#ifndef _WIN32
+
+typedef enum
+{
+    CLIP_CTRL_V = 0,
+    CLIP_ALT_V,
+    CLIP_PASTE_CMD,
+    CLIP_EMPTY_PASTE
+} ClipTrigger;
+
+static void clip_script_write(char *path, size_t cap, const char *name,
+                              const char *body)
+{
+    snprintf(path, cap, "%s/%s", test_scratch_dir(), name);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "  setup: cannot write %s\n", path);
+        exit(1);
+    }
+    fputs("#!/bin/sh\n", f);
+    fputs(body, f);
+    fclose(f);
+}
+
+static NmConfig *clip_cfg(AppHarness *h, const char *script_path)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "sh '%s'", script_path);
+    NmConfig *cfg = cfg_for(h);
+    if (!cfg) {
+        fprintf(stderr, "  setup: no config store\n");
+        exit(1);
+    }
+    if (nm_config_runtime_set(cfg, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, cmd) != 0) {
+        fprintf(stderr, "  setup: cannot set clipboard_image_cmd\n");
+        nm_config_free(cfg);
+        exit(1);
+    }
+    return cfg;
+}
+
+static const char *clip_tmpdir_begin(void)
+{
+    static char d[TEST_SCRATCH_DIR_MAX + 16];
+    snprintf(d, sizeof(d), "%s/cliptmp", test_scratch_dir());
+    if (!test_wipe_tree(d)) {
+        fprintf(stderr, "  setup: cannot wipe %s\n", d);
+        exit(1);
+    }
+    chat_mkdir(d);
+    pin_tmpdir(d);
+    return d;
+}
+
+static int clip_tmp_files(const char *dir)
+{
+    DIR *dp = opendir(dir);
+    if (!dp)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(dp)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        n++;
+    }
+    closedir(dp);
+    return n;
+}
+
+static void clip_fire(AppHarness *h, ClipTrigger how)
+{
+    switch (how) {
+    case CLIP_CTRL_V:
+        tui_runtime_send(h->rt,
+                         tui_msg_key(TUI_KEY_NONE, 'v', TUI_MOD_CTRL));
+        tui_runtime_flush(h->rt);
+        break;
+    case CLIP_ALT_V:
+        tui_runtime_send(h->rt,
+                         tui_msg_key(TUI_KEY_NONE, 'v', TUI_MOD_ALT));
+        tui_runtime_flush(h->rt);
+        break;
+    case CLIP_PASTE_CMD:
+        harness_submit(h, "/image paste");
+        break;
+    case CLIP_EMPTY_PASTE:
+    {
+        TuiMsg p = tui_msg_paste(strdup(""), 0);
+        tui_runtime_send(h->rt, p);
+        tui_msg_free(&p);
+        tui_runtime_flush(h->rt);
+        break;
+    }
+    }
+}
+
+/* Drive ONLY the process job(s) — the ready dispatch for a job handle,
+ * without pumping a canned server, so the busy case can attach while the
+ * stream is strictly mid-flight. Bounded by wall clock. */
+static int clip_drive_only(AppHarness *h, int budget_ms)
+{
+    long long t0 = wall_ms();
+    while (nm_proc_count() > 0) {
+        if (wall_ms() - t0 > (long long)budget_ms)
+            return -1;
+        NmSource set[8];
+        size_t n = nm_proc_interest(set, 8, -1);
+        int ready = 0;
+        if (n > 0 && nm_source_wait_any(set, n, 10) == 0) {
+            for (size_t i = 0; i < n; i++)
+                if (set[i].handle >= 0)
+                    nm_chat_app_external_ready(h->app, set[i].handle,
+                                               set[i].flags);
+            ready = 1;
+        }
+        if (!ready) {
+            nm_chat_app_tick(h->app);
+            nm_test_clock_advance_ms(10);
+        }
+        tui_runtime_flush(h->rt);
+    }
+    tui_runtime_flush(h->rt);
+    return 0;
+}
+
+static void test_clip_attach_all_triggers(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-src.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-ok.sh", body);
+
+    static const ClipTrigger ways[] = { CLIP_CTRL_V, CLIP_ALT_V,
+                                        CLIP_PASTE_CMD, CLIP_EMPTY_PASTE };
+    for (size_t i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) {
+        AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+        NmConfig *cfg = clip_cfg(h, script);
+        clip_fire(h, ways[i]);
+        ASSERT_EQ(clip_drive_only(h, 5000), 0);
+        ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+        const char *out = harness_read(h);
+        ASSERT_TRUE(strstr(out, "image: clipboard.png — PNG 64x32, 126 B") !=
+                    NULL);
+        ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png"));
+        (void)render_frame(h);
+        ASSERT_TRUE(status_has_in(h, "+1 img ",
+                                  nm_color_gauge_output(NM_COLOR_16)));
+
+        /* /image -1 clears the pending set and the indicator. */
+        harness_submit(h, "/image -1");
+        ASSERT_TRUE(strstr(harness_read(h),
+                           "image: clipboard.png — dropped (0 pending)") !=
+                    NULL);
+        (void)render_frame(h);
+        ASSERT_FALSE(status_has(h, "+1 img "));
+        harness_free(h);
+        nm_config_free(cfg);
+    }
+}
+
+static void test_clip_attach_rides_the_next_submit(void)
+{
+    clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-submit.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-submit.sh", body);
+
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "+1 img "));
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 0u);
+
+    harness_submit(h, "what is this?");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_TRUE(strstr(greq(sc.ts), "\"type\":\"image_url\"") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "data:image/png;base64,") != NULL);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "+1 img "));
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    harness_free(h);
+    nm_config_free(cfg);
+    chat_server_stop(&sc);
+}
+
+static void test_clip_no_image(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-none.sh", "exit 3\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+
+    int empty = 0, noimg = 0;
+    static const ClipTrigger ways[] = { CLIP_CTRL_V, CLIP_ALT_V,
+                                        CLIP_PASTE_CMD, CLIP_EMPTY_PASTE };
+    for (size_t i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) {
+        clip_fire(h, ways[i]);
+        ASSERT_EQ(clip_drive_only(h, 5000), 0);
+        ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+        ASSERT_EQ(nm_proc_count(), 0);
+        if (ways[i] == CLIP_CTRL_V || ways[i] == CLIP_ALT_V)
+            empty++;
+        else
+            noimg++;
+        const char *out = harness_read(h);
+        ASSERT_EQ(count_substr(out, "clipboard: empty"), empty);
+        ASSERT_EQ(count_substr(out, "clipboard: no image"), noimg);
+    }
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_no_image_never_reaches_the_wire(void)
+{
+    clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-none-wire.sh",
+                      "exit 3\n");
+
+    /* Control: one turn, no clip trigger. */
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "one");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    const char *sep = strstr(greq(sc.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep);
+    char *control = strdup(sep + 4);
+    ASSERT_NOT_NULL(control);
+    harness_free(h);
+    chat_server_stop(&sc);
+
+    struct ServerScript sc2;
+    script_init(&sc2, 1);
+    sc2.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h2 = script_harness(&sc2, "ollama:local", "test-model");
+    NmConfig *cfg = clip_cfg(h2, script);
+    clip_fire(h2, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h2, 5000), 0);
+    harness_submit(h2, "one");
+    ASSERT_EQ(harness_drive(h2, 500), 0);
+    const char *sep2 = strstr(greq(sc2.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep2);
+    ASSERT_TRUE(strcmp(control, sep2 + 4) == 0);
+    ASSERT_TRUE(strstr(harness_read(h2), "clipboard: empty") != NULL);
+    free(control);
+    harness_free(h2);
+    nm_config_free(cfg);
+    chat_server_stop(&sc2);
+}
+
+static void test_clip_text_fallback(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-text-prose.sh",
+                      "printf 'hello clipboard' > \"$NM_CLIP_OUT\"\nexit 4\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
+                  "hello clipboard");
+    tui_runtime_send(h->rt,
+                     tui_msg_key(TUI_KEY_NONE, 'z', TUI_MOD_CTRL));
+    tui_runtime_flush(h->rt);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+
+    /* A path list becomes mentions through the same classifier. */
+    const char *p1 = chat_png_fixture("clip-text-a.png");
+    const char *p2 = chat_png_fixture("clip-text-b.png");
+    char body[1024];
+    snprintf(body, sizeof(body),
+             "cat > \"$NM_CLIP_OUT\" <<'NMEOF'\n'%s' '%s'\nNMEOF\n"
+             "exit 4\n",
+             p1, p2);
+    char script2[400];
+    clip_script_write(script2, sizeof(script2), "clip-text-path.sh", body);
+    h = harness_new("ollama:local", "test-model", NULL);
+    cfg = clip_cfg(h, script2);
+    clip_fire(h, CLIP_ALT_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    char want[1024];
+    snprintf(want, sizeof(want), "@%s @%s ", p1, p2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    tui_runtime_send(h->rt,
+                     tui_msg_key(TUI_KEY_NONE, 'z', TUI_MOD_CTRL));
+    tui_runtime_flush(h->rt);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_text_not_for_image_only(void)
+{
+    clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-text-none.sh",
+                      "printf 'hello' > \"$NM_CLIP_OUT\"\nexit 4\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_PASTE_CMD);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    clip_fire(h, CLIP_EMPTY_PASTE);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_EQ(count_substr(harness_read(h), "clipboard: no image"), 2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_missing_hint_once(void)
+{
+    clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-missing.sh",
+                      "exit 127\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "clipboard helper missing") != NULL);
+    ASSERT_TRUE(strstr(out, "wl-clipboard") != NULL ||
+                strstr(out, "xclip") != NULL);
+    ASSERT_EQ(count_substr(out, "helper missing"), 1);
+    clip_fire(h, CLIP_PASTE_CMD);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    out = harness_read(h);
+    ASSERT_EQ(count_substr(out, "helper missing"), 2);
+    ASSERT_EQ(count_substr(out, "clipboard helper missing"), 1);
+    ASSERT_EQ(count_substr(out, "clipboard: helper missing"), 1);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_timeout(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-timeout.sh",
+                      "sleep 30\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(nm_proc_count(), 1);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1);
+    nm_test_clock_advance_ms(6000);
+    nm_chat_app_tick(h->app);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h), "clipboard: timed out") != NULL);
+    ASSERT_EQ(nm_proc_count(), 0);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_interrupt_ladder_and_already_running(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-long.sh", "sleep 30\n");
+
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(nm_proc_count(), 1);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1);
+    clip_fire(h, CLIP_ALT_V);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       "clipboard: a fetch is already running") != NULL);
+    ASSERT_EQ(nm_proc_count(), 1);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1);
+
+    /* Esc at idle cancels the fetch, not the app. */
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
+    ASSERT_EQ(nm_proc_count(), 0);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+
+    /* Ctrl+C (TUI_MSG_INTERRUPT) takes the same rung. */
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(nm_proc_count(), 1);
+    tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
+    ASSERT_EQ(nm_proc_count(), 0);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+    harness_free(h);
+    nm_config_free(cfg);
+
+    /* A second Esc, with a turn running, cancels the turn. */
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\" two\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.delay_us = 1000;
+    AppHarness *h2 = script_harness(&sc, "ollama:local", "test-model");
+    NmConfig *cfg2 = clip_cfg(h2, script);
+    harness_submit(h2, "hi");
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_STREAMING);
+    clip_fire(h2, CLIP_CTRL_V);
+    ASSERT_EQ(nm_proc_count(), 1);
+    tui_runtime_send(h2->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h2->rt);
+    ASSERT_EQ(nm_proc_count(), 0);
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_STREAMING);
+    tui_runtime_send(h2->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h2->rt);
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_IDLE);
+    ASSERT_TRUE(rec_says(rec(h2), "🛑 interrupted"));
+    harness_free(h2);
+    nm_config_free(cfg2);
+    chat_server_stop(&sc);
+}
+
+static void test_clip_bad_outputs(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+
+    /* Non-image bytes: the attach refuses, not a crash. */
+    char script[400];
+    clip_script_write(script, sizeof(script), "clip-notimg.sh",
+                      "printf 'not an image' > \"$NM_CLIP_OUT\"\nexit 0\n");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       "image: clipboard.png — not attached: unknown "
+                       "container") != NULL);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+
+    /* 8 MiB + 1: too large. */
+    clip_script_write(script, sizeof(script), "clip-big.sh",
+                      "dd if=/dev/zero of=\"$NM_CLIP_OUT\" bs=1048576 "
+                      "count=9 2>/dev/null\nexit 0\n");
+    h = harness_new("ollama:local", "test-model", NULL);
+    cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 10000), 0);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       "image: clipboard.png — not attached: too large") !=
+                NULL);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+
+    /* A non-protocol exit: the last stderr line is shown. */
+    clip_script_write(script, sizeof(script), "clip-failed.sh",
+                      "echo boom >&2\nexit 1\n");
+    h = harness_new("ollama:local", "test-model", NULL);
+    cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_TRUE(strstr(harness_read(h), "clipboard: failed: boom") != NULL);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+/* D5, the riskiest cell: the turn streams in chunks; Ctrl+V attaches a
+ * pending image mid-stream. The naming line is a notice (closes the live
+ * run), nothing is displayed, the answer is intact, the in-flight
+ * request is untouched, Enter stays a no-op, and the next submit carries
+ * the image once (the echo shows it once). */
+static void test_clip_busy_attach(void)
+{
+    clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-busy.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-busy.sh", body);
+
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.paced = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"alpha \"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"beta\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"got it\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    NmConfig *cfg = clip_cfg(h, script);
+
+    harness_submit(h, "hi");
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    for (int i = 0; i < 20; i++) {
+        if (rec_says(rec(h), "alpha"))
+            break;
+        harness_step_once(h);
+    }
+    NmTranscript *t = rec(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    size_t alpha_at = rec_find(t, NM_TR_RUN, "alpha");
+    ASSERT_TRUE(alpha_at != (size_t)-1);
+    char *inflight = strdup(greq(sc.ts));
+    ASSERT_NOT_NULL(inflight);
+
+    /* Mid-stream attach, serviced alone so the server does not advance. */
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_TRUE(rec_says_role(rec(h), NM_SGR_TOOL,
+                              "image: clipboard.png — PNG 64x32"));
+    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard.png");
+    ASSERT_TRUE(note_at != (size_t)-1);
+    ASSERT_TRUE(alpha_at < note_at);
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 0u); /* nothing displayed */
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "+1 img "));
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_TRUE(strcmp(greq(sc.ts), inflight) == 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+
+    /* Enter is the busy no-op; the input stays empty. */
+    harness_enter(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+
+    /* Finish the turn: both chunks intact, the answer not split by the
+     * notice. */
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "alpha"));
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "beta"));
+    size_t beta_at = rec_find(rec(h), NM_TR_RUN, "beta");
+    ASSERT_TRUE(beta_at != (size_t)-1);
+    ASSERT_TRUE(beta_at > note_at);
+
+    /* The next submit (empty text, one pending image) carries it once. */
+    harness_enter(h);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 2);
+    ASSERT_EQ(count_substr(greq(sc.ts), "\"type\":\"image_url\""), 1);
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 1u);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "+1 img "));
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    free(inflight);
+    harness_free(h);
+    nm_config_free(cfg);
+    chat_server_stop(&sc);
+}
+
+/* D7: a fetch that outlives its chat is dropped (temp unlinked, no
+ * note, nothing attached). */
+static void test_clip_stale_result_is_dropped(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-stale.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-stale.sh", body);
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(nm_proc_count(), 1);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1);
+
+    /* The new-chat boundary runs before the result is dispatched. */
+    harness_submit(h, "/new");
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_EQ(nm_proc_count(), 0);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "+1 img "));
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+static void test_clip_off_disables_every_trigger(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = cfg_for(h);
+    ASSERT_NOT_NULL(cfg);
+    ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD,
+                                    "off"),
+              0);
+    static const ClipTrigger ways[] = { CLIP_CTRL_V, CLIP_ALT_V,
+                                        CLIP_PASTE_CMD, CLIP_EMPTY_PASTE };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) {
+        clip_fire(h, ways[i]);
+        n++;
+        const char *out = harness_read(h);
+        ASSERT_EQ(count_substr(out, "clipboard: disabled "
+                                    "(clipboard_image_cmd = off)"),
+                  n);
+        ASSERT_EQ(nm_proc_count(), 0);
+        ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+        ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    }
+    /* Ctrl+Shift+V is nacre's, not ours. */
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, 'v',
+                                        TUI_MOD_CTRL | TUI_MOD_SHIFT));
+    tui_runtime_flush(h->rt);
+    ASSERT_EQ(count_substr(harness_read(h),
+                           "clipboard: disabled (clipboard_image_cmd = off)"),
+              n);
+    ASSERT_EQ(nm_proc_count(), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+}
+
+#endif /* !_WIN32 */
+
 static void test_image_command_attaches_lists_and_drops(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
@@ -11338,6 +12019,21 @@ int main(int argc, char **argv)
     RUN_TEST(test_table_then_fence_keeps_wire_order);
     RUN_TEST(test_image_command_attaches_lists_and_drops);
     RUN_TEST(test_status_row_pending_image_indicator);
+#ifndef _WIN32
+    RUN_TEST(test_clip_attach_all_triggers);
+    RUN_TEST(test_clip_attach_rides_the_next_submit);
+    RUN_TEST(test_clip_no_image);
+    RUN_TEST(test_clip_no_image_never_reaches_the_wire);
+    RUN_TEST(test_clip_text_fallback);
+    RUN_TEST(test_clip_text_not_for_image_only);
+    RUN_TEST(test_clip_missing_hint_once);
+    RUN_TEST(test_clip_timeout);
+    RUN_TEST(test_clip_interrupt_ladder_and_already_running);
+    RUN_TEST(test_clip_bad_outputs);
+    RUN_TEST(test_clip_busy_attach);
+    RUN_TEST(test_clip_stale_result_is_dropped);
+    RUN_TEST(test_clip_off_disables_every_trigger);
+#endif
     RUN_TEST(test_image_command_refusals);
     RUN_TEST(test_image_subcommands_are_whole_words);
     RUN_TEST(test_img_submit_sends_parts_and_echoes);

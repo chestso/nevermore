@@ -900,7 +900,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(26), NM_CFG_KEY_KEEPALIVE);
     ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_KEEPALIVE_IDLE);
     ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_TOOL_TIMEOUT);
-    ASSERT_NULL(nm_config_key_at(29));
+    ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_CLIPBOARD_IMAGE_CMD);
+    ASSERT_NULL(nm_config_key_at(30));
     /* Every key owns its user-facing words: a desc (one line, present
      * for every key) and a vals grammar that restates the
      * normalize_value branch that enforces it. A new key appended to
@@ -959,6 +960,13 @@ static void test_key_vocabulary(void)
                   "milliseconds (off refused)");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TOOL_TIMEOUT),
                   "milliseconds, or off = no limit");
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD));
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD),
+                  "auto|off, or a command writing $NM_CLIP_OUT (0 image, "
+                  "4 text, 3 none)");
+    ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD), "auto");
+    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD),
+                  "NEVERMORE_CLIPBOARD_IMAGE_CMD");
     /* The model is not a key: no plain spelling, no env name of its own
      * (the run-level override's spelling is NM_ENV_MODEL). */
     ASSERT_NULL(nm_config_env_name(NM_CFG_KEY_MODEL));
@@ -1672,6 +1680,36 @@ static void test_shell_mode_key(void)
     nm_config_free(c);
 }
 
+/* The clipboard reader key is free-form (auto|off|a command line):
+ * file/env/runtime each keep the string verbatim. */
+static void test_clipboard_image_cmd_key(void)
+{
+    pin_paths("clipboard_image_cmd");
+    NmConfig *c = nm_config_load();
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD), "auto");
+    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, NULL),
+                  "auto");
+
+    write_file_at(g_user, "clipboard_image_cmd = my-helper --arg 'x y'\n");
+    NmConfig *c2 = nm_config_load();
+    ASSERT_NOT_NULL(c2);
+    ASSERT_STR_EQ(nm_config_resolve(c2, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, NULL),
+                  "my-helper --arg 'x y'");
+    ASSERT_EQ(nm_config_source(c2, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD),
+              NM_CFG_USER);
+    nm_config_free(c2);
+
+    test_setenv("NEVERMORE_CLIPBOARD_IMAGE_CMD", "off");
+    nm_config_set_env(c);
+    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, NULL),
+                  "off");
+    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD),
+              NM_CFG_ENV);
+    test_unsetenv("NEVERMORE_CLIPBOARD_IMAGE_CMD");
+    nm_config_free(c);
+}
+
 /* The sampling knobs. Neither key has a built-in default: unset means
  * the field never rides the request and the provider's own default
  * rules — the shape every shipped build has used all along.
@@ -2166,6 +2204,7 @@ int main(void)
     RUN_TEST(test_login_shell_key);
     RUN_TEST(test_mentions_key);
     RUN_TEST(test_shell_mode_key);
+    RUN_TEST(test_clipboard_image_cmd_key);
     RUN_TEST(test_keepalive_key);
     RUN_TEST(test_sampling_knobs);
     RUN_TEST(test_scoped_model_resolution);

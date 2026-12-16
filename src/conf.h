@@ -247,6 +247,15 @@ extern "C" {
  * spelling: NEVERMORE_TOOL_TIMEOUT_MS. Jobs and run_command keep their
  * own windows. */
 #define NM_CFG_KEY_TOOL_TIMEOUT "tool_timeout"
+/* The clipboard reader behind Ctrl+V / Alt+V and `/image paste`:
+ * `auto` (the default) picks the host's helper (wl-paste, xclip,
+ * osascript, powershell); `off` disables the feature (every trigger
+ * prints `clipboard: disabled (clipboard_image_cmd = off)`); anything
+ * else is a user command run behind the same NM_CLIP_OUT prefix and
+ * exit protocol (0 image, 4 text, 3 nothing, 127 helper missing).
+ * Free-form string, any non-empty value. Env spelling:
+ * NEVERMORE_CLIPBOARD_IMAGE_CMD. */
+#define NM_CFG_KEY_CLIPBOARD_IMAGE_CMD "clipboard_image_cmd"
 /* write_stdin's EMPTY-POLL ceiling, in ms: a pure background poll
  * (write_stdin with no input) waits 5 s up to this. Codex's shape
  * splits the write_stdin window by mode — a non-empty write caps at
