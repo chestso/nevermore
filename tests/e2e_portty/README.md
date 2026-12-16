@@ -37,7 +37,10 @@ visible — the first thing worth seeing when the grid lies.
    `coffer --help-spec` naming every command the scenario uses.
 2. **A hermetic sandbox**: `mktemp -d` becomes `HOME`, `XDG_CONFIG_HOME`
    and `XDG_STATE_HOME`; `NEVERMORE_AUTHINFO=/dev/null`. The user's
-   config, history and keys are never touched.
+   config, history and keys are never touched. An optional
+   `<scenario>.setup.sh` builds the scenario's fixtures inside it, and
+   `@SANDBOX@` in the script is replaced by the sandbox path (a drop
+   scenario needs absolute paths that exist on this run).
 3. **The canned provider** on an _ephemeral_ port
    (`fake_ollama.py --host 127.0.0.1 --port 0`, whose startup line
    reports the real port), with `NEVERMORE_BASE_URL` pointing at the IP
@@ -76,17 +79,18 @@ execs (default: `coffer` from `PATH`).
 Scope first: this set is BASIC SMOKE plus the debugging rig, deliberately
 not everything. A scenario earns its place only by proving what no unit test
 can — the BUILT binary's bytes through a real terminal (a turn end to end, a
-`!` run). Everything else stays where the unit tests own it: grid and reflow
-facts are nacre's, and the colour tiers, the tool-round phases, the web-search
-semantics and the codec bytes are nevermore's own pins. Two scenarios ship; no
-third is owed unless that built-binary-through-a-terminal question appears
-again.
+`!` run, a dropped file list arriving as `@path` mentions). Everything else
+stays where the unit tests own it: grid and reflow facts are nacre's, and the
+colour tiers, the tool-round phases, the web-search semantics and the codec
+bytes are nevermore's own pins. Three scenarios ship; no fourth is owed unless
+that built-binary-through-a-terminal question appears again.
 
 Add `<name>.script` (the CLI's vocabulary: `wait-for`, `send`,
 `raw`, `assert-contains`, `assert-not-contains`, `await-exit`,
 `assert-exit`, `resize`, `render`), a one-line wrapper
-`e2e_<name>.sh`, then the `TESTS` entry and its `EXTRA_DIST`
-entries in `tests/Makefile.am`.
+`e2e_<name>.sh`, an optional `<name>.setup.sh` that takes the sandbox
+directory and builds fixtures (its script can name it as `@SANDBOX@`), then
+the `TESTS` entry and its `EXTRA_DIST` entries in `tests/Makefile.am`.
 
 Two rules that come from the app, not from the inspector:
 
@@ -112,3 +116,6 @@ Two rules that come from the app, not from the inspector:
 | `turn.script`   | scenario 1: boot, one `table-fence` turn, quit |
 | `e2e_shell.sh`  | scenario 2's `TESTS` entry                     |
 | `shell.script`  | scenario 2: boot, one `!` shell run, quit      |
+| `e2e_drop.sh`   | scenario 3's `TESTS` entry                     |
+| `drop.script`   | scenario 3: dropped paths become mentions, quit |
+| `drop.setup.sh` | scenario 3's fixture tree (`@SANDBOX@/dropfx`) |

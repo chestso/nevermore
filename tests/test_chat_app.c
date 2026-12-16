@@ -10166,6 +10166,364 @@ static void test_mention_submit_sends_a_note(void)
     ASSERT_TRUE(popup_has(h, "pick"));
 }
 
+/* ---- dropped files (src/drop.c through the paste path) ----------- */
+
+/* The drop fixture: files and a directory with the shapes a terminal
+ * quotes (a space, an apostrophe, non-ASCII), under the per-PID scratch
+ * dir (wiped before writing so a stale tree cannot decide an assert). */
+static char g_dfx[TEST_SCRATCH_DIR_MAX + 16];
+
+static const char *dfx_build(void)
+{
+    snprintf(g_dfx, sizeof(g_dfx), "%s/dfx", test_scratch_dir());
+    if (!test_wipe_tree(g_dfx)) {
+        fprintf(stderr, "  setup: cannot wipe %s\n", g_dfx);
+        return g_dfx;
+    }
+    chat_mkdir(g_dfx);
+
+    char p[TEST_SCRATCH_DIR_MAX + 80];
+    snprintf(p, sizeof(p), "%s/a.png", g_dfx);
+    write_file_at(p, "png");
+    snprintf(p, sizeof(p), "%s/my file.png", g_dfx);
+    write_file_at(p, "png");
+    snprintf(p, sizeof(p), "%s/it's.txt", g_dfx);
+    write_file_at(p, "txt");
+    snprintf(p, sizeof(p), "%s/caf\xc3\xa9.txt", g_dfx);
+    write_file_at(p, "txt");
+    snprintf(p, sizeof(p), "%s/adir", g_dfx);
+    chat_mkdir(p);
+    return g_dfx;
+}
+
+/* The platform's drop spelling for one path: portty's POSIX shell
+ * quoting (`'...'` with `'\''`), or its Windows quoting (`"..."` with
+ * `""`). */
+static void dfx_word(char *out, size_t cap, const char *path)
+{
+    size_t o = 0;
+    out[0] = '\0';
+#ifdef _WIN32
+    out[o++] = '"';
+    for (const char *p = path; *p && o + 3 < cap; p++) {
+        if (*p == '"')
+            out[o++] = '"';
+        out[o++] = *p;
+    }
+    out[o++] = '"';
+#else
+    out[o++] = '\'';
+    for (const char *p = path; *p && o + 6 < cap; p++) {
+        if (*p == '\'') {
+            memcpy(out + o, "'\\''", 4);
+            o += 4;
+        } else {
+            out[o++] = *p;
+        }
+    }
+    out[o++] = '\'';
+#endif
+    out[o] = '\0';
+}
+
+/* Feed a bracketed paste's payload the way a terminal delivers it. */
+static void drop_paste(AppHarness *h, const char *payload)
+{
+    TuiMsg paste = tui_msg_paste(strdup(payload), strlen(payload));
+    tui_runtime_send(h->rt, paste);
+    tui_msg_free(&paste);
+    tui_runtime_flush(h->rt);
+}
+
+/* Abort the edit (Ctrl+C): the prompt is empty again for the next shape. */
+static void drop_clear(AppHarness *h)
+{
+    tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
+}
+
+/* A chat-line drop becomes `@path` mentions: one file, a space in the
+ * name (quoted), an apostrophe (the portty `'\''` shape), a directory
+ * (trailing slash), two files and a non-ASCII name. The popup stays
+ * closed: the trailing space ends the token. */
+static void test_drop_chat_mentions(void)
+{
+    const char *dir = dfx_build();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char p1[TEST_SCRATCH_DIR_MAX + 80], p2[TEST_SCRATCH_DIR_MAX + 80];
+    char w1[TEST_SCRATCH_DIR_MAX + 160], w2[TEST_SCRATCH_DIR_MAX + 160];
+    char payload[4096], want[2048];
+    snprintf(p1, sizeof(p1), "%s/a.png", dir);
+    snprintf(p2, sizeof(p2), "%s/my file.png", dir);
+
+    /* One file: the shell-quoted payload arrives and becomes a mention
+     * with the file-picker's one trailing space. */
+    dfx_word(w1, sizeof(w1), p1);
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "@%s ", p1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
+    drop_clear(h);
+
+    /* A name with a space: the mention's quoted form. */
+    dfx_word(w1, sizeof(w1), p2);
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "@\"%s\" ", p2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* An apostrophe: portty's `'\''` word resolves to the real path. */
+    snprintf(p1, sizeof(p1), "%s/it's.txt", dir);
+    dfx_word(w1, sizeof(w1), p1);
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "@%s ", p1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* A directory carries the trailing slash. */
+    snprintf(p1, sizeof(p1), "%s/adir", dir);
+    dfx_word(w1, sizeof(w1), p1);
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "@%s/ ", p1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* A non-ASCII name is a plain path, not a percent-encoded URL. */
+    snprintf(p1, sizeof(p1), "%s/caf\xc3\xa9.txt", dir);
+    dfx_word(w1, sizeof(w1), p1);
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "@%s ", p1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* Two files: mentions joined by one space. */
+    snprintf(p1, sizeof(p1), "%s/a.png", dir);
+    dfx_word(w1, sizeof(w1), p1);
+    dfx_word(w2, sizeof(w2), p2);
+    snprintf(payload, sizeof(payload), "%s %s", w1, w2);
+    drop_paste(h, payload);
+    snprintf(want, sizeof(want), "@%s @\"%s\" ", p1, p2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
+}
+
+/* A drop after a word byte gets one leading space so its `@` opens a
+ * token; after whitespace it adds none. One Undo restores the buffer
+ * exactly: the drop is one edit. */
+static void test_drop_boundary_and_undo(void)
+{
+    const char *dir = dfx_build();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char p[TEST_SCRATCH_DIR_MAX + 80], w[TEST_SCRATCH_DIR_MAX + 160];
+    char want[512];
+    snprintf(p, sizeof(p), "%s/a.png", dir);
+    dfx_word(w, sizeof(w), p);
+    snprintf(want, sizeof(want), "@%s ", p);
+
+    harness_type(h, "look at ");
+    drop_paste(h, w);
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "look at %s", want);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), buf);
+    drop_clear(h);
+
+    /* Cursor on a word byte: the rendered mention carries its own
+     * leading space. */
+    harness_type(h, "look at");
+    drop_paste(h, w);
+    snprintf(buf, sizeof(buf), "look at %s", want);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), buf);
+    drop_clear(h);
+
+    /* One edit, one undo entry. */
+    harness_type(h, "keep");
+    drop_paste(h, w);
+    snprintf(buf, sizeof(buf), "keep %s", want);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), buf);
+    tui_runtime_send(h->rt,
+                     tui_msg_key(TUI_KEY_NONE, 'z', TUI_MOD_CTRL));
+    tui_runtime_flush(h->rt);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "keep");
+}
+
+/* `/image ` (a command line) takes exactly one ref as its bare path; two
+ * refs leave the terminal's shell-quoted text untouched. */
+static void test_drop_command_line_takes_one_path(void)
+{
+    const char *dir = dfx_build();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char p1[TEST_SCRATCH_DIR_MAX + 80], p2[TEST_SCRATCH_DIR_MAX + 80];
+    char w1[TEST_SCRATCH_DIR_MAX + 160], w2[TEST_SCRATCH_DIR_MAX + 160];
+    char payload[512], want[1024];
+    snprintf(p1, sizeof(p1), "%s/a.png", dir);
+    snprintf(p2, sizeof(p2), "%s/my file.png", dir);
+    dfx_word(w1, sizeof(w1), p1);
+    dfx_word(w2, sizeof(w2), p2);
+
+    harness_type(h, "/image ");
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "/image %s", p1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* A space in the name is the path's own: bare, no quotes. */
+    harness_type(h, "/image ");
+    drop_paste(h, w2);
+    snprintf(want, sizeof(want), "/image %s", p2);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    drop_clear(h);
+
+    /* Two refs: a command takes one path, so the paste is left as sent. */
+    snprintf(payload, sizeof(payload), "%s %s", w1, w2);
+    harness_type(h, "/image ");
+    drop_paste(h, payload);
+    snprintf(want, sizeof(want), "/image %s", payload);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+}
+
+/* `!` armed: the shell's own quoting is exactly what the line wants, so
+ * the payload arrives byte-for-byte. */
+static void test_drop_shell_mode_pastes_verbatim(void)
+{
+    const char *dir = dfx_build();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char p[TEST_SCRATCH_DIR_MAX + 80], w[TEST_SCRATCH_DIR_MAX + 160];
+    char want[1024];
+    snprintf(p, sizeof(p), "%s/a.png", dir);
+    dfx_word(w, sizeof(w), p);
+
+    harness_type(h, "!");
+    drop_paste(h, w);
+    snprintf(want, sizeof(want), "!%s", w);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+}
+
+/* Everything that is not a whole list of existing absolute paths goes
+ * through byte-identically: prose with a path inside, a missing file, a
+ * relative path, multi-line code, more than sixteen refs. */
+static void test_drop_non_drops_are_byte_identical(void)
+{
+    const char *dir = dfx_build();
+    char p[TEST_SCRATCH_DIR_MAX + 80], w[TEST_SCRATCH_DIR_MAX + 160];
+    char prose[1024], seventeen[4096];
+    snprintf(p, sizeof(p), "%s/a.png", dir);
+    dfx_word(w, sizeof(w), p);
+    snprintf(prose, sizeof(prose), "look at %s please", p);
+
+    /* Seventeen shell-quoted refs: one over the classifier's bound. */
+    size_t o = 0;
+    seventeen[0] = '\0';
+    for (int i = 0; i < 17; i++) {
+        int n = snprintf(seventeen + o, sizeof(seventeen) - o, "%s%s",
+                         i ? " " : "", w);
+        if (n < 0 || (size_t)n >= sizeof(seventeen) - o)
+            break;
+        o += (size_t)n;
+    }
+
+    char missing[512];
+    snprintf(missing, sizeof(missing), "file://%s/missing.png", dir);
+
+    const char *cases[] = { prose, missing, "relative/a.png",
+                            "int x = 1;\nint y = 2;", seventeen };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+        drop_paste(h, cases[i]);
+        ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)),
+                      cases[i]);
+        harness_free(h);
+    }
+}
+
+/* Submit with a dropped path: the one mention note is queued, and the
+ * request body is byte-identical to the same line typed by hand. */
+static void test_drop_submit_matches_a_typed_mention(void)
+{
+    const char *dir = dfx_build();
+    char p[TEST_SCRATCH_DIR_MAX + 80], w[TEST_SCRATCH_DIR_MAX + 160];
+    char want[512];
+    snprintf(p, sizeof(p), "%s/a.png", dir);
+    dfx_word(w, sizeof(w), p);
+    snprintf(want, sizeof(want), "@%s ", p);
+
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    drop_paste(h, w);
+    harness_enter(h);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+
+    const char *sep = strstr(greq(sc.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep);
+    char *drop_body = strdup(sep + 4);
+    ASSERT_NOT_NULL(drop_body);
+    ASSERT_EQ(count_substr(drop_body, "The user referenced: "), 1);
+    char note[512];
+    snprintf(note, sizeof(note), "%s (file, 3 B)", p);
+    ASSERT_TRUE(strstr(drop_body, note) != NULL);
+    harness_free(h);
+    chat_server_stop(&sc);
+
+    struct ServerScript sc2;
+    script_init(&sc2, 1);
+    sc2.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h2 = script_harness(&sc2, "ollama:local", "test-model");
+    harness_type(h2, want);
+    harness_enter(h2);
+    ASSERT_EQ(harness_drive(h2, 500), 0);
+
+    const char *sep2 = strstr(greq(sc2.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep2);
+    ASSERT_TRUE(strcmp(drop_body, sep2 + 4) == 0);
+    free(drop_body);
+}
+
+/* Busy (D5): a drop only edits the prompt. Enter stays a no-op while the
+ * turn streams, and the in-flight request is untouched. */
+static void test_drop_while_busy_edits_only_the_prompt(void)
+{
+    const char *dir = dfx_build();
+    char p[TEST_SCRATCH_DIR_MAX + 80], w[TEST_SCRATCH_DIR_MAX + 160];
+    char want[512];
+    snprintf(p, sizeof(p), "%s/a.png", dir);
+    dfx_word(w, sizeof(w), p);
+    snprintf(want, sizeof(want), "@%s ", p);
+
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.delay_us = 1000;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\" two\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "hi");
+    harness_step_once(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    char *inflight = strdup(greq(sc.ts));
+    ASSERT_NOT_NULL(inflight);
+
+    drop_paste(h, w);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+
+    /* Enter is the silent busy no-op: the line stays, no second request
+     * exists, and the one in flight is unchanged. */
+    harness_enter(h);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_TRUE(strcmp(greq(sc.ts), inflight) == 0);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    free(inflight);
+}
+
 /* ---------------------------------------------------------------- */
 /* The prompt's `!` shell mode (D1-D9), through the nacre model      */
 /* ---------------------------------------------------------------- */
@@ -10934,6 +11292,13 @@ int main(int argc, char **argv)
     RUN_TEST(test_load_skill_round_shows_the_body);
     RUN_TEST(test_mention_table);
     RUN_TEST(test_mention_submit_sends_a_note);
+    RUN_TEST(test_drop_chat_mentions);
+    RUN_TEST(test_drop_boundary_and_undo);
+    RUN_TEST(test_drop_command_line_takes_one_path);
+    RUN_TEST(test_drop_shell_mode_pastes_verbatim);
+    RUN_TEST(test_drop_non_drops_are_byte_identical);
+    RUN_TEST(test_drop_submit_matches_a_typed_mention);
+    RUN_TEST(test_drop_while_busy_edits_only_the_prompt);
     RUN_TEST(test_shell_line_runs_with_no_model);
     RUN_TEST(test_shell_line_waits_for_a_running_turn);
     RUN_TEST(test_shell_escape_stops_the_command);
