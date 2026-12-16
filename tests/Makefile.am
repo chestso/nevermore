@@ -39,6 +39,7 @@ check_PROGRAMS = \
     test_drop \
     test_clip_image \
     test_clip_temp \
+    test_clip_term \
     test_mention_source \
     test_sysout \
     test_transcript \
@@ -478,6 +479,14 @@ test_clip_image_CFLAGS = $(TEST_CFLAGS)
 # whole, removed — pure C, the temp root pinned to a scratch dir.
 test_clip_temp_SOURCES = test_clip_temp.c ../src/clip_temp.c
 test_clip_temp_CFLAGS = $(TEST_CFLAGS)
+
+# Terminal clipboard paste-event state machine (src/clip_term.c): pure
+# MIME picking and the one-wait machine with a fake host. The clock is
+# the FAKE one (fake_clock.c INSTEAD of src/clock.c) so the 5 s timeout
+# is moved, never slept; image_bytes.c is linked to pin the image rows.
+test_clip_term_SOURCES = test_clip_term.c ../src/clip_term.c ../src/clip_temp.c \
+    ../src/image_bytes.c ../src/size.c fake_clock.c
+test_clip_term_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
 
 # The mention listing: the portable half (resolve, rank, sort) plus ONE
 # OS seam for the directory read, split like proc's.
