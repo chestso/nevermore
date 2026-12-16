@@ -4203,6 +4203,70 @@ static void test_exec_command_missing_command(void)
     nm_toolset_free(ts);
 }
 
+/* The model's prior says `cmd`: the parser accepts the alias set
+ * ("cmd", "cmdline") wherever it accepts "command", silently — same
+ * result shape, no note. The schema still advertises only "command". */
+static void test_exec_command_accepts_command_aliases(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+
+    NmJson *j = nm_json_new_object();
+    nm_json_set(j, "cmd", nm_json_new_string("echo alias-cmd"));
+    nm_json_set(j, "yield_time_ms", nm_json_new_number(5000));
+    char *args = args_dump(j);
+    NmToolResult r = nm_toolset_execute(ts, "exec_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "Output:\n"));
+    ASSERT_NOT_NULL(strstr(r.output, "alias-cmd"));
+    nm_tool_result_free(&r);
+
+    j = nm_json_new_object();
+    nm_json_set(j, "cmdline", nm_json_new_string("echo alias-cmdline"));
+    nm_json_set(j, "yield_time_ms", nm_json_new_number(5000));
+    args = args_dump(j);
+    r = nm_toolset_execute(ts, "exec_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "alias-cmdline"));
+    nm_tool_result_free(&r);
+
+    /* Presence decides: a present "command" wins over an alias. */
+    j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string("echo picked-command"));
+    nm_json_set(j, "cmd", nm_json_new_string("echo picked-alias"));
+    nm_json_set(j, "yield_time_ms", nm_json_new_number(5000));
+    args = args_dump(j);
+    r = nm_toolset_execute(ts, "exec_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "picked-command"));
+    ASSERT_NULL(strstr(r.output, "picked-alias"));
+    nm_tool_result_free(&r);
+
+    ASSERT_EQ(nm_proc_count(), 0);
+    nm_toolset_free(ts);
+}
+
+/* A call that still omits the command names the expected argument and
+ * the keys it actually received, so the next call can be corrected. */
+static void test_exec_command_refusal_names_expected_key(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = nm_toolset_execute(
+        ts, "exec_command", "{\"shell_command\":\"echo hi\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "missing command"));
+    ASSERT_NOT_NULL(strstr(r.output, "\"command\""));
+    ASSERT_NOT_NULL(strstr(r.output, "shell_command"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+}
+
 /* A workdir arg decides where the command runs (the agent's cwd is the
  * default, exercised by every other test here). */
 static void test_exec_command_workdir(void)
@@ -5568,6 +5632,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_exec_command_yield_clamp_is_reported);
     RUN_TEST(test_exec_command_yield_in_range_not_annotated);
     RUN_TEST(test_exec_command_missing_command);
+    RUN_TEST(test_exec_command_accepts_command_aliases);
+    RUN_TEST(test_exec_command_refusal_names_expected_key);
     RUN_TEST(test_exec_command_workdir);
     RUN_TEST(test_exec_command_schema_names_shell_and_login);
     RUN_TEST(test_exec_command_login_refused_when_gated_off);
