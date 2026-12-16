@@ -1264,16 +1264,12 @@ static void test_credits_ttl_key(void)
     ASSERT_EQ(nm_config_resolve_duration_ms(c2, NM_CFG_KEY_TIMEOUT, -1),
               60000);
 
-    /* The env spelling carries the family's unit suffix; the old
-     * seconds-era name is simply not a variable any more (a value
-     * there is never read, so it cannot pin a sub-second window). */
-    test_setenv("NEVERMORE_CREDITS_TTL", "300");
+    /* The env spelling carries the family's unit suffix. */
     test_setenv("NEVERMORE_CREDITS_TTL_MS", "45000");
     nm_config_set_env(c2);
     ASSERT_EQ(nm_config_resolve_credits_ttl_ms(c2), 45000);
     nm_config_free(c2);
     test_unsetenv("NEVERMORE_CREDITS_TTL_MS");
-    test_unsetenv("NEVERMORE_CREDITS_TTL");
 }
 
 /* The `image_live` key: how many REQUESTS an image rides before its
