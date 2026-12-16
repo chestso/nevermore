@@ -50,6 +50,7 @@ EXTRA_DIST = \
     chat_app.h \
     clip_image.h \
     clip_temp.h \
+    clip_term.h \
     clip_ui.h \
     colors.h \
     columns.h \
@@ -219,6 +220,8 @@ nevermore_SOURCES = \
     clip_image.c \
     clip_temp.h \
     clip_temp.c \
+    clip_term.h \
+    clip_term.c \
     clip_ui.h \
     clip_ui.c \
     mention.h \
