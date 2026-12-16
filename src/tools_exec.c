@@ -432,6 +432,29 @@ static void exec_end(NmToolExec *e)
 /* exec_command                                                      */
 /* ---------------------------------------------------------------- */
 
+/* The D5 refusal: name the expected argument and, when the object has
+ * any keys, the keys the call actually sent. */
+static NmToolResult exec_missing_command(const NmJson *args)
+{
+    char *keys = nm_tool_arg_keys(args);
+    if (keys) {
+        static const char prefix[] = "exec_command: missing command "
+                                     "(expected argument \"command\"; got ";
+        size_t need = strlen(prefix) + strlen(keys) + 2;
+        char *msg = malloc(need);
+        if (msg) {
+            snprintf(msg, need, "%s%s)", prefix, keys);
+            NmToolResult r = nm_tool_result_error(msg);
+            free(msg);
+            free(keys);
+            return r;
+        }
+        free(keys);
+    }
+    return nm_tool_result_error(
+        "exec_command: missing command (expected argument \"command\")");
+}
+
 static NmToolExec *exec_command_begin(const NmTool *tool,
                                       const char *args_json, const NmToolCtx *ctx)
 {
@@ -442,11 +465,13 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
             "exec_command: arguments are not a JSON object"));
     }
 
-    const char *cmd = nm_json_str(nm_json_get(args, "command"));
+    const char *cmd = nm_tool_command_arg(args);
     if (!cmd || !*cmd) {
+        NmToolResult r =
+            cmd ? nm_tool_result_error("exec_command: missing command")
+                : exec_missing_command(args);
         nm_json_free(args);
-        return fail_exec(
-            nm_tool_result_error("exec_command: missing command"));
+        return fail_exec(r);
     }
     /* The workdir arg, else the call context's working directory, else
      * inherit ours. */

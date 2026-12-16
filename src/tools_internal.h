@@ -112,6 +112,19 @@ NmToolResult nm_tool_format_result(const char *body, int exit_code);
  * spelling a rendered timeout uses (tools.c). */
 void nm_tool_fmt_ms(char *out, size_t cap, int ms);
 
+/* Command-tool argument aliases (tools.c): the schema advertises only
+ * "command", but the parser forgives the small alias set. Returns the
+ * borrowed value of "command" when that key is present (whatever it
+ * holds, so an empty or non-string value still wins over an alias),
+ * else the first present alias ("cmd", "cmdline"); NULL when no
+ * recognised key is present. */
+const char *nm_tool_command_arg(const NmJson *args);
+
+/* The argument object's keys, quoted and comma-separated, for a
+ * refusal ("shell_command", "workdir"). Heap text (caller frees); NULL
+ * on OOM or an empty object. */
+char *nm_tool_arg_keys(const NmJson *args);
+
 /* run_command's NmTool.render hook (tools.c, shared by both spawn
  * files): the static base plus the live inactivity budget. */
 void nm_tool_render_run_command(const NmTool *tool, NmToolWire *out);
