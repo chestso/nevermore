@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 382 models.
+/* openrouter: 384 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -76,6 +76,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "deepseek/deepseek-v4.1-flash", "DeepSeek: DeepSeek V4.1 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "deepseek/deepseek-v4.1-flash-1017", "DeepSeek: DeepSeek V4.1 Flash 1017", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "deepseek/deepseek-v4.1-flash-1017:tee", "DeepSeek: DeepSeek V4.1 Flash 1017 (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "deepseek/deepseek-v4.1-flash-1214", "DeepSeek: DeepSeek V4.1 Flash 1214", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "elorian/glimpse", "Elorian: Glimpse", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "fireworks/ember-1", "Fireworks: Ember-1", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "google/gemini-2.5-flash-image", "Google: Nano Banana (Gemini 2.5 Flash Image)", 1, 1, 32768, -1, NULL, NULL },
@@ -116,16 +117,17 @@ static const NmModel nm_catalog_openrouter[] = {
     { "google/gemma-4-31b-it:tee", "Google: Gemma 4 31B (TEE)", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "google/lyria-3-clip-preview", "Google: Lyria 3 Clip Preview", 1, 0, 1048576, -1, NULL, NULL },
     { "google/lyria-3-pro-preview", "Google: Lyria 3 Pro Preview", 1, 0, 1048576, -1, NULL, NULL },
+    { "google/lyria-4", "Google: Lyria 4", 0, 0, 1048576, -1, NULL, NULL },
     { "gryphe/mythomax-l2-13b", "MythoMax 13B", 0, 0, 4096, -1, NULL, NULL },
     { "ibm-granite/granite-4.2-8b", "IBM: Granite 4.2 8B", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "inclusionai/ling-3.0-flash", "inclusionAI: Ling 3.0 Flash", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "inclusionai/ling-3.0-flash-vl", "inclusionAI: Ling 3.0 Flash VL", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/ling-3.1-flash", "inclusionAI: Ling 3.1 Flash", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/ling-3.2-air", "inclusionAI: Ling 3.2 Air", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "inclusionai/ling-3.2-flash", "inclusionAI: Ling 3.2 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
+    { "inclusionai/ling-3.2-flash", "inclusionAI: Ling 3.2 Flash", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inclusionai/lingsante-3.1-air-vl", "inclusionAI: LingSante 3.1 Air VL", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "inference-net/schematron-v2-small", "Inference.net: Schematron V2 Small", 0, 0, 128000, -1, NULL, NULL },
     { "inference-net/schematron-v2-turbo", "Inference.net: Schematron V2 Turbo", 0, 0, 128000, -1, NULL, NULL },
+    { "juice/juice-1", "MagicPath: Juice 1", 1, 0, 32000, -1, NULL, NULL },
     { "kt/midm-k-3.0-pro", "KT: Mi:dm K 3.0 Pro", 0, 0, 261795, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "liquid/lfm-2.5-24b-a2b", "LiquidAI: LFM2.5-24B-A2B", 0, 0, 128000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "liquid/lfm-3-1.7b", "LiquidAI: LFM3-1.7B", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -138,7 +140,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "meta-llama/llama-4-scout", "Meta: Llama 4 Scout", 1, 0, 1310720, 1, NULL, NULL },
     { "meta-llama/llama-guard-4-12b", "Meta: Llama Guard 4 12B", 1, 0, 163840, -1, NULL, NULL },
     { "meta/muse-ember", "Meta: Muse Ember", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
-    { "meta/muse-ember-1.1:free", "Meta: Muse Ember 1.1 (free)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "meta/muse-ember-1.1", "Meta: Muse Ember 1.1", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "meta/muse-glimmer-30b", "Meta: Muse Glimmer 30B", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "meta/muse-spark-1.1", "Meta: Muse Spark 1.1", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "meta/muse-spark-1.2", "Meta: Muse Spark 1.2", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -196,10 +198,8 @@ static const NmModel nm_catalog_openrouter[] = {
     { "openai/gpt-4o-mini", "OpenAI: GPT-4o-mini", 1, 0, 128000, 1, NULL, NULL },
     { "openai/gpt-4o-mini-2024-07-18", "OpenAI: GPT-4o-mini (2024-07-18)", 1, 0, 128000, 1, NULL, NULL },
     { "openai/gpt-5", "OpenAI: GPT-5", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
-    { "openai/gpt-5-image", "OpenAI: GPT-5 Image", 1, 1, 400000, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openai/gpt-5-mini", "OpenAI: GPT-5 Mini", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-5-nano", "OpenAI: GPT-5 Nano", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
-    { "openai/gpt-5-pro", "OpenAI: GPT-5 Pro", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "openai/gpt-5.1", "OpenAI: GPT-5.1", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-5.1-codex", "OpenAI: GPT-5.1-Codex", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-5.1-codex-max", "OpenAI: GPT-5.1-Codex-Max", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -237,14 +237,13 @@ static const NmModel nm_catalog_openrouter[] = {
     { "openai/gpt-6.2-astra-pro", "OpenAI: GPT-6.2 Astra Pro", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.2-sol", "OpenAI: GPT-6.2 Sol", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.2-sol-pro", "OpenAI: GPT-6.2 Sol Pro", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
+    { "openai/gpt-6.3-astra", "OpenAI: GPT-6.3 Astra", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-audio", "OpenAI: GPT Audio", 0, 0, 128000, 1, NULL, NULL },
     { "openai/gpt-audio-mini", "OpenAI: GPT Audio Mini", 0, 0, 128000, 1, NULL, NULL },
     { "openai/gpt-chat-latest", "OpenAI: GPT Chat Latest", 1, 0, 400000, 1, NULL, NULL },
     { "openai/gpt-oss-120b", "OpenAI: gpt-oss-120b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-oss-20b", "OpenAI: gpt-oss-20b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-oss-safeguard-20b", "OpenAI: gpt-oss-safeguard-20b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "openai/o3", "OpenAI: o3", 1, 0, 200000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
-    { "openai/o3-pro", "OpenAI: o3 Pro", 1, 0, 200000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openrouter/auto", "Auto Router", 1, 1, 2000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openrouter/auto-beta", "Auto Router (Beta)", 1, 1, 2000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openrouter/auto-code", "Auto Code", 1, 1, 2000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -300,6 +299,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "qwen/qwen3.8-27b", "Qwen: Qwen3.8 27B", 1, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-27b:tee", "Qwen: Qwen3.8 27B (TEE)", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-flash", "Qwen: Qwen3.8 Flash", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
+    { "qwen/qwen3.8-flash-next", "Qwen: Qwen3.8 Flash Next", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3.8-max-0902", "Qwen: Qwen3.8 Max (0902)", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-max-prime", "Qwen: Qwen3.8 Max Prime", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "xhigh" },
     { "qwen/qwen3.8-omni-flash", "Qwen: Qwen3.8 Omni Flash", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -321,13 +321,13 @@ static const NmModel nm_catalog_openrouter[] = {
     { "sao10k/l3-lunaris-8b", "Sao10K: Llama 3 8B Lunaris", 0, 0, 8192, -1, NULL, NULL },
     { "scaledown/extract", "ScaleDown: Extract", 1, 0, 1000000, -1, NULL, NULL },
     { "scaledown/summarize", "ScaleDown: Summarize", 1, 0, 1000000, -1, NULL, NULL },
+    { "scaledown/toolcall-fast:free", "ScaleDown: Toolcall Fast (free)", 0, 0, 100000, 1, NULL, NULL },
     { "scaledown/toolcall:free", "ScaleDown: Toolcall (free)", 0, 0, 1000000, 1, NULL, NULL },
     { "stepfun/step-3.7-flash", "StepFun: Step 3.7 Flash", 1, 0, 256000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "stepfun/step-5", "StepFun: Step 5", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "tencent/hy-mt2-1.8b", "Tencent: Hy-MT2-1.8B", 0, 0, 8192, -1, NULL, NULL },
     { "tencent/hy-mt2-30b-a3b", "Tencent: Hy-MT2-30B-A3B", 0, 0, 8192, -1, NULL, NULL },
     { "tencent/hy-mt2-7b", "Tencent: Hy-MT2-7B", 0, 0, 8192, -1, NULL, NULL },
-    { "tencent/hy3", "Tencent: Hy3", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "tencent/hy4", "Tencent: Hy4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "tencent/hy4-flash", "Tencent: Hy4 flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "thedrummer/cydonia-24b-v4.1", "TheDrummer: Cydonia 24B V4.1", 0, 0, 131072, -1, NULL, NULL },
@@ -372,6 +372,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "z-ai/glm-5.3-flashx", "Z.ai: GLM 5.3 FlashX", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.3-flashx-legal", "Z.ai: GLM 5.3 FlashX Legal", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.3-prime", "Z.ai: GLM 5.3 Prime", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "z-ai/glm-5.3:free", "Z.ai: GLM 5.3 (free)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.4", "Z.ai: GLM 5.4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5v-turbo", "Z.ai: GLM 5V Turbo", 1, 0, 202752, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "~anthropic/claude-fable-latest", "Anthropic: Claude Fable Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
@@ -400,10 +401,11 @@ static const NmModel nm_catalog_openrouter[] = {
     { "~z-ai/glm-flash-latest", "Z.ai: GLM Flash Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~z-ai/glm-flash-latest:tee", "Z.ai: GLM Flash Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~z-ai/glm-latest", "Z.ai: GLM Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "~z-ai/glm-latest:free", "Z.ai: GLM Latest (free)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { 0 }
 };
 
-/* ollama: 27 models.
+/* ollama: 28 models.
  * Source: GET https://ollama.com/v1/models?verbose=true
  */
 static const NmModel nm_catalog_ollama[] = {
@@ -412,6 +414,7 @@ static const NmModel nm_catalog_ollama[] = {
     { "deepseek-v4-pro:0813", "deepseek-v4-pro:0813", 0, 0, 1048576, 0, "none|low|high|max", "low" },
     { "deepseek-v4.1-flash", "deepseek-v4.1-flash", 1, 0, 1048576, 0, "none|low|high|max", "high" },
     { "deepseek-v4.1-flash:1017", "deepseek-v4.1-flash:1017", 1, 0, 1048576, 0, "none|low|high|max", "high" },
+    { "deepseek-v4.1-flash:1214", "deepseek-v4.1-flash:1214", 1, 0, 1048576, 0, "none|low|high|max", "high" },
     { "ergo", "ergo", 0, 0, 1048576, 0, NULL, NULL },
     { "gemma4:31b", "gemma4:31b", 1, 0, 262144, 0, "none|medium", "none" },
     { "glm-5.2", "glm-5.2", 0, 0, 1048576, 0, "none|high|max", "high" },
@@ -437,14 +440,15 @@ static const NmModel nm_catalog_ollama[] = {
     { 0 }
 };
 
-/* opencode-go: 31 models.
+/* opencode-go: 32 models.
  * Source: GET https://opencode.ai/zen/go/v1/models (the tier's own catalog, full first-party metadata, type=chat entries)
  */
 static const NmModel nm_catalog_opencode_go[] = {
     { "beam-contributor", "Beam Contributor", 0, 0, 1048576, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-haiku-5-5", "Claude Haiku 5.5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "deepseek-v4-pro", "DeepSeek V4 Pro", 0, 0, 1000000, 1, "high|max", NULL },
-    { "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1017", 1, 0, 1000000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214", 1, 0, 1000000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast", 1, 0, 1000000, 1, "low|high|max", NULL },
     { "gemini-4-argon", "Gemini 4 Argon", 1, 0, 1048576, 1, "low|medium|high", NULL },
     { "glm-5.3", "GLM-5.3", 0, 0, 1000000, 1, "low|high|max", NULL },
     { "glm-5.3-flash", "GLM-5.3-Flash", 1, 0, 1000000, 1, "low|high|max", NULL },
@@ -463,7 +467,7 @@ static const NmModel nm_catalog_opencode_go[] = {
     { "minimax-m3", "MiniMax-M3", 1, 0, 1000000, 1, NULL, NULL },
     { "minimax-m3.1-flash", "MiniMax M3.1 Flash", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "minimax-m4", "MiniMax M4", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
-    { "muse-ember-1.1-free", "Muse Ember 1.1 Free", 1, 0, 1048576, 1, "minimal|low|medium|high|xhigh|max", NULL },
+    { "muse-ember-1.1", "Muse Ember 1.1", 1, 0, 1048576, 1, "minimal|low|medium|high|xhigh|max", NULL },
     { "muse-spark-1.2-contributor", "Muse Spark 1.2 Contributor", 1, 0, 1048576, 1, "minimal|low|medium|high|xhigh", NULL },
     { "muse-spark-1.3-contributor", "Muse Spark 1.3 Contributor", 1, 0, 1048576, 1, "minimal|low|medium|high|xhigh", NULL },
     { "qwen3.7-plus", "Qwen3.7 Plus", 1, 0, 1000000, 1, NULL, NULL },
@@ -496,9 +500,10 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "claude-sonnet-5", "Claude Sonnet 5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-sonnet-5-5", "Claude Sonnet 5.5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "deepseek-v4-pro", "DeepSeek V4 Pro", 0, 0, 1000000, 1, "high|max", NULL },
-    { "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1017", 1, 0, 1000000, 1, "low|high|max", NULL },
-    { "deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", 1, 0, 200000, 1, "low|high|max", NULL },
-    { "deepseek-v4.1-flash-ultra-fast", "DeepSeek V4.1 Flash Ultra Fast", 1, 0, 1000000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214", 1, 0, 1000000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast", 1, 0, 1000000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash 1214 Free", 1, 0, 200000, 1, "low|high|max", NULL },
+    { "deepseek-v4.1-flash-ultra-fast", "DeepSeek V4.1 Flash 1214 Ultra Fast", 1, 0, 1000000, 1, "low|high|max", NULL },
     { "flint-v1.1-free", "Flint 1.1 Free", 0, 0, 262144, 1, NULL, NULL },
     { "gemini-3.5-flash", "Gemini 3.5 Flash", 1, 0, 1048576, 1, "minimal|low|medium|high", NULL },
     { "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 1, 0, 1048576, 1, "minimal|low|medium|high", NULL },
@@ -513,7 +518,6 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "glm-5.3-flash", "GLM-5.3-Flash", 1, 0, 1000000, 1, "low|high|max", NULL },
     { "gpt-5", "GPT-5", 1, 0, 400000, 1, "minimal|low|medium|high", NULL },
     { "gpt-5-codex", "GPT-5 Codex", 1, 0, 400000, 1, "low|medium|high", NULL },
-    { "gpt-5-nano", "GPT-5 Nano", 1, 0, 400000, 1, "minimal|low|medium|high", NULL },
     { "gpt-5.1", "GPT-5.1", 1, 0, 400000, 1, "none|low|medium|high", NULL },
     { "gpt-5.1-codex", "GPT-5.1 Codex", 1, 0, 400000, 1, "low|medium|high", NULL },
     { "gpt-5.1-codex-max", "GPT-5.1 Codex Max", 1, 0, 400000, 1, "low|medium|high|xhigh", NULL },
@@ -537,6 +541,7 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "gpt-6.1-sol", "GPT-6.1 Sol", 1, 0, 1050000, 1, "low|medium|high|xhigh|max", NULL },
     { "gpt-6.2-astra", "GPT-6.2 Astra", 1, 0, 1050000, 1, "low|medium|high|xhigh|max", NULL },
     { "gpt-6.2-sol", "GPT-6.2 Sol", 1, 0, 1050000, 1, "low|medium|high|xhigh|max", NULL },
+    { "gpt-6.3-astra", "GPT-6.3 Astra", 1, 0, 1050000, 1, "low|medium|high|xhigh|max", NULL },
     { "grok-4.5", "Grok 4.5", 1, 0, 500000, 1, "low|medium|high", NULL },
     { "grok-4.6", "Grok 4.6", 1, 0, 500000, 1, "low|medium|high|xhigh", NULL },
     { "grok-4.7", "Grok 4.7", 1, 0, 500000, 1, "low|medium|high|xhigh", NULL },
@@ -562,7 +567,6 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "qwen3.8-flash", "Qwen3.8 Flash", 1, 0, 1000000, 1, "low|medium|xhigh", NULL },
     { "qwen3.8-max", "Qwen3.8 Max", 1, 0, 262144, 1, "low|medium|xhigh", NULL },
     { "qwen3.8-omni-flash", "Qwen3.8 Omni Flash", 1, 0, 1000000, 1, "none|low|medium|xhigh", NULL },
-    { "seaglass-alpha-free", "Seaglass Alpha Free", 0, 0, 1048576, 1, "minimal|low|medium|high|xhigh|max", NULL },
     { "subq-savant-1.4-free", "SubQ Savant 1.4 Free", 1, 0, 4194304, 1, "low|high|max", NULL },
     { 0 }
 };
