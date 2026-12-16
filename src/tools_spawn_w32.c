@@ -202,7 +202,7 @@ static NmToolExec *run_command_begin(const NmTool *tool,
     NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
     if (!args)
         return NULL; /* the worker body refuses with the exact sentence */
-    const char *cmd_raw = nm_json_str(nm_json_get(args, "command"));
+    const char *cmd_raw = nm_tool_command_arg(args);
     char *cmd = (cmd_raw && *cmd_raw) ? strdup(cmd_raw) : NULL;
     nm_json_free(args);
     if (!cmd)
@@ -334,6 +334,29 @@ static void run_command_end(NmToolExec *e)
     free(e);
 }
 
+/* The D5 refusal for a call with no command key: keep the existing
+ * sentence and name the expected argument and the keys the call sent. */
+static NmToolResult run_command_missing_command(const NmJson *args)
+{
+    char *keys = nm_tool_arg_keys(args);
+    if (keys) {
+        static const char prefix[] = "missing or empty command "
+                                     "(expected argument \"command\"; got ";
+        size_t need = strlen(prefix) + strlen(keys) + 2;
+        char *msg = malloc(need);
+        if (msg) {
+            snprintf(msg, need, "%s%s)", prefix, keys);
+            NmToolResult r = nm_tool_result_error(msg);
+            free(msg);
+            free(keys);
+            return r;
+        }
+        free(keys);
+    }
+    return nm_tool_result_error(
+        "missing or empty command (expected argument \"command\")");
+}
+
 /* Worker body: drive the job's readiness synchronously. A cancel kills
  * the worker's Job Object, which owns this child too. */
 NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
@@ -342,11 +365,15 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
     if (!args)
         return nm_tool_result_error("arguments are not a JSON object");
-    const char *cmd = nm_json_str(nm_json_get(args, "command"));
-    int bad = !cmd || !*cmd;
+    const char *cmd = nm_tool_command_arg(args);
+    if (!cmd || !*cmd) {
+        NmToolResult r =
+            cmd ? nm_tool_result_error("missing or empty command")
+                : run_command_missing_command(args);
+        nm_json_free(args);
+        return r;
+    }
     nm_json_free(args);
-    if (bad)
-        return nm_tool_result_error("missing or empty command");
 
     NmToolExec *e = run_command_begin(NULL, args_json, ctx);
     if (!e)

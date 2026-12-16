@@ -261,7 +261,7 @@ static const char *run_command_argv(const char *args_json, char **cmd_out)
     NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
     if (!args)
         return NULL;
-    const char *cmd_raw = nm_json_str(nm_json_get(args, "command"));
+    const char *cmd_raw = nm_tool_command_arg(args);
     char *cmd = cmd_raw ? strdup(cmd_raw) : NULL;
     nm_json_free(args);
     if (!cmd)
@@ -636,6 +636,29 @@ static void run_command_end(NmToolExec *e)
     free(e);
 }
 
+/* The D5 refusal for a call with no command key: keep the existing
+ * sentence and name the expected argument and the keys the call sent. */
+static NmToolResult run_command_missing_command(const NmJson *args)
+{
+    char *keys = nm_tool_arg_keys(args);
+    if (keys) {
+        static const char prefix[] = "missing or empty command "
+                                     "(expected argument \"command\"; got ";
+        size_t need = strlen(prefix) + strlen(keys) + 2;
+        char *msg = malloc(need);
+        if (msg) {
+            snprintf(msg, need, "%s%s)", prefix, keys);
+            NmToolResult r = nm_tool_result_error(msg);
+            free(msg);
+            free(keys);
+            return r;
+        }
+        free(keys);
+    }
+    return nm_tool_result_error(
+        "missing or empty command (expected argument \"command\")");
+}
+
 /* Worker body: drive the child's I/O synchronously, with the tool's own
  * inactivity budget. The worker may block; the parent's generic budget is
  * only the backstop. SIGTERM from a cancel kills the child's group and
@@ -644,16 +667,18 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
 {
     /* Refuse bad arguments with the synchronous path's exact sentences;
      * begin() itself only ever sees a valid command now. */
-    char *cmd = NULL;
-    const char *prog = run_command_argv(args_json, &cmd);
-    if (!prog) {
-        NmToolResult r = nm_tool_result_error(
-            cmd ? "missing or empty command"
-                : "arguments are not a JSON object");
-        free(cmd);
+    NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
+    if (!args)
+        return nm_tool_result_error("arguments are not a JSON object");
+    const char *cmd = nm_tool_command_arg(args);
+    if (!cmd || !*cmd) {
+        NmToolResult r =
+            cmd ? nm_tool_result_error("missing or empty command")
+                : run_command_missing_command(args);
+        nm_json_free(args);
         return r;
     }
-    free(cmd);
+    nm_json_free(args);
 
     struct sigaction sa, old;
     memset(&sa, 0, sizeof(sa));

@@ -2972,6 +2972,67 @@ static void test_run_command_exit_nonzero(void)
     nm_toolset_free(ts);
 }
 
+/* The same command-tool alias forgiveness on run_command, shared by
+ * both spawn backends through the suite. */
+static void test_run_command_accepts_command_aliases(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+
+    NmToolResult r = nm_toolset_execute(
+        ts, "run_command", "{\"cmd\":\"echo alias-cmd\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "Output:\n"));
+    ASSERT_NOT_NULL(strstr(r.output, "alias-cmd"));
+    nm_tool_result_free(&r);
+
+    r = nm_toolset_execute(ts, "run_command",
+                           "{\"cmdline\":\"echo alias-cmdline\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "alias-cmdline"));
+    nm_tool_result_free(&r);
+
+    /* Presence decides: a present "command" wins over an alias, even
+     * when it is empty (the empty-command refusal stands). */
+    r = nm_toolset_execute(
+        ts, "run_command",
+        "{\"command\":\"echo picked-command\",\"cmd\":\"echo picked-alias\"}",
+        NULL);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "picked-command"));
+    ASSERT_NULL(strstr(r.output, "picked-alias"));
+    nm_tool_result_free(&r);
+
+    r = nm_toolset_execute(
+        ts, "run_command",
+        "{\"command\":\"\",\"cmd\":\"echo should-not-run\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "missing or empty command"));
+    ASSERT_NULL(strstr(r.output, "should-not-run"));
+    nm_tool_result_free(&r);
+
+    nm_toolset_free(ts);
+}
+
+/* A call with no command key names the expected argument and the keys
+ * it actually received. */
+static void test_run_command_refusal_names_expected_key(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = nm_toolset_execute(
+        ts, "run_command", "{\"shell_command\":\"echo hi\"}", NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "missing or empty command"));
+    ASSERT_NOT_NULL(strstr(r.output, "\"command\""));
+    ASSERT_NOT_NULL(strstr(r.output, "shell_command"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+}
+
 static void test_spawn_capture_api(void)
 {
     /* The raw seam: argv, capture, exit code. On Windows the helper
@@ -5598,6 +5659,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_clamp_output_head_only);
     RUN_TEST(test_run_command_exit_zero);
     RUN_TEST(test_run_command_exit_nonzero);
+    RUN_TEST(test_run_command_accepts_command_aliases);
+    RUN_TEST(test_run_command_refusal_names_expected_key);
     RUN_TEST(test_every_tool_result_has_one_shape);
     RUN_TEST(test_spawn_capture_api);
 #ifndef _WIN32
