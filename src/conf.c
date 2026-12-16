@@ -174,6 +174,10 @@ static const struct
     { NM_CFG_KEY_TOOL_TIMEOUT, "NEVERMORE_TOOL_TIMEOUT_MS",
       NM_STR(NM_TOOL_TIMEOUT_MS_DEFAULT),
       "the tool worker's ceiling", "milliseconds, or off = no limit" },
+    { NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, "NEVERMORE_CLIPBOARD_IMAGE_CMD",
+      "auto", "the clipboard reader behind Ctrl+V, Alt+V and /image paste",
+      "auto|off, or a command writing $NM_CLIP_OUT (0 image, 4 text, "
+      "3 none)" },
 };
 
 #define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
