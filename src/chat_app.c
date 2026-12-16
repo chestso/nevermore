@@ -47,6 +47,7 @@
  * instead of threading a pointer through the tools' path resolution.
  */
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +68,9 @@
 #include "columns.h"
 #include "markdown.h"
 #include "markdown_render.h"
+#include "drop.h"
 #include "image.h"
+#include "mention_source.h"
 #include "mention_ui.h"
 #include "shell_ui.h"
 #include "size.h"
@@ -6067,6 +6070,101 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
 }
 
 /* ---------------------------------------------------------------- */
+/* Paste: a dropped file list becomes `@path` mentions               */
+/* ---------------------------------------------------------------- */
+
+#ifdef _WIN32
+#define DROP_PLATFORM NM_DROP_WINDOWS
+#else
+#define DROP_PLATFORM NM_DROP_POSIX
+#endif
+
+/* The classifier's injected stat: the same portable probe mention
+ * styling and submit use (mention_source.h), never a second shim. */
+static int drop_stat(void *ud, const char *path, int *is_dir)
+{
+    (void)ud;
+    int kind = nm_mention_kind(NULL, path, NULL);
+    if (kind == 0)
+        return -1;
+    if (is_dir)
+        *is_dir = (kind == 2);
+    return 0;
+}
+
+/* A mention token starts at the buffer start, whitespace, or one of
+ * `( [ { , ;`; a drop rendered against a word byte asks for the leading
+ * space so the new `@` is its own token. */
+static int drop_lead_space(const TuiTextInput *input)
+{
+    const char *text = tui_textinput_text(input);
+    size_t cur = tui_textinput_cursor(input);
+    if (!text || cur == 0)
+        return 0;
+    unsigned char c = (unsigned char)text[cur - 1];
+    if (isspace(c))
+        return 0;
+    return c != '(' && c != '[' && c != '{' && c != ',' && c != ';';
+}
+
+/* One bracketed paste, from the terminal or a clipboard's text fallback.
+ * `orig` is the runtime's message when there is one (the caller frees
+ * it); NULL builds an equivalent message from `text`/`len`.
+ *
+ * A whole payload of existing absolute paths becomes `@path` mentions
+ * (NM_DROP_CHAT) or one bare path (NM_DROP_COMMAND). Anything else is
+ * forwarded byte-for-byte as today. Never a submit, never a transcript
+ * write: it is only an input edit, and the mention sync at the end of
+ * the update sees its result. */
+static void paste_text(NmChatApp *app, const char *text, size_t len,
+                       TuiMsg *orig)
+{
+    TuiMsg built;
+    int built_owned = 0;
+
+    if (!text)
+        len = 0;
+    if (!orig) {
+        char *copy = malloc(len + 1);
+        if (!copy)
+            return;
+        if (len && text)
+            memcpy(copy, text, len);
+        copy[len] = '\0';
+        built = tui_msg_paste(copy, len);
+        orig = &built;
+        built_owned = 1;
+    }
+
+    NmDropFs fs = { drop_stat, NULL };
+    NmDropRef refs[NM_DROP_MAX_REFS];
+    size_t n = 0;
+    if (text && len > 0 && !nm_shell_ui_armed(app->shell))
+        n = nm_drop_parse(text, len, DROP_PLATFORM, &fs, refs);
+
+    if (n > 0) {
+        const char *buf = tui_textinput_text(app->input);
+        NmDropContext ctx =
+            (buf && buf[0] == '/') ? NM_DROP_COMMAND : NM_DROP_CHAT;
+        int lead = ctx == NM_DROP_CHAT ? drop_lead_space(app->input) : 0;
+        char *rendered = nm_drop_render(refs, n, ctx, lead);
+        nm_drop_refs_free(refs, n);
+        if (rendered) {
+            TuiMsg msg = tui_msg_paste(rendered, strlen(rendered));
+            tui_textinput_update(app->input, msg);
+            tui_msg_free(&msg);
+            if (built_owned)
+                tui_msg_free(&built);
+            return;
+        }
+    }
+
+    tui_textinput_update(app->input, *orig);
+    if (built_owned)
+        tui_msg_free(&built);
+}
+
+/* ---------------------------------------------------------------- */
 /* Update                                                           */
 /* ---------------------------------------------------------------- */
 
@@ -6123,12 +6221,12 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
         return tui_update_result_none();
 
     case TUI_MSG_PASTE:
-        /* Bracketed paste is the input's to insert: a pasted newline is
-         * a newline (one edit, one undo entry), never a synthesized
-         * Shift+Enter — and never a submit. The payload is borrowed for
-         * the call, which is all the component needs: it copies what it
-         * inserts. */
-        tui_textinput_update(app->input, msg);
+        /* Bracketed paste is an input edit: one undo entry, never a
+         * submit. A dropped file list is normalised to mentions first;
+         * every other payload goes through byte-for-byte. The payload is
+         * borrowed for the call; the new message built for a rewrite is
+         * ours to free. */
+        paste_text(app, msg.data.paste.text, msg.data.paste.len, &msg);
         break;
 
     case TUI_MSG_INTERRUPT:

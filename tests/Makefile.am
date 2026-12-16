@@ -548,7 +548,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     $(TEST_TLS_SOURCE) ../src/nevermore.c ../src/authinfo.c ../src/source.c \
     ../src/sysout.c ../src/history.c \
     ../src/mention.c ../src/mention_source.c $(MENTION_SOURCE_OS) \
-    ../src/mention_ui.c \
+    ../src/mention_ui.c ../src/drop.c \
     ../src/shell_ui.c \
     $(TEST_PROVIDER_SOURCES)
 test_chat_app_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
@@ -595,6 +595,7 @@ TESTS = $(check_PROGRAMS)
 if !CROSS_WINDOWS
 TESTS += e2e_portty/e2e_turn.sh
 TESTS += e2e_portty/e2e_shell.sh
+TESTS += e2e_portty/e2e_drop.sh
 endif
 
 # Build the test binaries WITHOUT running them. CI uses this in the
@@ -665,7 +666,9 @@ EXTRA_DIST = test_helpers.h test_net_helpers.h test_keepalive_pin.h fake_clock.h
     tls/README.md \
     e2e_portty/README.md e2e_portty/e2e-driver.sh \
     e2e_portty/e2e_turn.sh e2e_portty/turn.script \
-    e2e_portty/e2e_shell.sh e2e_portty/shell.script
+    e2e_portty/e2e_shell.sh e2e_portty/shell.script \
+    e2e_portty/e2e_drop.sh e2e_portty/drop.script \
+    e2e_portty/drop.setup.sh
 
 # The watchdog appends START/END pairs to test-progress.log by default
 # (a hang is diagnosable from CI artifacts). It is a generated file;
