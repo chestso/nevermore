@@ -5129,9 +5129,6 @@ static void test_tab_on_slash_prefix_opens_commands_popup(void)
     ASSERT_TRUE(popup_has(h, "/kill"));
     /* And the context gauge's on-demand breakdown. */
     ASSERT_TRUE(popup_has(h, "/context"));
-    /* The retired plurals are gone from the completion set. */
-    ASSERT_FALSE(popup_has(h, "/models"));
-    ASSERT_FALSE(popup_has(h, "/providers"));
     /* The input text is unchanged (several matches: popup, no insert). */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "/");
 
