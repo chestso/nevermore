@@ -555,6 +555,22 @@ static void target_text(const NmConnection *conn, char *out, size_t cap)
     }
 }
 
+/* A dead peer reached AFTER the connect probe said "connected" (macOS
+ * 26's re-connect hint can answer 0/EISCONN before SO_ERROR carries the
+ * RST) fails in SEND or READ, not in the walk. Such a failure is still
+ * a failure of the DIAL, so it names the target the same way the walk's
+ * "connect <target>: ..." details do: the always-set contract's reason
+ * must never be a bare "read: Connection reset by peer". Capture the
+ * errno-derived reason BEFORE calling this — target_text's snprintf
+ * may touch errno. */
+static void conn_target_detail(NmConnection *conn, const char *stage,
+                               const char *reason)
+{
+    char target[300];
+    target_text(conn, target, sizeof(target));
+    conn_set_err_detail(conn, "%s %s: %s", stage, target, reason);
+}
+
 /* The NM_FAMILY_* bit of attempt `idx` (0 when the index is out of the
  * walk or the address is of no family we judge) — the walk's own
  * vocabulary for the notice event. */
@@ -1324,7 +1340,7 @@ NmTransportStatus nm_socket_step_send(NmConnection *conn)
         }
         if (n == 0) {
             conn->err = NM_TRANSPORT_ERR_SEND;
-            conn_set_err_detail(conn, "send: wrote 0 bytes");
+            conn_target_detail(conn, "send", "wrote 0 bytes");
             conn_tap_error(conn);
             return NM_TRANSPORT_ERR_SEND;
         }
@@ -1357,7 +1373,11 @@ NmTransportStatus nm_socket_step_send(NmConnection *conn)
                 return conn->err; /* the redial failed: reason on the conn */
         }
         conn->err = NM_TRANSPORT_ERR_SEND;
-        conn_set_err_detail(conn, "send: %s", nm_sock_errstr());
+        {
+            char reason[128];
+            snprintf(reason, sizeof(reason), "%s", nm_sock_errstr());
+            conn_target_detail(conn, "send", reason);
+        }
         conn_tap_error(conn);
         return NM_TRANSPORT_ERR_SEND;
     }
@@ -1888,8 +1908,9 @@ static int head_pump(NmConnection *conn, int blocking)
             if (rd < 0)
                 return -1; /* the redial failed: the reason is on the conn */
             conn->err = NM_TRANSPORT_ERR_CLOSED;
-            conn_set_err_detail(conn, "peer closed before the response "
-                                      "head completed");
+            conn_target_detail(conn, "read",
+                               "peer closed before the response "
+                               "head completed");
             conn_tap_error(conn);
             return -1;
         }
@@ -1983,7 +2004,9 @@ long nm_socket_read_body(NmConnection *conn, char *buf, size_t buf_len)
             return NM_READ_WOULD_BLOCK;
         if (n < 0) {
             conn->err = NM_TRANSPORT_ERR_CLOSED;
-            conn_set_err_detail(conn, "read: %s", nm_sock_errstr());
+            char reason[128];
+            snprintf(reason, sizeof(reason), "%s", nm_sock_errstr());
+            conn_target_detail(conn, "read", reason);
             conn_tap_error(conn);
             return -1;
         }

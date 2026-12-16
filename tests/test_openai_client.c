@@ -1708,6 +1708,29 @@ static void test_chat_connect_refused_names_target(void)
     ASSERT_TRUE(strstr(r.message, "127.0.0.1") != NULL);
 }
 
+/* The refusal's LATE shape: macOS 26's connect probe can answer
+ * "connected" before SO_ERROR carries the loopback RST, so the dial's
+ * failure lands in SEND/READ instead of the walk. A canned peer that
+ * reads the request and closes WITHOUT answering drives that same
+ * terminal path deterministically on every stack: the detail must name
+ * the target there too, not just "peer closed ...". */
+static void test_chat_dead_peer_names_target(void)
+{
+    static const NmTsRound round = { .action = NM_TS_DROP };
+    NmTsServer *s = nm_ts_start(&round, 1);
+    ASSERT_NOT_NULL(s);
+
+    NmOpenaiEndpoint ep = { NULL, NULL, NULL, "nevermore-test", NULL, 0, 0, NULL, 0, NULL, NULL, NULL, 0, 0, 0 };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmChatRequest req = {
+        "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1, NULL, NULL, NULL, NULL, NULL
+    };
+    NmChatResult r = oc_chat_round(s, &ep, &req);
+    ASSERT_EQ(r.status, NM_CHAT_ERR_TRANSPORT);
+    ASSERT_TRUE(strstr(r.message, "127.0.0.1") != NULL);
+    nm_ts_stop(s);
+}
+
 /* The body cap (NmOpenaiEndpoint.max_request_body): the provider's own
  * ceiling is a wire fact, and crossing it is refused LOCALLY — before
  * headers, connection or queue — naming the size, the cap and the way
@@ -2775,6 +2798,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_chat_step_cancel_mid_stream);
     RUN_TEST(test_chat_auth_error_carries_detail);
     RUN_TEST(test_chat_connect_refused_names_target);
+    RUN_TEST(test_chat_dead_peer_names_target);
     RUN_TEST(test_max_request_body_refuses_locally);
     RUN_TEST(test_max_request_body_boundary_is_byte_exact);
     RUN_TEST(test_chat_truncated_body_reports_byte_counts);
