@@ -36,10 +36,14 @@ visible — the first thing worth seeing when the grid lies.
 1. **Preconditions** (each failing one exits 77, the automake SKIP —
    see below): `python3`, `coffer` on `PATH`, the built binary, and
    `coffer --help-spec` naming every command the scenario uses.
-2. **A hermetic sandbox**: `mktemp -d` becomes `HOME`, `XDG_CONFIG_HOME`
-   and `XDG_STATE_HOME`; `NEVERMORE_AUTHINFO=/dev/null`. The user's
-   config, history and keys are never touched. An optional
-   `<scenario>.setup.sh` builds the scenario's fixtures inside it, and
+2. **A hermetic sandbox**: `mktemp -d /tmp/nevermore-e2e.XXXXXX`
+   becomes `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`;
+   `NEVERMORE_AUTHINFO=/dev/null`. The root is pinned to `/tmp`, NOT
+   `$TMPDIR`: macOS's per-user TMPDIR is ~80 columns long, and a
+   `@SANDBOX@` needle that wraps across rows of the 90-column grid
+   cannot match. The user's config, history and keys are never
+   touched. An optional `<scenario>.setup.sh` builds the scenario's
+   fixtures inside it, and
    `@SANDBOX@` in the script is replaced by the sandbox path (a drop
    scenario needs absolute paths that exist on this run).
 3. **The canned provider** on an _ephemeral_ port
@@ -63,13 +67,13 @@ visible — the first thing worth seeing when the grid lies.
 `make check` must never go red because a tool is missing from the box
 or the runner. The driver skips, naming the reason, when:
 
-| Missing                       | Message                                                  |
-| ----------------------------- | -------------------------------------------------------- |
-| `python3`                     | `python3 not found (fake-ollama is the canned provider)` |
-| `coffer` on `PATH`            | `coffer not installed (coffer's PTY inspector CLI)`      |
-| `--help-spec` lacks a command | `coffer has no 'wait-for' command (rebuild coffer)`      |
-| `--help-spec` lacks `paste-event` | `coffer has no 'paste-event' command (rebuild coffer)` |
-| the built binary              | `nevermore binary not built at <path> (run make)`        |
+| Missing                           | Message                                                  |
+| --------------------------------- | -------------------------------------------------------- |
+| `python3`                         | `python3 not found (fake-ollama is the canned provider)` |
+| `coffer` on `PATH`                | `coffer not installed (coffer's PTY inspector CLI)`      |
+| `--help-spec` lacks a command     | `coffer has no 'wait-for' command (rebuild coffer)`      |
+| `--help-spec` lacks `paste-event` | `coffer has no 'paste-event' command (rebuild coffer)`   |
+| the built binary                  | `nevermore binary not built at <path> (run make)`        |
 
 The inspector is a coffer tool, not a nevermore one: `linux.yml` and
 `macos.yml` check out and build a pinned coffer, so the e2e runs there.
@@ -96,6 +100,9 @@ Add `<name>.script` (the CLI's vocabulary: `wait-for`, `send`,
 `e2e_<name>.sh`, an optional `<name>.setup.sh` that takes the sandbox
 directory and builds fixtures (its script can name it as `@SANDBOX@`), then
 the `TESTS` entry and its `EXTRA_DIST` entries in `tests/Makefile.am`.
+A `wait-for` needle must fit on ONE row of the 90-column grid — the
+short sandbox root is what keeps a substituted `@SANDBOX@` path from
+wrapping — because a needle spanning a soft wrap never matches.
 
 Two rules that come from the app, not from the inspector:
 
@@ -120,16 +127,16 @@ Two rules that come from the app, not from the inspector:
 
 ## Files
 
-| File            | Purpose                                        |
-| --------------- | ---------------------------------------------- |
-| `e2e-driver.sh` | the shared driver (not a `TESTS` entry itself) |
-| `e2e_turn.sh`   | scenario 1's `TESTS` entry                     |
-| `turn.script`   | scenario 1: boot, one `table-fence` turn, quit |
-| `e2e_shell.sh`  | scenario 2's `TESTS` entry                     |
-| `shell.script`  | scenario 2: boot, one `!` shell run, quit      |
-| `e2e_drop.sh`   | scenario 3's `TESTS` entry                     |
-| `drop.script`   | scenario 3: dropped paths become mentions, quit |
-| `drop.setup.sh` | scenario 3's fixture tree (`@SANDBOX@/dropfx`) |
-| `e2e_clip_term.sh` | scenario 4's `TESTS` entry                  |
-| `clip_term.script` | scenario 4: paste event attaches image, pastes text |
-| `clip_term.setup.sh` | scenario 4's fixtures (`@SANDBOX@/clip.{png,txt}`) |
+| File                 | Purpose                                             |
+| -------------------- | --------------------------------------------------- |
+| `e2e-driver.sh`      | the shared driver (not a `TESTS` entry itself)      |
+| `e2e_turn.sh`        | scenario 1's `TESTS` entry                          |
+| `turn.script`        | scenario 1: boot, one `table-fence` turn, quit      |
+| `e2e_shell.sh`       | scenario 2's `TESTS` entry                          |
+| `shell.script`       | scenario 2: boot, one `!` shell run, quit           |
+| `e2e_drop.sh`        | scenario 3's `TESTS` entry                          |
+| `drop.script`        | scenario 3: dropped paths become mentions, quit     |
+| `drop.setup.sh`      | scenario 3's fixture tree (`@SANDBOX@/dropfx`)      |
+| `e2e_clip_term.sh`   | scenario 4's `TESTS` entry                          |
+| `clip_term.script`   | scenario 4: paste event attaches image, pastes text |
+| `clip_term.setup.sh` | scenario 4's fixtures (`@SANDBOX@/clip.{png,txt}`)  |
