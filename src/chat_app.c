@@ -1378,6 +1378,38 @@ static void show_received_image(NmChatApp *app, const NmImage *img, size_t id)
     }
 }
 
+/* The tail of every attach: arm the pending list, name the image and
+ * (idle) show it right below that line when the terminal can draw it.
+ * Busy (D5): the naming line is a NOTICE over the live run and the
+ * picture is left for the submit-time echo (`echo_pending_images`). */
+static void attach_done(NmChatApp *app, long id, const char *fallback_label,
+                        int busy)
+{
+    if (pending_push(app, (size_t)id) != 0) {
+        sys_role(app, NM_SGR_ERROR, "image: out of memory");
+        return;
+    }
+    const NmImage *img = nm_agent_image(app->agent, (size_t)id);
+    char desc[NM_IMAGE_DESC_MAX];
+    nm_image_describe(nm_image_format_name(img ? img->format
+                                               : NM_IMAGE_FMT_UNKNOWN),
+                      img ? img->w : 0, img ? img->h : 0,
+                      img ? img->bytes : 0, desc, sizeof(desc));
+    const char *label = img ? img->alt : fallback_label;
+    if (busy) {
+        char body[SYS_LINE_BUF];
+        snprintf(body, sizeof(body), "image: %s — %s", label, desc);
+        sys_notice(app, NM_SGR_TOOL, body);
+    } else {
+        sys_line(app, "image: %s — %s", label, desc);
+        /* Show it, if the terminal can: the image lands in the
+         * conversation right under the line that names it. */
+        if (display_attached_image(app, img, id + 1))
+            app->pending_displayed[app->n_pending - 1] = 1;
+    }
+    warn_text_only(app);
+}
+
 /* /image <path>: attach a file to the next message. The bytes are read
  * ONCE (the session freezes them), and the attach shows the picture
  * right below the line that names it when the terminal can draw it. */
@@ -1396,22 +1428,7 @@ static void image_attach(NmChatApp *app, const char *arg)
                  path, reason);
         return;
     }
-    if (pending_push(app, (size_t)id) != 0) {
-        sys_role(app, NM_SGR_ERROR, "image: out of memory");
-        return;
-    }
-    const NmImage *img = nm_agent_image(app->agent, (size_t)id);
-    char desc[NM_IMAGE_DESC_MAX];
-    nm_image_describe(nm_image_format_name(img ? img->format
-                                               : NM_IMAGE_FMT_UNKNOWN),
-                      img ? img->w : 0, img ? img->h : 0,
-                      img ? img->bytes : 0, desc, sizeof(desc));
-    sys_line(app, "image: %s — %s", img ? img->alt : path, desc);
-    /* Show it, if the terminal can: the image lands in the conversation
-     * right under the line that names it. */
-    if (display_attached_image(app, img, id + 1))
-        app->pending_displayed[app->n_pending - 1] = 1;
-    warn_text_only(app);
+    attach_done(app, id, path, 0);
 }
 
 /* /image -<n>: drop pending attachment n — the number bare /image
