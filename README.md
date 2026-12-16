@@ -339,8 +339,9 @@ variable says so with an `_MS` suffix.
   is a command writing the result to `$NM_CLIP_OUT` and exiting 0 (image), 4
   (text), 3 (nothing) or 127 (helper missing)
 - `terminal_clipboard` (default `auto`): use the terminal's own clipboard
-  paste events (OSC 5522) when the capability probe reports support; `off`
-  keeps the terminal's paste key on bracketed paste only
+  paste events (OSC 5522) when the capability probe reports support, so the
+  terminal's paste key attaches an image or pastes files and text instead of
+  sending bracketed text; `off` keeps that key on bracketed paste only
 - `kbd` (default `auto`): kitty keyboard protocol: `auto` (after the terminal
   proves it), `on`, `off`
 - `color` (default `auto`): `auto`, `16` (ANSI palette) or `rgb` (24-bit);
@@ -481,19 +482,28 @@ rounds never re-read it. On a graphics terminal (kitty, iTerm2/WezTerm, sixel)
 the image shows right under the attach line; elsewhere you get a one-line
 marker.
 
-**Clipboard:** `Ctrl+V` or `Alt+V` reads the system clipboard (plain
-`Ctrl+Shift+V` stays the terminal's own paste). Image data is attached to the
-next message as `clipboard.png`, exactly like `/image <path>` and armed for the
-next submit — `/image paste` does the image-only half and says
+**Clipboard:** On a terminal that speaks the clipboard paste-event protocol
+(kitty, Ghostty, portty), the terminal's own paste key attaches an image or
+pastes files and text: the bytes come in-band through the terminal, so over
+SSH it reads the clipboard of the machine you are sitting at. A terminal that
+does not answer the capability probe, tmux, and `terminal_clipboard = off` keep
+that key as an ordinary bracketed paste.
+
+`Ctrl+V` or `Alt+V` reads the clipboard through the helper (plain
+`Ctrl+Shift+V` stays the terminal's own paste action). Image data is attached
+to the next message as `clipboard.png`, exactly like `/image <path>` and armed
+for the next submit — `/image paste` does the image-only half and says
 `clipboard: no image` when there is none. With no image on the clipboard,
 `Ctrl+V` / `Alt+V` paste the clipboard's text through the same path a terminal
 paste takes (a copied file list lands as `@` mentions). Wayland needs
 `wl-clipboard` (`wl-paste`) and X11 needs `xclip` (or `xsel` for text only);
 `osascript`/`pbpaste` on macOS and `powershell` on Windows ship with the OS.
 `clipboard_image_cmd` overrides the helper or disables the whole feature with
-`off`. A fetch never blocks a submit; Esc or Ctrl+C cancels it first, before
-the running turn. Attach failures and empty clipboards are transcript notices
-only — they never reach the session, the reminders or the next request.
+`off`. These commands read the clipboard of the machine nevermore runs on; over
+SSH, use the terminal's paste key. A fetch never blocks a submit; Esc or Ctrl+C
+cancels it first, before the running turn. Attach failures and empty clipboards
+are transcript notices only — they never reach the session, the reminders or
+the next request.
 
 **Age-out:** an image rides the request that introduced it and the next
 `image_live - 1` requests. After that it becomes a short frozen text marker such
