@@ -135,16 +135,16 @@ PKG_PROG_PKG_CONFIG
 # the code and the workflow pins together. The API probe below keeps its
 # job: it catches an install NEWER than the floor that dropped something
 # this tree calls.
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.16.0],
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.0],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required (>= 0.16.0): pkg-config found no
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.0): pkg-config found no
   nacre.pc that satisfies it. nacre is a separate project — a sibling
   checkout built and installed on its own (see README.md's Dependencies),
   then found through pkg-config
   (PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig").
-  A distro package providing nacre.pc works the same way. 0.16.0 is the
-  floor because its loop paints the batch it dispatched, so a consumer
-  owes no wake.])])
+  A distro package providing nacre.pc works the same way. 0.17.0 is the
+  floor because it ships the OSC 5522 clipboard read API (paste events,
+  read requests, TuiClipboardMsg) this tree now uses.])])
 AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
 NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
 AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])

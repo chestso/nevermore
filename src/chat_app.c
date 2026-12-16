@@ -68,6 +68,7 @@
 #include "columns.h"
 #include "markdown.h"
 #include "markdown_render.h"
+#include "clip_term.h"
 #include "clip_ui.h"
 #include "drop.h"
 #include "image.h"
@@ -189,6 +190,17 @@ struct NmChatApp
      * clipboard_image_cmd, the note sink and the attach/paste callbacks;
      * it is not part of app_busy (D6). */
     NmClipUi *clip;
+
+    /* The terminal clipboard paste-event machine (clip_term.h) and the
+     * one request it asks update() to turn into a command. */
+    NmClipTerm *cterm;
+    struct
+    {
+        char *mime;
+        char *pw;
+        int primary;
+        int set;
+    } cterm_req;
 
     /* The status row (spinner glyph + context gauge + separator rule +
      * the right-aligned identity block): nacre's statusline component,
@@ -1335,6 +1347,23 @@ static TuiKeyboardEnhancements kbd_declaration(const NmChatApp *app)
     return (p && p->resolved && p->kbd_protocol) ? full : TUI_KBD_NONE;
 }
 
+/* Whether the terminal clipboard paste events are declared: the probe
+ * must have resolved with support, and the terminal_clipboard key must
+ * not be off. `auto` (the default) follows the probe answer. */
+static int clipboard_events_wanted(const NmChatApp *app)
+{
+    if (!app || !app->rt)
+        return 0;
+    const TuiTerminalProfile *p = tui_runtime_terminal_profile(app->rt);
+    if (!p || !p->resolved || !p->clipboard_events)
+        return 0;
+    const char *mode = app->cfg ? nm_config_resolve(
+                                      app->cfg, NM_CFG_KEY_TERMINAL_CLIPBOARD,
+                                      NULL)
+                                : NULL;
+    return !(mode && strcmp(mode, "off") == 0);
+}
+
 /* Does the terminal render this image? The "if supported" gate: the
  * runtime's profile (resolved by the startup probe) through
  * image.c's tier table, so the answer is exactly what the commit
@@ -1484,10 +1513,10 @@ static const char *clip_workdir(void *ud)
 /* The fetched image is attached under the fixed display name
  * "clipboard.png" (the temp path is meaningless to the model and is
  * unlinked right after the callback returns). Busy attaches arm the
- * next message and name themselves with a notice (D5). */
-static void clip_image_cb(void *ud, const char *path)
+ * next message and name themselves with a notice (D5). Both clipboard
+ * paths (the helper job and the terminal paste event) land here. */
+static void clip_attach_image(NmChatApp *app, const char *path)
 {
-    NmChatApp *app = ud;
     if (!app || !path)
         return;
     char reason[64];
@@ -1506,12 +1535,16 @@ static void clip_image_cb(void *ud, const char *path)
     attach_done(app, id, "clipboard.png", app_busy(app));
 }
 
+static void clip_image_cb(void *ud, const char *path)
+{
+    clip_attach_image(ud, path);
+}
+
 /* The fetched text feeds the same paste path as a terminal paste (D1):
  * classifier first, then one edit. The mention/shell declarations are
  * re-derived here because this event did not come through update(). */
-static void clip_text_cb(void *ud, char *bytes, size_t len)
+static void clip_deliver_text(NmChatApp *app, char *bytes, size_t len)
 {
-    NmChatApp *app = ud;
     if (!app) {
         free(bytes);
         return;
@@ -1520,6 +1553,51 @@ static void clip_text_cb(void *ud, char *bytes, size_t len)
     nm_mention_ui_sync(app->mention);
     nm_shell_ui_sync(app->shell);
     free(bytes);
+}
+
+static void clip_text_cb(void *ud, char *bytes, size_t len)
+{
+    clip_deliver_text(ud, bytes, len);
+}
+
+/* The terminal paste-event machine's host callbacks. `request` records
+ * the one type to ask for; update() turns it into a command at its tail
+ * (the event handler runs inside update). */
+static void clip_term_req_clear(NmChatApp *app)
+{
+    free(app->cterm_req.mime);
+    free(app->cterm_req.pw);
+    memset(&app->cterm_req, 0, sizeof(app->cterm_req));
+}
+
+static char *clip_dup(const char *s)
+{
+    if (!s)
+        return NULL;
+    size_t n = strlen(s);
+    char *p = malloc(n + 1);
+    if (!p)
+        return NULL;
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+static void clip_term_request_cb(void *ud, const char *mime,
+                                 const char *password, int primary)
+{
+    NmChatApp *app = ud;
+    if (!app)
+        return;
+    clip_term_req_clear(app);
+    app->cterm_req.mime = clip_dup(mime);
+    app->cterm_req.pw = clip_dup(password);
+    app->cterm_req.primary = primary;
+    if ((mime && !app->cterm_req.mime) || (password && !app->cterm_req.pw)) {
+        clip_term_req_clear(app);
+        clip_note_cb(app, NM_CLIP_NOTE_ERROR, "clipboard: failed: no memory");
+        return;
+    }
+    app->cterm_req.set = 1;
 }
 
 static void clip_trigger(NmChatApp *app, NmClipMode mode)
@@ -2182,6 +2260,16 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
     app->clip = nm_clip_ui_new(&clip_host);
     if (!app->clip)
         goto oom;
+    NmClipTermHost cterm_host = {
+        .request = clip_term_request_cb,
+        .image = clip_image_cb,
+        .text = clip_text_cb,
+        .note = clip_note_cb,
+        .ud = app,
+    };
+    app->cterm = nm_clip_term_new(&cterm_host);
+    if (!app->cterm)
+        goto oom;
     /* The tier-dependent colors: applied here for the first paint and
      * RE-applied by apply_chrome_colors once the probe answers. The
      * runtime does not exist yet at construction, so color_depth() reads
@@ -2225,6 +2313,8 @@ void nm_chat_app_free(NmChatApp *app)
      * dies here, before the input it reads (and before nm_proc_close_all
      * below, which would free the job under it). */
     nm_shell_ui_free(app->shell);
+    nm_clip_term_free(app->cterm);
+    clip_term_req_clear(app);
     nm_clip_ui_free(app->clip);
     tui_textinput_free(app->input);
     tui_list_popup_free(app->popup);
@@ -2753,6 +2843,21 @@ static void timer_clip_fire(NmChatApp *app)
     nm_clip_ui_tick(app->clip);
 }
 
+/* The terminal paste-event wait's 5 s timeout, on the same monotonic
+ * origin as the module's own clock. */
+static int timer_cterm_ms(NmChatApp *app)
+{
+    uint64_t deadline = nm_clip_term_deadline(app->cterm);
+    if (!deadline)
+        return -1;
+    return nm_until_ms((double)deadline / 1000.0);
+}
+
+static void timer_cterm_fire(NmChatApp *app)
+{
+    nm_clip_term_tick(app->cterm);
+}
+
 /* The spinner's own frame clock: one frame per style period, measured
  * from the frame that was actually shown. A tick fired for another
  * entry (or an early wake) leaves it alone. */
@@ -2774,6 +2879,7 @@ static const NmAppTimer k_app_timers[] = {
     { timer_credits_refresh_ms, timer_credits_refresh_fire },
     { timer_shell_ms, timer_shell_fire },
     { timer_clip_ms, timer_clip_fire },
+    { timer_cterm_ms, timer_cterm_fire },
     { timer_spinner_ms, timer_spinner_fire },
 };
 
@@ -4029,6 +4135,7 @@ static size_t chat_boundary(NmChatApp *app)
     size_t dropped = app->n_pending;
     pending_clear(app);
     nm_clip_ui_cancel_stale(app->clip);
+    nm_clip_term_cancel_stale(app->cterm);
     app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
     nm_transcript_reset(app->record);
     send_msg(app, tui_msg_transcript_clear());
@@ -6138,8 +6245,9 @@ static TuiCmd *chat_interrupt(NmChatApp *app)
         nm_shell_ui_interrupt(app->shell);
         return NULL;
     }
-    if (nm_clip_ui_running(app->clip)) {
+    if (nm_clip_ui_running(app->clip) || nm_clip_term_waiting(app->cterm)) {
         nm_clip_ui_interrupt(app->clip);
+        nm_clip_term_interrupt(app->cterm);
         return NULL;
     }
     NmAgentState st = nm_agent_state(app->agent);
@@ -6191,8 +6299,10 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
             nm_shell_ui_interrupt(app->shell);
             return;
         }
-        if (nm_clip_ui_running(app->clip)) {
+        if (nm_clip_ui_running(app->clip) ||
+            nm_clip_term_waiting(app->cterm)) {
             nm_clip_ui_interrupt(app->clip);
+            nm_clip_term_interrupt(app->cterm);
             return;
         }
         if (busy) {
@@ -6497,6 +6607,10 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
         handle_key(app, &msg.data.key, &cmd);
         break;
 
+    case TUI_MSG_CLIPBOARD:
+        nm_clip_term_event(app->cterm, &msg.data.clip);
+        break;
+
     default:
         return tui_update_result_none();
     }
@@ -6510,6 +6624,13 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
      * the effect's). */
     nm_mention_ui_sync(app->mention);
     nm_shell_ui_sync(app->shell);
+    if (app->cterm_req.set) {
+        cmd = tui_cmd_batch2(
+            cmd, tui_cmd_clipboard_read(app->cterm_req.mime,
+                                        app->cterm_req.pw, "Paste event",
+                                        app->cterm_req.primary));
+        clip_term_req_clear(app);
+    }
     return cmd ? tui_update_result(cmd) : tui_update_result_none();
 }
 
@@ -6925,6 +7046,7 @@ static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
     TuiView v = tui_view_default(out);
     v.render_mode = TUI_RENDER_INLINE;
     v.bracketed_paste = 1;
+    v.clipboard_events = clipboard_events_wanted(app);
     /* The keyboard protocol tier (see kbd_declaration): flag 1 when the
      * terminal grants it, nothing otherwise. Declared per frame, so a
      * probe answer that lands after startup moves it. */

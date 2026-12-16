@@ -217,7 +217,10 @@ jobs:
           # change: the tarball ships the docs its README links to, nacre.pc
           # carries the sanitizer flags of the build it was installed from,
           # and the hand-kept NEWS changelog is gone. The pin follows.
-          ref: v0.16.4
+          # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
+          # read requests, TuiClipboardMsg, the view field and the read
+          # command) this tree now uses.
+          ref: v0.17.0
           path: nacre
           fetch-depth: 0
 

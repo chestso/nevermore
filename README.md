@@ -338,6 +338,9 @@ variable says so with an `_MS` suffix.
   `osascript` or `powershell`), `off` disables the feature, and anything else
   is a command writing the result to `$NM_CLIP_OUT` and exiting 0 (image), 4
   (text), 3 (nothing) or 127 (helper missing)
+- `terminal_clipboard` (default `auto`): use the terminal's own clipboard
+  paste events (OSC 5522) when the capability probe reports support; `off`
+  keeps the terminal's paste key on bracketed paste only
 - `kbd` (default `auto`): kitty keyboard protocol: `auto` (after the terminal
   proves it), `on`, `off`
 - `color` (default `auto`): `auto`, `16` (ANSI palette) or `rgb` (24-bit);
