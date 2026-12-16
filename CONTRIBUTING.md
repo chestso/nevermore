@@ -109,6 +109,12 @@ byte assertion needs a reason of that kind, not convenience.
 `make -j` does not rebuild test binaries: use `make -C build/tests test_x` or
 `make check`.
 
+**Where the time goes.** `NM_TEST_TIMING=1 ./test_x` (from `build/tests`) prints
+one `TIME <ms> <case>` line per case, the census that answers "which test is
+slow" at a millisecond; `build/tests/test-progress.log` (the watchdog) times
+whole tests at one second, and its START/END pairs interleave when the tests
+run concurrently.
+
 ## Dependencies
 
 - **[nacre](https://chest.so/nacre/)** is separate and not vendored: build and

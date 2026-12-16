@@ -6,7 +6,9 @@
  * links libnevermore.a. Pass -v for verbose output. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -106,6 +108,24 @@ static TEST_HELPERS_UNUSED int test_worker_path(char *out, size_t cap)
 static TEST_HELPERS_UNUSED int test_pass_count = 0;
 static TEST_HELPERS_UNUSED int test_fail_count = 0;
 
+/* The slow-case census, opt-in: NM_TEST_TIMING in the environment makes
+ * RUN_TEST print one `  TIME <ms> ms <case>` line after each case.
+ * test-progress.log (scripts/test-watchdog.sh) times whole binaries at
+ * one second; this names the cases, at a millisecond. -1 = not looked
+ * up yet. */
+static TEST_HELPERS_UNUSED int test_timing_on = -1;
+
+/* Wall-clock milliseconds for that line. The suite's own bounds keep
+ * their clocks (a deadline under test is the FAKE clock's); this one
+ * only measures. CLOCK_MONOTONIC is on every target (MinGW-w64
+ * ships it too), so no platform branch. */
+static TEST_HELPERS_UNUSED long long test_wall_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 #define ASSERT_TRUE(expr)                                                      \
     do {                                                                       \
         if (!(expr)) {                                                         \
@@ -181,18 +201,23 @@ static TEST_HELPERS_UNUSED int test_fail_count = 0;
 #define TEST_AFTER_EACH() ((void)0)
 #endif
 
-#define RUN_TEST(fn)                      \
-    do {                                  \
-        int _before = test_fail_count;    \
-        fn();                             \
-        TEST_AFTER_EACH();                \
-        if (test_fail_count == _before) { \
-            printf("  PASS: %s\n", #fn);  \
-            test_pass_count++;            \
-        } else {                          \
-            printf("  FAIL: %s\n", #fn);  \
-        }                                 \
-        fflush(stdout);                   \
+#define RUN_TEST(fn)                                                  \
+    do {                                                              \
+        if (test_timing_on < 0)                                       \
+            test_timing_on = getenv("NM_TEST_TIMING") != NULL;        \
+        int _before = test_fail_count;                                \
+        long long _t0 = test_timing_on ? test_wall_ms() : 0;          \
+        fn();                                                         \
+        TEST_AFTER_EACH();                                            \
+        if (test_fail_count == _before) {                             \
+            printf("  PASS: %s\n", #fn);                              \
+            test_pass_count++;                                        \
+        } else {                                                      \
+            printf("  FAIL: %s\n", #fn);                              \
+        }                                                             \
+        if (test_timing_on)                                           \
+            printf("  TIME %lld ms %s\n", test_wall_ms() - _t0, #fn); \
+        fflush(stdout);                                               \
     } while (0)
 
 #define TEST_SUMMARY()                            \
