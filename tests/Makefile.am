@@ -36,6 +36,7 @@ check_PROGRAMS = \
     test_reminder \
     test_file_ledger \
     test_mention \
+    test_drop \
     test_mention_source \
     test_sysout \
     test_transcript \
@@ -458,6 +459,12 @@ test_file_ledger_CFLAGS = $(TEST_CFLAGS)
 # terminal) — the scanner, the quoting and the boundary rule.
 test_mention_SOURCES = test_mention.c ../src/mention.c
 test_mention_CFLAGS = $(TEST_CFLAGS)
+
+# Dropped-file paste classifier: pure C with an injected stat — the
+# POSIX/Windows tokenisers, all-or-nothing ref validation and the
+# chat/command rendering (mention.c supplies nm_mention_format).
+test_drop_SOURCES = test_drop.c ../src/drop.c ../src/mention.c
+test_drop_CFLAGS = $(TEST_CFLAGS)
 
 # The mention listing: the portable half (resolve, rank, sort) plus ONE
 # OS seam for the directory read, split like proc's.
