@@ -93,7 +93,10 @@ byte assertion needs a reason of that kind, not convenience.
 
 ## Make targets
 
-- `make check`: the full suite (canned loopback servers).
+- `make check`: the full suite (canned loopback servers), its tests run
+  CONCURRENTLY — one per online CPU (`tests/jobs.mk`). `make check
+  NM_TEST_JOBS=1` is the serial run, for a stack trace or a `gdb`; `make -jN
+  check` is honored as it stands.
 - `make format` / `make format-check`: clang-format, shfmt, black, dprint, plus
   the markdown code-span check. From a build dir, `make -C build format`.
 - `make catalogs`: regenerate `src/catalog_data.h` (`make catalogs-check`
