@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h> /* mkdir */
 #include <sys/time.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 #include <pthread.h>
@@ -27,6 +28,7 @@
 #include <string.h>
 
 #include "agent.h"
+#include "clock.h" /* nm_monotonic_seconds: the hold's cap */
 #include "conf.h"
 #include "net_server.h" /* the scripted pump: one thread, no timers */
 #include "image_bytes.h"
@@ -133,8 +135,8 @@ static char g_requests[MAX_ROUNDS][REQ_CAP];
 static int g_n_requests;
 
 /* A test's script: the RAW SSE events per round (the module's builder
- * wraps them in chunked framing). The port/fd/hold_ms fields exist for
- * the job-drain pair's worker thread - the one deliberate exception. */
+ * wraps them in chunked framing). The port/fd/hold fields exist for
+ * the job-drain test's worker thread - the one deliberate exception. */
 struct ServerScript
 {
     const char *sse[MAX_ROUNDS];
@@ -142,9 +144,16 @@ struct ServerScript
     int port;
     int fd;
     int hold_ms;
+    /* The hold's early end (POSIX): the job handle this thread watches.
+     * The round then closes as soon as the PTY reports the child side
+     * gone (POLLHUP) or the pump has reaped the job (POLLNVAL), so the
+     * hold is "until the child exited" and hold_ms is only the cap.
+     * 0 = the plain timed hold (a zeroed script; no test descriptor
+     * is ever 0). */
+    intptr_t hold_until_hup;
 };
 
-/* The job-drain pair's worker thread - the file's ONE deliberate
+/* The job-drain test's worker thread - the file's ONE deliberate
  * exception (see the tests' own comment). It serves the held round
  * while the ask-mode blocking pump sits in nm_agent_turn, which no
  * single thread can serve itself. */
@@ -154,6 +163,42 @@ struct ServerScript
 static int ag_thread_server_bind(int *port)
 {
     return test_bind_loopback(8, port);
+}
+
+/* Hold the round open for hold_ms — or, when a job handle is named
+ * (POSIX), until that job's PTY reports the child side gone (POLLHUP:
+ * the child and every descendant exited) or the pump has reaped the
+ * job and retired its handle (POLLNVAL). It is the kernel's verdict,
+ * read through the descriptor, so this thread shares nothing with the
+ * pump that owns the job (its buffer, its reap flag). The event-driven
+ * hold ends at the child's exit, not at a guess about how long printing
+ * takes; hold_ms stays as the cap (and the whole hold when no handle
+ * is named, or on Windows, which has no descriptor to watch). */
+static void hold_round(const struct ServerScript *sc)
+{
+    if (sc->hold_ms <= 0)
+        return;
+#ifndef _WIN32
+    if (sc->hold_until_hup > 0) {
+        struct pollfd p = { (int)sc->hold_until_hup, POLLIN, 0 };
+        double end = nm_monotonic_seconds() + (double)sc->hold_ms / 1000.0;
+        while (nm_monotonic_seconds() < end) {
+            int r = poll(&p, 1, 10);
+            if (r < 0)
+                break;
+            /* POLLHUP: the child side is gone (the child exited).
+             * POLLNVAL: the pump has reaped it and retired the handle
+             * (the reap closes the master), which is the later of the
+             * two. Either way the hold is over. */
+            if (r > 0 && (p.revents & (POLLHUP | POLLNVAL)))
+                return;
+            if (r > 0)
+                usleep(1000); /* readable: the pump drains it, stay off it */
+        }
+        return;
+    }
+#endif
+    usleep((unsigned)sc->hold_ms * 1000);
 }
 
 static void *ag_thread_server(void *arg)
@@ -211,8 +256,7 @@ static void *ag_thread_server(void *arg)
             }
             off += ev_len;
         }
-        if (sc->hold_ms > 0)
-            usleep((unsigned)sc->hold_ms * 1000);
+        hold_round(sc);
         send(cfd, "0\r\n\r\n", 5, 0);
         close(cfd);
     }
@@ -1762,22 +1806,34 @@ static void test_agent_turn_runs_async_command(void)
     "i=$((i+1)); done"
 #endif
 
-/* The scripted round of the two tests below: content + finish_reason,
- * NO [DONE] — so the round ends at the chunked terminator AFTER the
- * hold (with neither marker an EOF reads as a truncated stream). */
+/* The scripted round of the test below: content + finish_reason, NO
+ * [DONE] — so the round ends at the chunked terminator AFTER the hold
+ * (with neither marker an EOF reads as a truncated stream). */
 #define HELD_ROUND_SSE                                                 \
     "data: {\"choices\":[{\"delta\":{\"content\":\"thinking\"}}]}\n\n" \
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
 
 /* Ask mode's pump waits on a SET — the stream PLUS every registered job
  * (nm_proc_interest) — so a chatty background job is drained while the
- * round is still streaming. Nothing in this test drains the job by
- * hand: the buffer can only be filled by the pump. (On POSIX that is
- * literal — nm_proc_drain is the only reader of the PTY master, and the
- * pipe buffer is what the child would block on; Windows's per-job
- * reader thread feeds the job off-loop, so the assertion there is on
- * the same shape, not on the same mechanism.) */
-static void test_agent_turn_drains_a_background_job(void)
+ * round is still streaming, and the same drain pass is the drive's
+ * ONE reap point: a child that finished and exited mid-round is not
+ * still "running" at turn end, waiting for teardown. Nothing in this
+ * test drains or reaps the job by hand: the buffer can only be filled
+ * by the pump. (On POSIX that is literal — nm_proc_drain is the only
+ * reader of the PTY master, and the pipe buffer is what the child
+ * would block on; Windows's per-job reader thread feeds the job
+ * off-loop, so the assertion there is on the same shape, not on the
+ * same mechanism.)
+ *
+ * The round stays open UNTIL THE CHILD HAS EXITED, not for a guess at
+ * how long printing takes: on POSIX the server thread watches the
+ * job's PTY for POLLHUP (the kernel's "the child side is gone"), so
+ * the child can only have got there through the pump's drain, and its
+ * exit is in the pump's hands before the round closes. hold_ms is the
+ * cap a broken pump trips — the test then fails on the buffer, or on
+ * the 2 s it waited, never on a hang. (Windows has no descriptor to
+ * watch: there the hold is the timed one.) */
+static void test_agent_turn_drains_and_reaps_a_background_job(void)
 {
     reset_capture();
     nm_proc_reset();
@@ -1798,7 +1854,9 @@ static void test_agent_turn_drains_a_background_job(void)
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
     sc.n_rounds = 1;
-    sc.hold_ms = 2000; /* the round stays open while the child prints */
+    sc.hold_ms = 2000; /* the cap; the hold itself ends at the child's exit */
+    sc.hold_until_hup = nm_proc_handle(job);
+    ASSERT_TRUE(sc.hold_until_hup > 0);
     sc.sse[0] = HELD_ROUND_SSE;
     sc.fd = ag_thread_server_bind(&sc.port);
     ASSERT_TRUE(sc.fd >= 0);
@@ -1820,51 +1878,6 @@ static void test_agent_turn_drains_a_background_job(void)
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
     /* Past a pipe buffer: the child could not have got here blocked. */
     ASSERT_TRUE(nm_proc_buffered(job) > 64 * 1024);
-
-    nm_proc_close(job);
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    pthread_join(th, NULL);
-    close(sc.fd);
-}
-
-/* The same shape from the other side: a background child that EXITED
- * mid-round is reaped by the pump's drain pass (the ask pump is that
- * drive's one reap point), so it is not still "running" at turn end
- * waiting for teardown. */
-static void test_agent_turn_reaps_an_exited_background_job(void)
-{
-    reset_capture();
-    nm_proc_reset();
-
-    char err[128];
-    int id = -1;
-    NmProc *job = nm_proc_start(NOISY_BG_CMD, NULL, NULL, &id, err,
-                                sizeof(err));
-    ASSERT_NOT_NULL(job);
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 1;
-    sc.hold_ms = 2000;
-    sc.sse[0] = HELD_ROUND_SSE;
-    sc.fd = ag_thread_server_bind(&sc.port);
-    ASSERT_TRUE(sc.fd >= 0);
-
-    pthread_t th;
-    pthread_create(&th, NULL, ag_thread_server, &sc);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-
-    ASSERT_EQ(nm_agent_turn(agent, "keep the stream open", NULL, 0), 0);
     /* 0 — not -1 ("still running"): the child wrote everything, exited,
      * and the pump reaped it while the round was open. */
     ASSERT_EQ(nm_proc_exit(job), 0);
@@ -8182,8 +8195,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_exec_command_yields_job);
     RUN_TEST(test_agent_run_command_is_async);
     RUN_TEST(test_agent_turn_runs_async_command);
-    RUN_TEST(test_agent_turn_drains_a_background_job);
-    RUN_TEST(test_agent_turn_reaps_an_exited_background_job);
+    RUN_TEST(test_agent_turn_drains_and_reaps_a_background_job);
     RUN_TEST(test_agent_cancel_then_next_turn_works);
     RUN_TEST(test_agent_cancel_mid_tool_phase_closes_group);
     RUN_TEST(test_agent_begin_gets_empty_object_for_missing_args);
