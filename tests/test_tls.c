@@ -782,6 +782,15 @@ static int tls_reuse_child(void)
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "on");
     int r1 = tls_exchange_drive("localhost", tls_port);
     int r2 = tls_exchange_drive("localhost", tls_port);
+    nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "off");
+    nm_connection_pool_flush();
+    /* The server's counters belong to ITS thread: the client can finish
+     * reading a reply before that thread increments its counter, so a
+     * check here would race the last increment on a loaded runner. The
+     * flush closes the pooled connection (the redial server's read
+     * needs that to exit), then the join makes every counter final. */
+    pthread_join(th, NULL);
+    tls_server_stop();
     int fails = (r1 != 0) + (r2 != 0) + (tls_server_accepts != 1) +
                 (tls_server_exchanges != 2);
     /* A forked child's verdict is one exit code: name the four facts
@@ -789,10 +798,6 @@ static int tls_reuse_child(void)
     if (fails)
         fprintf(stderr, "  reuse: r1=%d r2=%d accepts=%d exch=%d\n", r1,
                 r2, tls_server_accepts, tls_server_exchanges);
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "off");
-    nm_connection_pool_flush();
-    pthread_join(th, NULL);
-    tls_server_stop();
     return fails ? 4 : 0;
 }
 
@@ -956,26 +961,22 @@ static int tls_redial_child(void)
         return 3;
     }
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "on");
-    int fails = 0;
     /* Exchange 1: served, released, shelved. Exchange 2: the shelved
      * connection is dropped before a response byte — the redial runs
      * a fresh handshake on the SAME NmConnection and serves. */
     int r1 = tls_exchange_drive("localhost", tls_port);
     int r2 = tls_exchange_drive("localhost", tls_port);
-    fprintf(stderr, "DBG r1=%d r2=%d accepts=%d exch=%d\n", r1, r2,
-            tls_server_accepts, tls_server_exchanges);
-    if (r1 != 0)
-        fails++;
-    if (r2 != 0)
-        fails++;
-    if (tls_server_accepts != 2)
-        fails++;
-    if (tls_server_exchanges != 3)
-        fails++;
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "off");
     nm_connection_pool_flush();
+    /* Join before reading the counters: the flush lets the server's
+     * second read end, and the join makes its increments final. */
     pthread_join(th, NULL);
     tls_server_stop();
+    int fails = (r1 != 0) + (r2 != 0) + (tls_server_accepts != 2) +
+                (tls_server_exchanges != 3);
+    if (fails)
+        fprintf(stderr, "  redial: r1=%d r2=%d accepts=%d exch=%d\n", r1,
+                r2, tls_server_accepts, tls_server_exchanges);
     return fails ? 4 : 0;
 }
 
