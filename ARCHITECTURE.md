@@ -919,6 +919,9 @@ the ledger answers. It lives and dies with the agent.
   the child's wait status would report the tool's kill as the command's exit). A
   refusal (a call that never ran) is `nm_tool_result_error()`: status line only,
   with no empty section to mistake for a result.
+- **Command tools accept `cmd` / `cmdline` as parser aliases** while the schema
+  advertises only `command`: `run_command` and `exec_command` consult the
+  aliases only when the canonical key is absent (a present `command` wins).
 - **A tool tells the model the timeout it enforces.** `NmTool.render` fills the
   wire description (and the parameter schema when it embeds a number) from the
   config store at serialization: `run_command` quotes its inactivity budget (or
