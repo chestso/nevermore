@@ -1,7 +1,7 @@
 # Scenario 2 — `!` shell mode, end to end through a real PTY (see ../e2e-driver.sh).
 #
 # Budgets are explicit and their sum stays well under the watchdog's
-# 60 s: 10 + 5 + 5 + 10 + 1 + 1 + 8 + slack.
+# 60 s: 10 + 5 + 5 + 10 + 0.3 + 0.3 + 8 + slack.
 
 # Startup: the banner's identity halves, then the prompt glyph itself
 # (same gate as turn.script).
@@ -18,12 +18,15 @@ send "!printf 'e2e-%s\\n' shell-done\r"
 # The child's bytes ride the transcript verbatim.
 wait-for "e2e-shell-done" 10
 
-# Quit. Enter is a silent no-op while anything is in flight; the extra
-# Enters are the cheap retry on an empty input (turn.script's rule).
+# Quit. The child's exit (EOF on its output) is what ends the run, and
+# Enter is a silent no-op while it is still in flight — so the command
+# goes in first, Enter follows a beat later (the exit lands within one
+# poll of the output), and the second Enter is the retry on an empty
+# input.
 send "/quit"
-wait 1
+wait 0.3
 send "\r"
-wait 1
+wait 0.3
 send "\r"
 await-exit 8
 assert-exit 0

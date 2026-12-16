@@ -12,10 +12,11 @@
 # automake skip convention; see README.md).
 #
 # TIMING DISCIPLINE: every wait in a scenario is a `wait-for` with an
-# explicit budget, bounded by the real clock. The budgets are the only
-# timing the scenario states, and their SUM must stay well under
-# scripts/test-watchdog.sh's NM_TEST_TIMEOUT (60 s), which wraps this
-# driver like any test binary.
+# explicit budget, bounded by the real clock; a `wait` is the rare
+# exception and says what it waits out (README.md, "Two rules"). The
+# budgets are the only timing the scenario states, and their SUM must
+# stay well under scripts/test-watchdog.sh's NM_TEST_TIMEOUT (60 s),
+# which wraps this driver like any test binary.
 set -u
 
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

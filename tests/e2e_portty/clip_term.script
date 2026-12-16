@@ -8,22 +8,25 @@
 # the primary selection's (the text).
 #
 # Budgets are explicit and their sum stays well under the watchdog's
-# 60 s: 10 + 5 + 5 + 1 + 5 + 1 + 5 + 1 + 1 + 1 + 1 + 8 + slack.
+# 60 s: 10 + 5 + 5 + 0.5 + 5 + 5 + 5 + 8 + slack.
 
 wait-for "ollama:local" 10
 wait-for "fake:1b" 5
 wait-for "❯" 5
 
-# The startup terminal-profile probe is one round trip; a paste event
-# before it answers finds the mode off and is ignored.
-wait 1
+# The startup terminal-profile probe decides the paste-event mode, and
+# an event before its answer finds the mode off and is ignored. The
+# probe starts with the first frame (the one that painted the prompt
+# row) and is bounded by nacre's TUI_TERM_PROBE_TIMEOUT_MS (250 ms),
+# so half a second is twice the latest the mode can turn on.
+wait 0.5
 paste-event
 wait-for "image: clipboard.png" 5
 
-# Nothing was submitted: the attachment is still pending (the status
-# row's +1 img) and the canned model never answered a turn.
-wait 1
-assert-contains "+1 img"
+# Nothing was submitted: the attachment is still pending — the status
+# row's +1 img (its frame), while the canned model never answered a
+# turn.
+wait-for "+1 img" 5
 assert-not-contains "Let me line up the regions"
 
 # The primary selection carries text/plain; the same paste event path
@@ -31,13 +34,10 @@ assert-not-contains "Let me line up the regions"
 paste-event primary
 wait-for "hello from clipboard" 5
 
-# Ctrl+C aborts the armed edit, then /quit.
+# Ctrl+C aborts the armed edit, then /quit — nothing is in flight, so
+# Enter submits at once.
 send "\x03"
-wait 1
 send "/quit"
-wait 1
-send "\r"
-wait 1
 send "\r"
 await-exit 8
 assert-exit 0
