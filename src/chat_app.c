@@ -6294,6 +6294,21 @@ static int drop_lead_space(const TuiTextInput *input)
     return c != '(' && c != '[' && c != '{' && c != ',' && c != ';';
 }
 
+/* Phase 1b: does `path` sniff as an attachable image from the head
+ * only? nm_image_file_probe reads up to `max` bytes when the file is
+ * that small; max = 0 takes its oversize path (the 64-byte head, no
+ * full read) and still fills file_bytes/kind. Attachable = the wire
+ * takes the container and the file is inside the wire cap. */
+static int drop_is_attachable_image(const char *path)
+{
+    NmImageProbe p;
+    (void)nm_image_file_probe(path, 0, &p);
+    int ok = p.file_bytes > 0 && p.file_bytes <= NM_IMAGE_MAX_WIRE_BYTES &&
+             nm_image_format_from_kind(p.kind) != NM_IMAGE_FMT_UNKNOWN;
+    nm_image_probe_free(&p);
+    return ok;
+}
+
 /* One bracketed paste, from the terminal or a clipboard's text fallback.
  * `orig` is the runtime's message when there is one (the caller frees
  * it); NULL builds an equivalent message from `text`/`len`.
@@ -6344,6 +6359,30 @@ static void paste_text(NmChatApp *app, const char *text, size_t len,
             (buf && buf[0] == '/') ? NM_DROP_COMMAND : NM_DROP_CHAT;
         int lead = ctx == NM_DROP_CHAT ? drop_lead_space(app->input) : 0;
         char *rendered = nm_drop_render(refs, n, ctx, lead);
+        /* Phase 1b: a chat-line drop whose every ref is an attachable
+         * image gets one hint (the first path), after the mentions. It
+         * is a hint, not an automatic attach. */
+        int image_hint = rendered && ctx == NM_DROP_CHAT;
+        for (size_t i = 0; image_hint && i < n; i++)
+            if (!drop_is_attachable_image(refs[i].path))
+                image_hint = 0;
+        if (image_hint) {
+            char hint[SYS_LINE_BUF];
+            snprintf(hint, sizeof(hint),
+                     "note: /image %s attaches it as a picture",
+                     refs[0].path);
+            nm_drop_refs_free(refs, n);
+            TuiMsg msg = tui_msg_paste(rendered, strlen(rendered));
+            tui_textinput_update(app->input, msg);
+            tui_msg_free(&msg);
+            if (app_busy(app))
+                sys_notice(app, NM_SGR_TOOL, hint);
+            else
+                sys_line(app, "%s", hint);
+            if (built_owned)
+                tui_msg_free(&built);
+            return;
+        }
         nm_drop_refs_free(refs, n);
         if (rendered) {
             TuiMsg msg = tui_msg_paste(rendered, strlen(rendered));
