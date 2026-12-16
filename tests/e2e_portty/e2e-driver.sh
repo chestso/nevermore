@@ -79,7 +79,13 @@ if grep -q '^[[:space:]]*paste-event' "$script"; then
 fi
 
 # --- hermetic sandbox ------------------------------------------------
-tmp=$(mktemp -d) || exit 1
+# A SHORT root, deliberately not $TMPDIR: macOS's per-user TMPDIR is a
+# /var/folders/.../T/tmp.XXXXXX path ~80 columns long, and a scenario
+# substitutes @SANDBOX@ into wait-for needles that must fit on ONE row of
+# coffer's 90-column grid (a wrapped mention cannot match). /tmp is short
+# on every platform that builds coffer (Linux, macOS); the e2e SKIPs (77)
+# on Windows, which has no coffer build yet.
+tmp=$(mktemp -d /tmp/nevermore-e2e.XXXXXX) || exit 1
 server_pid=
 cleanup() {
 	if [ -n "$server_pid" ]; then

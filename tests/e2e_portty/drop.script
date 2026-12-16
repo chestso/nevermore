@@ -3,11 +3,12 @@
 #
 # coffer has no drop command, so the scenario sends the bytes a drop
 # delivers: portty's bracketed paste of shell-quoted words. The fixture
-# files are built in @SANDBOX@/dropfx by drop.setup.sh. Each group clears
-# the prompt (Ctrl+C aborts the edit) before the next so a long mention
-# never wraps across rows in the middle of a wait-for needle; the clear
-# is synchronous in the app, and the keys arrive in order, so the next
-# paste needs no wait after it.
+# files are built in @SANDBOX@/dropfx by drop.setup.sh. The sandbox root
+# is pinned short by the driver, so even the two-file needle fits on one
+# row of the 90-column grid (a wrapped needle never matches). Each group
+# clears the prompt (Ctrl+C aborts the edit) before the next so the next
+# mention starts at the prompt column; the clear is synchronous in the
+# app, and the keys arrive in order, so the next paste needs no wait.
 #
 # Budgets are explicit and their sum stays well under the watchdog's
 # 60 s: 10 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 8 + slack.
