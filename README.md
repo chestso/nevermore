@@ -120,12 +120,16 @@ switching to a provider with no key says so up front, before the first turn.
 ### The chat screen
 
 - The input row is always live. Text typed during a turn is kept for the next
-  prompt; Enter does nothing until the turn ends.
-- **Esc** cancels the running round (a running tool included) and nothing else.
-  **Ctrl+C** also cancels; at an idle prompt it clears the text, then quits.
+  prompt; Enter does nothing until the turn ends. A drop or a paste only ever
+  edits the prompt — never submits — and a clipboard image fetched while busy
+  is armed for the next message (`+N img` in the status row).
+- **Esc** cancels a clipboard fetch first, then the running round (a running
+  tool included), and nothing else. **Ctrl+C** takes the same ladder; at an
+  idle prompt with no fetch it clears the text, then quits.
 - **Shift+Enter** inserts a newline on terminals with the kitty keyboard
   protocol; **Ctrl+J** works everywhere.
-- The status row above the prompt shows `<used>/<limit> ↓<out> ⚡<pct>` and
+- The status row above the prompt shows `<used>/<limit> ↓<out> ⚡<pct>`, the
+  reasoning effort, `+N img` when N images are armed for the next message, and
   `provider · model`. `used` is what the provider last reported, `limit` is the
   model's catalog window, `↓` is accumulated output tokens, `⚡` is the
   session's prompt-cache hit rate. Unknown values read `-`, never an estimate,
@@ -154,6 +158,16 @@ a name that really ends in punctuation. The line you send is verbatim — the
 model also gets one short note naming the files and directories you pointed at,
 and reads them with `read_file` if they matter. `mentions off` turns the whole
 feature off.
+
+Files dropped onto the terminal (dragged from a file manager) arrive as a
+bracketed paste of shell-quoted paths; the whole payload is normalised into
+`@path` mentions when every word is an existing absolute path (shell quotes,
+backslash escapes and `file://` URLs are decoded, a directory gets its
+trailing `/`, and anything else — prose, a missing file, more than 16 refs — is
+left byte-for-byte as the terminal sent it). A dropped image-only list also
+prints `note: /image <path> attaches it as a picture`: the hint is never an
+automatic upload. In `!` shell mode a paste stays verbatim so the shell gets
+its own quoting.
 
 #### `!` shell mode
 
@@ -191,7 +205,8 @@ conversation — and the switch is `shell_mode off`.
 - `/session`, `/session list`, `/session save [path]`, `/session load [path]`:
   inspect the session, write it as markdown, or replace the chat with a saved
   one
-- `/image [<path>|-<n>|list|save [n] [path]]`: attach, drop, list or save images
+- `/image [<path>|paste|-<n>|list|save [n] [path]]`: attach a path or the
+  clipboard's image, drop, list or save images
 - `/ps`, `/kill <id>`: list or stop background jobs
 - `/skills`: list discovered skills and any validation findings
 
@@ -462,6 +477,20 @@ accepted. The file is read once at attach and frozen into the session, so later
 rounds never re-read it. On a graphics terminal (kitty, iTerm2/WezTerm, sixel)
 the image shows right under the attach line; elsewhere you get a one-line
 marker.
+
+**Clipboard:** `Ctrl+V` or `Alt+V` reads the system clipboard (plain
+`Ctrl+Shift+V` stays the terminal's own paste). Image data is attached to the
+next message as `clipboard.png`, exactly like `/image <path>` and armed for the
+next submit — `/image paste` does the image-only half and says
+`clipboard: no image` when there is none. With no image on the clipboard,
+`Ctrl+V` / `Alt+V` paste the clipboard's text through the same path a terminal
+paste takes (a copied file list lands as `@` mentions). Wayland needs
+`wl-clipboard` (`wl-paste`) and X11 needs `xclip` (or `xsel` for text only);
+`osascript`/`pbpaste` on macOS and `powershell` on Windows ship with the OS.
+`clipboard_image_cmd` overrides the helper or disables the whole feature with
+`off`. A fetch never blocks a submit; Esc or Ctrl+C cancels it first, before
+the running turn. Attach failures and empty clipboards are transcript notices
+only — they never reach the session, the reminders or the next request.
 
 **Age-out:** an image rides the request that introduced it and the next
 `image_live - 1` requests. After that it becomes a short frozen text marker such
