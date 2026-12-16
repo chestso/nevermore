@@ -74,15 +74,15 @@ AM_CPPFLAGS = \
 # test_chat_app twice. 60 s is ~5x the worst legitimate runtime
 # observed, still bounded, and still loud.
 #
-# HARNESS GOTCHA (found the hard way, 2026-09): without automake's
-# `parallel-tests` option this project uses the SERIAL harness, and
-# serial runs suffix-less binaries through LOG_COMPILER —
+# HARNESS GOTCHA (found the hard way, 2026-09): automake runs a
+# suffix-less binary (and a `.sh` script) through LOG_COMPILER;
 # TEST_LOG_COMPILER only ever applies to `.test`-suffix scripts.
 # Setting only TEST_LOG_COMPILER wired the watchdog into a dead
 # variable: it never ran, on any OS, which is why the macOS hangs
 # burned 4h with the "watchdog" in place. LOG_COMPILER is the one
-# that fires; TEST_LOG_COMPILER is kept for a future parallel-tests
-# switch.
+# that fires. (That was written against the SERIAL harness; automake
+# since 1.13 generates the PARALLEL one by default — one `.log` rule
+# per test, which is what the concurrency block below overlaps.)
 #
 # TEST_RUNNER (configure: empty natively, `wine` for a Windows cross
 # build — --with-wine) is the LAST word, so it stays INSIDE the
@@ -92,6 +92,21 @@ AM_CPPFLAGS = \
 # tests — the build still works.
 LOG_COMPILER = $(SHELL) $(top_srcdir)/scripts/test-watchdog.sh $(TEST_RUNNER)
 TEST_LOG_COMPILER = $(SHELL) $(top_srcdir)/scripts/test-watchdog.sh $(TEST_RUNNER)
+
+# THE TESTS RUN CONCURRENTLY. The harness is one `.log` rule per test
+# (above), and `-j` is what overlaps them: the 49 tests sum to ~17 s of
+# runtime but the longest is ~4 s, so a plain `make check` costs the
+# longest test plus the harness, not the sum (measured here: 18 s
+# serial, 4-6 s at -j12; the serial sum was 51 s before the suite's own
+# waits went). The tests were built for it: every fixture root is
+# per-PID or per-binary (tests/test_net_helpers.h), every server binds
+# an ephemeral port, and no two binaries share a file.
+#
+# The flag itself lives in tests/jobs.mk, -included: it is GNU make's
+# own conditional vocabulary (a makefile-set -j is added only when the
+# caller brought none), which automake's -Werror portability walk
+# refuses to read in a Makefile.am.
+-include $(srcdir)/jobs.mk
 
 TEST_CFLAGS = -Wall -Wextra
 
@@ -685,7 +700,7 @@ TESTS_ENVIRONMENT = NM_NO_UNBIDDEN_FETCH=1 \
     NM_E2E_TOOLS='$(abs_top_srcdir)/tools'
 
 EXTRA_DIST = test_helpers.h test_net_helpers.h test_keepalive_pin.h fake_clock.h \
-    net_server.h \
+    net_server.h jobs.mk \
     tls/test-cert.pem tls/test-key.pem \
     tls/README.md \
     e2e_portty/README.md e2e_portty/e2e-driver.sh \
