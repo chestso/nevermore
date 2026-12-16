@@ -102,15 +102,21 @@ Two rules that come from the app, not from the inspector:
 - **Every wait is a `wait-for` with an explicit budget**, bounded by the
   real clock. The budgets' SUM must stay under the watchdog's
   `NM_TEST_TIMEOUT` (60 s) — the driver is wrapped by
-  `scripts/test-watchdog.sh` like any test binary.
+  `scripts/test-watchdog.sh` like any test binary. A `wait` is the rare
+  exception, and states what it waits out and how long the bound is
+  (`clip_term.script`: twice the terminal probe's 250 ms deadline;
+  `turn.script`: the pace tick between the last delta and `[DONE]`).
+  Seconds take decimals — a blind whole-second `wait` is what made the
+  four scenarios 17 s of sleeping.
 - **Enter is a silent no-op while a turn is in flight** (`chat_app`'s
   type-ahead rule: the typed text stays in the input, nothing is
   submitted). A `wait-for` on the last visible delta therefore does NOT
   prove the turn is over — the stream's `[DONE]` can still be in
   flight. Type the command first, let the stream settle, then Enter,
   and send a second Enter as a cheap no-op retry (`turn.script` is the
-  worked example). A blind `wait` before the first Enter is the wrong
-  fix: it hides a real race behind a number.
+  worked example). Where nothing is ever in flight (the drop and paste
+  scenarios submit no turn) Enter follows the command at once: the keys
+  arrive in order, and the app acts on them in order.
 
 ## Files
 
