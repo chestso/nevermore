@@ -178,6 +178,8 @@ static const struct
       "auto", "the clipboard reader behind Ctrl+V, Alt+V and /image paste",
       "auto|off, or a command writing $NM_CLIP_OUT (0 image, 4 text, "
       "3 none)" },
+    { NM_CFG_KEY_TERMINAL_CLIPBOARD, "NEVERMORE_TERMINAL_CLIPBOARD",
+      "auto", "terminal clipboard paste events (OSC 5522)", "auto|off" },
 };
 
 #define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
@@ -1118,6 +1120,17 @@ static int normalize_value(const char *key, const char *raw, char *out,
          * the old bool spellings folded in). Two keys, ONE canon — the
          * signature echo shares the trace echo's vocabulary. */
         return nm_config_reasoning_echo_canon(raw, out, cap);
+    } else if (strcmp(key, NM_CFG_KEY_TERMINAL_CLIPBOARD) == 0) {
+        /* auto / off, case-insensitive; everything else is refused. */
+        if (fam_token_eq(raw, strlen(raw), "auto")) {
+            snprintf(out, cap, "%s", "auto");
+            return 1;
+        }
+        if (fam_token_eq(raw, strlen(raw), "off")) {
+            snprintf(out, cap, "%s", "off");
+            return 1;
+        }
+        return 0;
     } else if (strcmp(key, NM_CFG_KEY_KBD) == 0) {
         /* auto / on / off (bool spellings and kitty/legacy folded in). */
         return nm_config_kbd_canon(raw, out, cap);
