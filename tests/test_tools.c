@@ -3409,12 +3409,13 @@ static void test_run_command_cancel_kills_the_child(void)
 
     t->end(e); /* cancel kills the group: shell + descendants */
 
-    /* Release the gate: a survivor (the bug) is polling it and writes
-     * the marker at once. */
+    /* Release the gate: a survivor (the bug) is polling it (one 10 ms
+     * sleep per look) and writes the marker at once, so the absence
+     * window is a few dozen of its polls, not a second of wall clock. */
     FILE *g = fopen(gate, "wb");
     ASSERT_NOT_NULL(g);
     fclose(g);
-    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 1000));
+    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 300));
 
     remove(up);
     remove(gate);
@@ -3469,12 +3470,14 @@ static void test_run_command_cancel_kills_the_process_group(void)
 
     t->end(e); /* cancel kills the group: shell + grandchild */
 
-    /* Release the gate: a survivor (a kill that only reached the shell)
-     * is polling it and writes the marker at once. */
+    /* Release the gate: a survivor (a kill that only reached the
+     * shell) is polling it (one 10 ms sleep per look) and writes the
+     * marker at once, so the absence window is a few dozen of its
+     * polls, not a second of wall clock. */
     FILE *g = fopen(gate, "wb");
     ASSERT_NOT_NULL(g);
     fclose(g);
-    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 1000));
+    ASSERT_FALSE(wait_for_fd(-1, path_exists, leak, 300));
 
     remove(up);
     remove(gate);
@@ -4609,7 +4612,6 @@ static void test_clamp_job_output_trims_and_marks_empty(void)
  * and read back the exit. */
 static void test_write_stdin_round_trip(void)
 {
-    NmToolset *ts = nm_toolset_new_defaults();
     char *args = exec_args("cat", 300);
     NmToolResult r = exec_virtual("exec_command", args, 0);
     free(args);
@@ -4634,21 +4636,24 @@ static void test_write_stdin_round_trip(void)
     nm_tool_result_free(&r);
     ASSERT_TRUE(nm_proc_find(sid) != NULL);
 
-    /* Close stdin: cat sees EOF, exits 0, and the job retires. */
+    /* Close stdin: cat sees EOF, exits 0, and the job retires. Driven
+     * on the async seam to its exit (the result IS the exit): the
+     * direct pump has no wait target once the job retires its handle
+     * at EOF and so sleeps to its next deadline check — a second for
+     * the bare close marker's poll window — which is a second of wall
+     * clock this round trip does not need to spend. */
     NmJson *j2 = nm_json_new_object();
     nm_json_set(j2, "job_id", nm_json_new_number(sid));
     nm_json_set(j2, "input", nm_json_new_string("\\x04"));
     nm_json_set(j2, "yield_time_ms", nm_json_new_number(300));
     args = args_dump(j2);
-    r = nm_toolset_execute(ts, "write_stdin", args, NULL);
+    r = exec_virtual_done("write_stdin", args);
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(strstr(r.output, "Process exited with code 0"));
     nm_tool_result_free(&r);
     ASSERT_NULL(nm_proc_find(sid));
     ASSERT_EQ(nm_proc_count(), 0);
-
-    nm_toolset_free(ts);
 }
 
 /* A body that does not end in a newline is still delivered byte-exactly:
@@ -4812,7 +4817,7 @@ static void test_kill_job_stops_and_reports(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     char *args = exec_args(
-        "printf 'before\\n'; sleep 0.5; printf 'after\\n'; sleep 30", 300);
+        "printf 'before\\n'; sleep 0.1; printf 'after\\n'; sleep 30", 300);
     NmToolResult r = exec_virtual("exec_command", args, 1);
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
@@ -4824,9 +4829,10 @@ static void test_kill_job_stops_and_reports(void)
 
     /* Let it print again, and drain the way the event loop will (P3): the
      * kill report carries the bytes taken since the last report. Wait
-     * for the job's master to go readable (its next line) instead of
-     * sleeping past its `sleep 0.5` — and do NOT take the output here:
-     * the take is kill_job's, and a delta consumed now would be gone. */
+     * for the job's master to go readable (its next line; the child's
+     * own 0.1 s pause is its only delay) — and do NOT take the output
+     * here: the take is kill_job's, and a delta consumed now would be
+     * gone. */
     NmProc *p = nm_proc_find(sid);
     ASSERT_NOT_NULL(p);
     intptr_t h = nm_proc_handle(p);
