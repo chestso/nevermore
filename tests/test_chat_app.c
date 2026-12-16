@@ -26,6 +26,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <dirent.h>
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -624,6 +625,9 @@ static void harness_wire(AppHarness *h, const char *bytes)
  * the graphics ack, with no keyboard-flags reply beside it (so the
  * keyboard tier stays legacy and the image tier is granted). */
 #define TERM_REPLY_KITTY "\033_Gi=31;OK\033\\"
+
+/* A terminal that answers the clipboard-events DECRQM with "set". */
+#define TERM_REPLY_CLIP "\033[?5522;2$y"
 
 /* Settle the startup probe the way a terminal settles it: the reply
  * arrives as INPUT, and the host then ends the probe — nacre arms no
@@ -7636,6 +7640,35 @@ static void test_status_row_pending_image_indicator(void)
 /* The clipboard fetch (clip_ui.h + A5 triggers)                    */
 /* ---------------------------------------------------------------- */
 
+static const char *clip_tmpdir_begin(void)
+{
+    static char d[TEST_SCRATCH_DIR_MAX + 16];
+    snprintf(d, sizeof(d), "%s/cliptmp", test_scratch_dir());
+    if (!test_wipe_tree(d)) {
+        fprintf(stderr, "  setup: cannot wipe %s\n", d);
+        exit(1);
+    }
+    chat_mkdir(d);
+    pin_tmpdir(d);
+    return d;
+}
+
+static int clip_tmp_files(const char *dir)
+{
+    DIR *dp = opendir(dir);
+    if (!dp)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(dp)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        n++;
+    }
+    closedir(dp);
+    return n;
+}
+
 #ifndef _WIN32
 
 typedef enum
@@ -7675,35 +7708,6 @@ static NmConfig *clip_cfg(AppHarness *h, const char *script_path)
         exit(1);
     }
     return cfg;
-}
-
-static const char *clip_tmpdir_begin(void)
-{
-    static char d[TEST_SCRATCH_DIR_MAX + 16];
-    snprintf(d, sizeof(d), "%s/cliptmp", test_scratch_dir());
-    if (!test_wipe_tree(d)) {
-        fprintf(stderr, "  setup: cannot wipe %s\n", d);
-        exit(1);
-    }
-    chat_mkdir(d);
-    pin_tmpdir(d);
-    return d;
-}
-
-static int clip_tmp_files(const char *dir)
-{
-    DIR *dp = opendir(dir);
-    if (!dp)
-        return -1;
-    int n = 0;
-    struct dirent *e;
-    while ((e = readdir(dp)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-            continue;
-        n++;
-    }
-    closedir(dp);
-    return n;
 }
 
 static void clip_fire(AppHarness *h, ClipTrigger how)
@@ -8283,6 +8287,320 @@ static void test_clip_off_disables_every_trigger(void)
 }
 
 #endif /* !_WIN32 */
+
+/* ---------------------------------------------------------------- */
+/* Terminal clipboard paste events (clip_term.h + OSC 5522 wiring)   */
+/* ---------------------------------------------------------------- */
+
+static int clipboard_events_declared(AppHarness *h)
+{
+    DynamicBuffer *b = dynamic_buffer_create(4096);
+    if (!b)
+        return -1;
+    TuiView v = app_view(h, b);
+    dynamic_buffer_destroy(b);
+    return v.clipboard_events;
+}
+
+static TuiClipboardMsg clip_types_msg(const char *types, const char *pw,
+                                      int primary)
+{
+    TuiClipboardMsg m;
+    memset(&m, 0, sizeof(m));
+    m.kind = TUI_CLIP_TYPES;
+    m.data = strdup(types ? types : "");
+    m.len = strlen(m.data);
+    m.pw = pw ? strdup(pw) : NULL;
+    m.primary = primary;
+    return m;
+}
+
+static void clip_term_send(AppHarness *h, TuiClipboardMsg *m)
+{
+    TuiMsg msg = tui_msg_clipboard(m);
+    tui_runtime_send(h->rt, msg);
+    tui_msg_free(&msg);
+    tui_runtime_flush(h->rt);
+}
+
+static void clip_term_types(AppHarness *h, const char *types, const char *pw,
+                            int primary)
+{
+    TuiClipboardMsg m = clip_types_msg(types, pw, primary);
+    clip_term_send(h, &m);
+}
+
+static void clip_term_data(AppHarness *h, const char *mime, const void *bytes,
+                           size_t len)
+{
+    TuiClipboardMsg m;
+    memset(&m, 0, sizeof(m));
+    m.kind = TUI_CLIP_DATA;
+    m.mime = strdup(mime);
+    m.data = malloc(len + 1);
+    if (len)
+        memcpy(m.data, bytes, len);
+    m.data[len] = '\0';
+    m.len = len;
+    clip_term_send(h, &m);
+}
+
+static void clip_term_error(AppHarness *h, const char *status)
+{
+    TuiClipboardMsg m;
+    memset(&m, 0, sizeof(m));
+    m.kind = TUI_CLIP_ERROR;
+    m.data = strdup(status);
+    m.len = strlen(m.data);
+    clip_term_send(h, &m);
+}
+
+static void test_clip_term_view_declaration(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    ASSERT_EQ(clipboard_events_declared(h), 0);
+    harness_probe(h, TERM_REPLY_ALL);
+    ASSERT_EQ(clipboard_events_declared(h), 0);
+    harness_free(h);
+
+    h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = cfg_for(h);
+    ASSERT_NOT_NULL(cfg);
+    ASSERT_EQ(nm_config_runtime_set(cfg, NM_CFG_KEY_TERMINAL_CLIPBOARD, "off"),
+              0);
+    harness_probe(h, TERM_REPLY_CLIP);
+    ASSERT_EQ(clipboard_events_declared(h), 0);
+    harness_free(h);
+    nm_config_free(cfg);
+
+    h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    ASSERT_EQ(clipboard_events_declared(h), 1);
+    harness_free(h);
+}
+
+static void test_clip_term_types_requests_one_type(void)
+{
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    TuiClipboardMsg m = clip_types_msg("image/png text/plain", "P", 0);
+    TuiMsg msg = tui_msg_clipboard(&m);
+    TuiUpdateResult r = nm_chat_app_component(h->app)->update(
+        (TuiModel *)h->app, msg);
+    ASSERT_NOT_NULL(r.cmd);
+    ASSERT_EQ(r.cmd->type, TUI_CMD_CLIPBOARD_READ);
+    ASSERT_STR_EQ(r.cmd->payload.clip_read.mimes, "image/png");
+    ASSERT_STR_EQ(r.cmd->payload.clip_read.password, "P");
+    ASSERT_STR_EQ(r.cmd->payload.clip_read.name, "Paste event");
+    ASSERT_EQ(r.cmd->payload.clip_read.primary, 0);
+    tui_cmd_free(r.cmd);
+    tui_msg_free(&msg);
+    harness_free(h);
+}
+
+static void test_clip_term_image_attaches(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "image/png text/plain", "P", 0);
+    clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "+1 img "));
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: 1 pending") != NULL);
+    harness_free(h);
+}
+
+static void test_clip_term_uri_list_mentions_and_undo(void)
+{
+    clip_tmpdir_begin();
+    char path[TEST_SCRATCH_DIR_MAX + 80], uri[TEST_SCRATCH_DIR_MAX + 120];
+    snprintf(path, sizeof(path), "%s", chat_png_fixture("clip-term-uri.png"));
+    snprintf(uri, sizeof(uri), "%s%s",
+             path[0] == '/' ? "file://" : "file:///", path);
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "text/uri-list", "P", 0);
+    clip_term_data(h, "text/uri-list", uri, strlen(uri));
+    char want[512];
+    snprintf(want, sizeof(want), "@%s ", path);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), want);
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_NONE, 'z', TUI_MOD_CTRL));
+    tui_runtime_flush(h->rt);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    harness_free(h);
+}
+
+static void test_clip_term_text_lands_in_the_prompt(void)
+{
+    clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "text/plain", "P", 0);
+    clip_term_data(h, "text/plain", "hello", 5);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "hello");
+    harness_free(h);
+}
+
+static void test_clip_term_error_is_notice_only(void)
+{
+    clip_tmpdir_begin();
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "one");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    const char *sep = strstr(greq(sc.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep);
+    char *control = strdup(sep + 4);
+    ASSERT_NOT_NULL(control);
+    harness_free(h);
+    chat_server_stop(&sc);
+
+    struct ServerScript sc2;
+    script_init(&sc2, 1);
+    sc2.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h2 = script_harness(&sc2, "ollama:local", "test-model");
+    clip_term_types(h2, "image/png", "P", 0);
+    clip_term_error(h2, "EPERM");
+    ASSERT_TRUE(rec_says(rec(h2),
+                         "clipboard: the terminal refused the read"));
+    harness_submit(h2, "one");
+    ASSERT_EQ(harness_drive(h2, 500), 0);
+    const char *sep2 = strstr(greq(sc2.ts), "\r\n\r\n");
+    ASSERT_NOT_NULL(sep2);
+    ASSERT_TRUE(strcmp(control, sep2 + 4) == 0);
+    free(control);
+    harness_free(h2);
+    chat_server_stop(&sc2);
+}
+
+static void test_clip_term_busy_delivery_is_a_notice(void)
+{
+    clip_tmpdir_begin();
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.paced = 1;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"alpha \"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"beta\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"got it\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h, "hi");
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    for (int i = 0; i < 20; i++) {
+        if (rec_says(rec(h), "alpha"))
+            break;
+        harness_step_once(h);
+    }
+    NmTranscript *t = rec(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    size_t alpha_at = rec_find(t, NM_TR_RUN, "alpha");
+    ASSERT_TRUE(alpha_at != (size_t)-1);
+    char *inflight = strdup(greq(sc.ts));
+    ASSERT_NOT_NULL(inflight);
+
+    clip_term_types(h, "image/png", "P", 0);
+    clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_TRUE(rec_says_role(rec(h), NM_SGR_TOOL,
+                              "image: clipboard.png — PNG 64x32"));
+    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard.png");
+    ASSERT_TRUE(note_at != (size_t)-1);
+    ASSERT_TRUE(alpha_at < note_at);
+    ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 0u);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "+1 img "));
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_TRUE(strcmp(greq(sc.ts), inflight) == 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+
+    harness_enter(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "alpha"));
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "beta"));
+    size_t beta_at = rec_find(rec(h), NM_TR_RUN, "beta");
+    ASSERT_TRUE(beta_at != (size_t)-1);
+    ASSERT_TRUE(beta_at > note_at);
+
+    harness_enter(h);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 2);
+    ASSERT_EQ(count_substr(greq(sc.ts), "\"type\":\"image_url\""), 1);
+    free(inflight);
+    harness_free(h);
+    chat_server_stop(&sc);
+}
+
+static void test_clip_term_stale_result_dropped(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "image/png", "P", 0);
+    harness_submit(h, "/new");
+    clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
+    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "+1 img "));
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    harness_free(h);
+}
+
+static void test_clip_term_escape_cancels_wait(void)
+{
+    clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "text/plain", "P", 0);
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
+    clip_term_data(h, "text/plain", "hello", 5);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+
+    /* Ctrl+C takes the same rung. */
+    clip_term_types(h, "text/plain", "P", 0);
+    tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
+    clip_term_data(h, "text/plain", "hello", 5);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+    harness_free(h);
+}
+
+static void test_clip_term_timeout(void)
+{
+    clip_tmpdir_begin();
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    harness_probe(h, TERM_REPLY_CLIP);
+    clip_term_types(h, "image/png", "P", 0);
+    nm_test_clock_advance_ms(6000);
+    nm_chat_app_tick(h->app);
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(rec_says(rec(h), "clipboard: timed out"));
+    clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
+    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    harness_free(h);
+}
 
 static void test_image_command_attaches_lists_and_drops(void)
 {
@@ -12116,6 +12434,16 @@ int main(int argc, char **argv)
     RUN_TEST(test_clip_stale_result_is_dropped);
     RUN_TEST(test_clip_off_disables_every_trigger);
 #endif
+    RUN_TEST(test_clip_term_view_declaration);
+    RUN_TEST(test_clip_term_types_requests_one_type);
+    RUN_TEST(test_clip_term_image_attaches);
+    RUN_TEST(test_clip_term_uri_list_mentions_and_undo);
+    RUN_TEST(test_clip_term_text_lands_in_the_prompt);
+    RUN_TEST(test_clip_term_error_is_notice_only);
+    RUN_TEST(test_clip_term_busy_delivery_is_a_notice);
+    RUN_TEST(test_clip_term_stale_result_dropped);
+    RUN_TEST(test_clip_term_escape_cancels_wait);
+    RUN_TEST(test_clip_term_timeout);
     RUN_TEST(test_image_command_refusals);
     RUN_TEST(test_image_subcommands_are_whole_words);
     RUN_TEST(test_img_submit_sends_parts_and_echoes);

@@ -901,7 +901,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_KEEPALIVE_IDLE);
     ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_TOOL_TIMEOUT);
     ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_CLIPBOARD_IMAGE_CMD);
-    ASSERT_NULL(nm_config_key_at(30));
+    ASSERT_STR_EQ(nm_config_key_at(30), NM_CFG_KEY_TERMINAL_CLIPBOARD);
+    ASSERT_NULL(nm_config_key_at(31));
     /* Every key owns its user-facing words: a desc (one line, present
      * for every key) and a vals grammar that restates the
      * normalize_value branch that enforces it. A new key appended to
@@ -967,6 +968,12 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD), "auto");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_CLIPBOARD_IMAGE_CMD),
                   "NEVERMORE_CLIPBOARD_IMAGE_CMD");
+    ASSERT_NOT_NULL(nm_config_key_desc(NM_CFG_KEY_TERMINAL_CLIPBOARD));
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TERMINAL_CLIPBOARD),
+                  "auto|off");
+    ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_TERMINAL_CLIPBOARD), "auto");
+    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TERMINAL_CLIPBOARD),
+                  "NEVERMORE_TERMINAL_CLIPBOARD");
     /* The model is not a key: no plain spelling, no env name of its own
      * (the run-level override's spelling is NM_ENV_MODEL). */
     ASSERT_NULL(nm_config_env_name(NM_CFG_KEY_MODEL));

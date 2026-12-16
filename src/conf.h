@@ -256,6 +256,11 @@ extern "C" {
  * Free-form string, any non-empty value. Env spelling:
  * NEVERMORE_CLIPBOARD_IMAGE_CMD. */
 #define NM_CFG_KEY_CLIPBOARD_IMAGE_CMD "clipboard_image_cmd"
+/* Whether the terminal's OSC 5522 paste events are used when the
+ * capability probe reports support: `auto` (the default) follows the
+ * probe answer, `off` disables the mode (bracketed paste stays as it
+ * is). Env spelling: NEVERMORE_TERMINAL_CLIPBOARD. */
+#define NM_CFG_KEY_TERMINAL_CLIPBOARD "terminal_clipboard"
 /* write_stdin's EMPTY-POLL ceiling, in ms: a pure background poll
  * (write_stdin with no input) waits 5 s up to this. Codex's shape
  * splits the write_stdin window by mode — a non-empty write caps at
