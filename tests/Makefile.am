@@ -619,6 +619,7 @@ if !CROSS_WINDOWS
 TESTS += e2e_portty/e2e_turn.sh
 TESTS += e2e_portty/e2e_shell.sh
 TESTS += e2e_portty/e2e_drop.sh
+TESTS += e2e_portty/e2e_clip_term.sh
 endif
 
 # Build the test binaries WITHOUT running them. CI uses this in the
@@ -691,7 +692,9 @@ EXTRA_DIST = test_helpers.h test_net_helpers.h test_keepalive_pin.h fake_clock.h
     e2e_portty/e2e_turn.sh e2e_portty/turn.script \
     e2e_portty/e2e_shell.sh e2e_portty/shell.script \
     e2e_portty/e2e_drop.sh e2e_portty/drop.script \
-    e2e_portty/drop.setup.sh
+    e2e_portty/drop.setup.sh \
+    e2e_portty/e2e_clip_term.sh e2e_portty/clip_term.script \
+    e2e_portty/clip_term.setup.sh
 
 # The watchdog appends START/END pairs to test-progress.log by default
 # (a hang is diagnosable from CI artifacts). It is a generated file;

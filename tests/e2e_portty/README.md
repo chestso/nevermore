@@ -6,6 +6,7 @@ drives the **built binary** through coffer's `coffer` CLI (a headless
 PTY inspector: spawn a child on a PTY, pipe its output through coffer's
 VT engine, assert on the rendered grid) with `tools/fake-ollama` as the
 canned provider — startup, a turn end to end, the transcript's bytes,
+a `!` shell run, a dropped file list, terminal clipboard paste events,
 and a clean exit, all through a real terminal.
 
 The scenarios live in `*.script` (the coffer CLI's script vocabulary);
@@ -49,7 +50,9 @@ visible — the first thing worth seeing when the grid lies.
    readiness before the app starts.
 4. **The scenario**: `coffer -r 28 -c 90 -w 0 -f <scenario>.script
    -o <raw> -- <binary> -p ollama:local -m fake:1b`. `-w 0` because the
-   scenario's first `wait-for` is the startup gate.
+   scenario's first `wait-for` is the startup gate. Arguments after the
+   canned scenario name go to coffer before `--` (with `@SANDBOX@`
+   expanded too), which is how `clip_term` supplies `--clipboard`.
 5. **One wire-level pin**: the raw PTY capture must contain the focused
    prompt's pink (`38;2;255;121;198`). Everything else asserts on
    coffer's parse of the grid; this one proves the transcript's _bytes_
@@ -65,6 +68,7 @@ or the runner. The driver skips, naming the reason, when:
 | `python3`                     | `python3 not found (fake-ollama is the canned provider)` |
 | `coffer` on `PATH`            | `coffer not installed (coffer's PTY inspector CLI)`      |
 | `--help-spec` lacks a command | `coffer has no 'wait-for' command (rebuild coffer)`      |
+| `--help-spec` lacks `paste-event` | `coffer has no 'paste-event' command (rebuild coffer)` |
 | the built binary              | `nevermore binary not built at <path> (run make)`        |
 
 The inspector is a coffer tool, not a nevermore one: `linux.yml` and
@@ -79,11 +83,12 @@ execs (default: `coffer` from `PATH`).
 Scope first: this set is BASIC SMOKE plus the debugging rig, deliberately
 not everything. A scenario earns its place only by proving what no unit test
 can — the BUILT binary's bytes through a real terminal (a turn end to end, a
-`!` run, a dropped file list arriving as `@path` mentions). Everything else
-stays where the unit tests own it: grid and reflow facts are nacre's, and the
-colour tiers, the tool-round phases, the web-search semantics and the codec
-bytes are nevermore's own pins. Three scenarios ship; no fourth is owed unless
-that built-binary-through-a-terminal question appears again.
+`!` run, a dropped file list arriving as `@path` mentions, an OSC 5522 paste
+event attaching an image and pasting text). Everything else stays where the
+unit tests own it: grid and reflow facts are nacre's, and the colour tiers,
+the tool-round phases, the web-search semantics and the codec bytes are
+nevermore's own pins. Four scenarios ship; no fifth is owed unless that
+built-binary-through-a-terminal question appears again.
 
 Add `<name>.script` (the CLI's vocabulary: `wait-for`, `send`,
 `raw`, `assert-contains`, `assert-not-contains`, `await-exit`,
@@ -119,3 +124,6 @@ Two rules that come from the app, not from the inspector:
 | `e2e_drop.sh`   | scenario 3's `TESTS` entry                     |
 | `drop.script`   | scenario 3: dropped paths become mentions, quit |
 | `drop.setup.sh` | scenario 3's fixture tree (`@SANDBOX@/dropfx`) |
+| `e2e_clip_term.sh` | scenario 4's `TESTS` entry                  |
+| `clip_term.script` | scenario 4: paste event attaches image, pastes text |
+| `clip_term.setup.sh` | scenario 4's fixtures (`@SANDBOX@/clip.{png,txt}`) |
