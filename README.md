@@ -318,6 +318,11 @@ variable says so with an `_MS` suffix.
 - `shell_mode` (default on): typing `!` at the start of an empty prompt runs the
   line as a shell command (see `!` shell mode above); off makes `!` an ordinary
   character
+- `clipboard_image_cmd` (default `auto`): the clipboard reader behind Ctrl+V,
+  Alt+V and `/image paste`; `auto` picks the host's helper (`wl-paste`, `xclip`,
+  `osascript` or `powershell`), `off` disables the feature, and anything else
+  is a command writing the result to `$NM_CLIP_OUT` and exiting 0 (image), 4
+  (text), 3 (nothing) or 127 (helper missing)
 - `kbd` (default `auto`): kitty keyboard protocol: `auto` (after the terminal
   proves it), `on`, `off`
 - `color` (default `auto`): `auto`, `16` (ANSI palette) or `rgb` (24-bit);

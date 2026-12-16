@@ -68,6 +68,7 @@
 #include "columns.h"
 #include "markdown.h"
 #include "markdown_render.h"
+#include "clip_ui.h"
 #include "drop.h"
 #include "image.h"
 #include "mention_source.h"
@@ -182,6 +183,12 @@ struct NmChatApp
      * this file gives it the post, the echo, the shell request and the
      * clock, and nothing that reaches the session (D9/R2). */
     NmShellUi *shell;
+
+    /* The clipboard fetch (clip_ui.h): one hidden job, its temp file and
+     * the result notices. The app gives it the workdir, the resolved
+     * clipboard_image_cmd, the note sink and the attach/paste callbacks;
+     * it is not part of app_busy (D6). */
+    NmClipUi *clip;
 
     /* The status row (spinner glyph + context gauge + separator rule +
      * the right-aligned identity block): nacre's statusline component,
@@ -393,6 +400,12 @@ static void show_models_popup(NmChatApp *app, NmListSource *s,
  * submit path and the agent's state ladder. */
 static void echo_and_clear(NmChatApp *app, const char *text);
 static int app_busy(const NmChatApp *app);
+/* The bracketed-paste entry: the runtime's paste message, or a plain
+ * buffer from the clipboard text fallback. Defined with the paste
+ * classifier below; the clip host's text callback calls it. */
+static void paste_text(NmChatApp *app, const char *text, size_t len,
+                       TuiMsg *orig);
+static void clip_trigger(NmChatApp *app, NmClipMode mode);
 
 /* ---------------------------------------------------------------- */
 /* Transcript writers (nacre's streaming IR owns the committed rows;
@@ -1431,6 +1444,97 @@ static void image_attach(NmChatApp *app, const char *arg)
     attach_done(app, id, path, 0);
 }
 
+/* ---- the clipboard fetch (clip_ui.h) ----------------------------- */
+
+/* The clipboard_image_cmd key, resolved at the point of use so /config
+ * changes the next trigger's behaviour. */
+static const char *clip_override_cmd(void *ud)
+{
+    NmChatApp *app = ud;
+    if (!app || !app->cfg)
+        return NULL;
+    return nm_config_resolve(app->cfg, NM_CFG_KEY_CLIPBOARD_IMAGE_CMD, NULL);
+}
+
+/* A clip note: a notice when the turn is busy (closes the live run),
+ * a role line at idle; error-ish kinds are red. */
+static void clip_note_cb(void *ud, int kind, const char *fmt, ...)
+{
+    NmChatApp *app = ud;
+    if (!app)
+        return;
+    char body[SYS_LINE_BUF];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof(body), fmt, ap);
+    va_end(ap);
+    NmSgrRole role = kind == NM_CLIP_NOTE_ERROR ? NM_SGR_ERROR : NM_SGR_TOOL;
+    if (app_busy(app))
+        sys_notice(app, role, body);
+    else
+        sys_role(app, role, "%s", body);
+}
+
+static const char *clip_workdir(void *ud)
+{
+    (void)ud;
+    return NULL;
+}
+
+/* The fetched image is attached under the fixed display name
+ * "clipboard.png" (the temp path is meaningless to the model and is
+ * unlinked right after the callback returns). Busy attaches arm the
+ * next message and name themselves with a notice (D5). */
+static void clip_image_cb(void *ud, const char *path)
+{
+    NmChatApp *app = ud;
+    if (!app || !path)
+        return;
+    char reason[64];
+    long id = nm_agent_attach_image_named(app->agent, path, "clipboard.png",
+                                          reason, sizeof(reason));
+    if (id < 0) {
+        char body[SYS_LINE_BUF];
+        snprintf(body, sizeof(body),
+                 "image: clipboard.png — not attached: %s", reason);
+        if (app_busy(app))
+            sys_notice(app, NM_SGR_ERROR, body);
+        else
+            sys_role(app, NM_SGR_ERROR, "%s", body);
+        return;
+    }
+    attach_done(app, id, "clipboard.png", app_busy(app));
+}
+
+/* The fetched text feeds the same paste path as a terminal paste (D1):
+ * classifier first, then one edit. The mention/shell declarations are
+ * re-derived here because this event did not come through update(). */
+static void clip_text_cb(void *ud, char *bytes, size_t len)
+{
+    NmChatApp *app = ud;
+    if (!app) {
+        free(bytes);
+        return;
+    }
+    paste_text(app, bytes, len, NULL);
+    nm_mention_ui_sync(app->mention);
+    nm_shell_ui_sync(app->shell);
+    free(bytes);
+}
+
+static void clip_trigger(NmChatApp *app, NmClipMode mode)
+{
+    if (!app || !app->clip)
+        return;
+    const char *cmd = clip_override_cmd(app);
+    if (cmd && strcmp(cmd, "off") == 0) {
+        clip_note_cb(app, NM_CLIP_NOTE_DIM,
+                     "clipboard: disabled (clipboard_image_cmd = off)");
+        return;
+    }
+    nm_clip_ui_start(app->clip, mode);
+}
+
 /* /image -<n>: drop pending attachment n — the number bare /image
  * prints. */
 static void image_drop(NmChatApp *app, const char *arg)
@@ -1559,6 +1663,11 @@ static void image_command(NmChatApp *app, const char *arg)
     if (strncmp(p, "save", 4) == 0 &&
         (p[4] == '\0' || p[4] == ' ' || p[4] == '\t')) {
         image_save(app, p + 4);
+        return;
+    }
+    if (strncmp(p, "paste", 5) == 0 &&
+        (p[5] == '\0' || p[5] == ' ' || p[5] == '\t')) {
+        clip_trigger(app, NM_CLIP_IMAGE_ONLY);
         return;
     }
     if (*p == '-') {
@@ -2058,6 +2167,21 @@ NmChatApp *nm_chat_app_new(const char *provider_name, const char *model)
     app->shell = nm_shell_ui_new(&shell_host);
     if (!app->shell)
         goto oom;
+
+    /* The clipboard fetch, next to the shell run: its host is the
+     * workdir, the resolved key, the note sink and the attach/paste
+     * callbacks — no session handle, no transcript writer. */
+    NmClipUiHost clip_host = {
+        .workdir = clip_workdir,
+        .override_cmd = clip_override_cmd,
+        .note = clip_note_cb,
+        .image = clip_image_cb,
+        .text = clip_text_cb,
+        .ud = app,
+    };
+    app->clip = nm_clip_ui_new(&clip_host);
+    if (!app->clip)
+        goto oom;
     /* The tier-dependent colors: applied here for the first paint and
      * RE-applied by apply_chrome_colors once the probe answers. The
      * runtime does not exist yet at construction, so color_depth() reads
@@ -2101,6 +2225,7 @@ void nm_chat_app_free(NmChatApp *app)
      * dies here, before the input it reads (and before nm_proc_close_all
      * below, which would free the job under it). */
     nm_shell_ui_free(app->shell);
+    nm_clip_ui_free(app->clip);
     tui_textinput_free(app->input);
     tui_list_popup_free(app->popup);
     tui_statusline_free(app->status);
@@ -2430,6 +2555,10 @@ void nm_chat_app_external_ready(NmChatApp *app, intptr_t handle,
         nm_shell_ui_ready(app->shell);
         return;
     }
+    if (nm_clip_ui_owns_handle(app->clip, handle)) {
+        nm_clip_ui_ready(app->clip);
+        return;
+    }
     NmProc *p = nm_proc_by_handle(handle);
     if (p)
         nm_proc_drain(p);
@@ -2609,6 +2738,21 @@ static void timer_shell_fire(NmChatApp *app)
     nm_shell_ui_tick(app->shell);
 }
 
+/* The clipboard fetch's 5 s timeout (and its reap poll), on the same
+ * monotonic origin as the module's own clock. */
+static int timer_clip_ms(NmChatApp *app)
+{
+    uint64_t deadline = nm_clip_ui_deadline(app->clip);
+    if (!deadline)
+        return -1;
+    return nm_until_ms((double)deadline / 1000.0);
+}
+
+static void timer_clip_fire(NmChatApp *app)
+{
+    nm_clip_ui_tick(app->clip);
+}
+
 /* The spinner's own frame clock: one frame per style period, measured
  * from the frame that was actually shown. A tick fired for another
  * entry (or an early wake) leaves it alone. */
@@ -2629,6 +2773,7 @@ static const NmAppTimer k_app_timers[] = {
     { timer_credits_fetch_ms, timer_credits_fetch_fire },
     { timer_credits_refresh_ms, timer_credits_refresh_fire },
     { timer_shell_ms, timer_shell_fire },
+    { timer_clip_ms, timer_clip_fire },
     { timer_spinner_ms, timer_spinner_fire },
 };
 
@@ -2972,6 +3117,7 @@ static void print_help(NmChatApp *app)
                   "  /image save [n] [path]\n"
                   "                     write image n (default: the newest)\n"
                   "                     to a file (default: nevermore-image-<n>)\n"
+                  "  /image paste       attach the clipboard's image\n"
                   "  /new               a fresh chat on the same provider and\n"
                   "                     model (the transcript starts over;\n"
                   "                     /session save keeps the old one)\n"
@@ -3882,6 +4028,7 @@ static size_t chat_boundary(NmChatApp *app)
 {
     size_t dropped = app->n_pending;
     pending_clear(app);
+    nm_clip_ui_cancel_stale(app->clip);
     app->image_hint_shown = 0; /* the hint is chat-scoped, like the ids */
     nm_transcript_reset(app->record);
     send_msg(app, tui_msg_transcript_clear());
@@ -5980,14 +6127,19 @@ static int app_busy(const NmChatApp *app)
     return st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL;
 }
 
-/* Interrupt (Ctrl+C): a shell command, then busy -> cancel the turn;
- * idle with text -> abort the edit; idle empty -> quit. */
+/* Interrupt (Ctrl+C): a shell command, then a clipboard fetch, then
+ * busy -> cancel the turn; idle with text -> abort the edit; idle empty
+ * -> quit. */
 static TuiCmd *chat_interrupt(NmChatApp *app)
 {
     /* The shell comes FIRST (D7): it is the thing the user is looking
      * at, and Ctrl+C while a command runs must never quit. */
     if (nm_shell_ui_running(app->shell)) {
         nm_shell_ui_interrupt(app->shell);
+        return NULL;
+    }
+    if (nm_clip_ui_running(app->clip)) {
+        nm_clip_ui_interrupt(app->clip);
         return NULL;
     }
     NmAgentState st = nm_agent_state(app->agent);
@@ -6026,20 +6178,27 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
     int busy = app_busy(app);
 
     /* Escape interrupts — the second interrupt key, next to Ctrl+C — and
-     * NOTHING else: it stops the shell command (D7), or cancels the round
-     * (the stream, or the running tool, so the agent walks back to IDLE
-     * and the next prompt can be typed), but never aborts the edit and
-     * never quits. At an idle armed prompt it is inert: the line stays.
+     * NOTHING else: it stops the shell command (D7), then a clipboard
+     * fetch (D6, at idle too), or cancels the round (the stream, or the
+     * running tool, so the agent walks back to IDLE and the next prompt
+     * can be typed), but never aborts the edit and never quits. At an
+     * idle prompt with nothing running it is inert: the line stays.
      * The popup above keeps its own Escape (close the popup), and a
      * release is not a press: a kitty terminal that reports event types
      * would otherwise cancel on the key's release. */
-    if (key->key == TUI_KEY_ESCAPE && key->action == TUI_KEY_ACTION_PRESS &&
-        busy) {
-        if (nm_shell_ui_running(app->shell))
+    if (key->key == TUI_KEY_ESCAPE && key->action == TUI_KEY_ACTION_PRESS) {
+        if (nm_shell_ui_running(app->shell)) {
             nm_shell_ui_interrupt(app->shell);
-        else
+            return;
+        }
+        if (nm_clip_ui_running(app->clip)) {
+            nm_clip_ui_interrupt(app->clip);
+            return;
+        }
+        if (busy) {
             nm_agent_cancel(app->agent); /* on_state(IDLE) prints the marker */
-        return;
+            return;
+        }
     }
 
     if (key->key == TUI_KEY_ENTER && !(key->mods & TUI_MOD_SHIFT)) {
@@ -6062,6 +6221,17 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
     if (key->key == TUI_KEY_TAB && !(key->mods & TUI_MOD_SHIFT)) {
         if (nm_mention_ui_reenter(app->mention))
             return;
+    }
+
+    /* Ctrl+V / Alt+V are the APP's before nacre's: nacre binds
+     * Ctrl+Shift+V, Cmd+V and Shift+Insert to CLIP_PASTE_REQUEST, never
+     * plain Ctrl+V or Alt+V. A press only (a kitty terminal reports the
+     * release too) and no other modifier. */
+    if (key->key == TUI_KEY_NONE && key->action == TUI_KEY_ACTION_PRESS &&
+        (key->rune == 'v' || key->rune == 'V') &&
+        (key->mods == TUI_MOD_CTRL || key->mods == TUI_MOD_ALT)) {
+        clip_trigger(app, NM_CLIP_IMAGE_OR_TEXT);
+        return;
     }
 
     /* The shell mode's one keystroke reading (`!` on an empty buffer, an
@@ -6138,9 +6308,18 @@ static void paste_text(NmChatApp *app, const char *text, size_t len,
 {
     TuiMsg built;
     int built_owned = 0;
+    int real_paste = orig != NULL;
 
     if (!text)
         len = 0;
+    /* An empty bracketed paste is only ever an image attempt (D1): the
+     * terminal already pasted any text it had. The clipboard text
+     * fallback calls with orig == NULL, so its own empty result is not
+     * mistaken for one. */
+    if (len == 0 && real_paste) {
+        clip_trigger(app, NM_CLIP_IMAGE_ONLY);
+        return;
+    }
     if (!orig) {
         char *copy = malloc(len + 1);
         if (!copy)
