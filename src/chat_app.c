@@ -6423,7 +6423,8 @@ static TuiSegment status_segment(const char *text, TuiSegmentAlign align,
 
 /* DECLARE the status row from the app's live state, before every
  * tui_textinput_view. The row, in declaration order: [spinner glyph]
- * [context gauge] [effort] [separator rule] [identity].
+ * [shell] [context gauge] [effort] [pending images] [credit cells]
+ * [separator rule] [identity].
  *
  * nacre owns the columns and the app owns the content, so the "what gives
  * when the row is narrow" ladder is a DECLARATION, not app arithmetic:
@@ -6475,14 +6476,16 @@ static void compose_status(NmChatApp *app)
      * would dangle by the time the row is declared. */
     NmCreditCell cells[NM_CREDIT_CELLS_MAX];
 
-    /* glyph + shell + 3 gauge fields + effort + 3 credit cells + rule +
-     * identity */
-    TuiSegment segs[12];
+    /* glyph + shell + 3 gauge fields + effort + pending images + 3
+     * credit cells + rule + identity = 12, with one spare */
+    TuiSegment segs[13];
     size_t n = 0;
     char glyph_text[16];
     char shell_text[8];
     char effort_text[32];
+    char pending_text[32];
     shell_text[0] = '\0';
+    pending_text[0] = '\0';
     if (frame->glyph) {
         /* The dark phase of a blink keeps the column: the segment is
          * declared as spaces rather than dropped, or the gauge behind it
@@ -6543,6 +6546,18 @@ static void compose_status(NmChatApp *app)
         effort_set ? nm_color_status_identity(color_depth(app))
                    : nm_color_gauge(color_depth(app)));
 
+    /* The pending-attachment indicator: ASCII `+N img `, declared only
+     * when something is armed, right after the effort and before the
+     * credit cells. Fixed chrome (priority 0), in the gauge-output
+     * colour (the armed state is the user's own, like the output count). */
+    if (app->n_pending > 0) {
+        snprintf(pending_text, sizeof(pending_text), "+%zu img ",
+                 app->n_pending);
+        segs[n++] = status_segment(
+            pending_text, TUI_SEGMENT_LEFT, 0, 0, 0,
+            nm_color_gauge_output(color_depth(app)));
+    }
+
     /* The credit cluster is ONE SEGMENT PER CELL, so each cell carries
      * its own pressure colour. The cells are ADMITTED here, by rank,
      * against the columns that are left, and declared FIXED (priority 0):
@@ -6572,6 +6587,8 @@ static void compose_status(NmChatApp *app)
         if (g.rate[0])
             fixed += tui_utf8_display_width(g.rate);
         fixed += tui_utf8_display_width(effort_text);
+        if (pending_text[0])
+            fixed += tui_utf8_display_width(pending_text);
         int avail = (app->term_w > 0 ? app->term_w : 80) - fixed;
 
         /* Admission runs in RANK order and STOPS at the first cell that

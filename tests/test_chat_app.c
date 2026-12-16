@@ -7527,6 +7527,81 @@ static void chat_img_cmd(AppHarness *h, const char *path)
     harness_submit(h, cmd);
 }
 
+/* D2: the pending-attachment indicator joins the status row as ASCII
+ * `+N img `, declared only when N > 0, right after the effort and
+ * before the credit cells, FIXED and in the gauge-output colour. Its
+ * width is in the credit-cell admission's fixed sum, so the cells still
+ * fit at 80 and 40 columns and the row stays exactly the terminal width. */
+static void test_status_row_pending_image_indicator(void)
+{
+    nm_credits_reset();
+    AppHarness *h = harness_new("opencode:go", "vendor/some-model-identifier",
+                                NULL);
+    NmCredits *cr = nm_credits_get(NM_PROVIDER_OPENCODE);
+    const NmCreditWindow win[3] = { NM_CREDIT_ROLLING_5H, NM_CREDIT_WEEK,
+                                    NM_CREDIT_PERIOD };
+    const double left[3] = { 100.0, 74.0, 37.0 };
+    for (int i = 0; i < 3; i++) {
+        cr->brackets[i].unit = NM_CREDIT_PERCENT;
+        cr->brackets[i].window = win[i];
+        cr->brackets[i].kind = NM_CREDIT_LEFT;
+        cr->brackets[i].state = NM_CREDIT_KNOWN;
+        cr->brackets[i].value = left[i];
+        cr->brackets[i].limit = 100.0;
+    }
+    const char *path = chat_png_fixture("status-img.png");
+
+    /* Zero pending: the indicator is not declared at all. */
+    (void)render_frame(h);
+    ASSERT_EQ(status_index(h, "img"), -1);
+    ASSERT_FALSE(status_has(h, "+0 img "));
+    ASSERT_TRUE(status_has(h, "5h"));
+    ASSERT_EQ(status_cols(h), 80);
+
+    /* Two pending: `+2 img ` lands after the effort and before the
+     * credit cells, fixed and in the gauge-output colour. */
+    chat_img_cmd(h, path);
+    chat_img_cmd(h, path);
+    (void)render_frame(h);
+    TuiColor out_c = nm_color_gauge_output(NM_COLOR_16);
+    ASSERT_TRUE(status_has_in(h, "+2 img ", out_c));
+    ASSERT_FALSE(status_has(h, "+0 img "));
+    int effort_at = status_index(h, "\xe2\x9c\xa7- ");
+    int pending_at = status_index(h, "+2 img ");
+    int credit_at = status_index(h, "5h");
+    ASSERT_TRUE(effort_at >= 0);
+    ASSERT_TRUE(pending_at > effort_at);
+    ASSERT_TRUE(credit_at > pending_at);
+    const TuiSegment *seg = status_seg_find(h, "+2 img ");
+    ASSERT_NOT_NULL(seg);
+    ASSERT_EQ(seg->priority, 0);
+    ASSERT_EQ(seg->min_cols, 0);
+    ASSERT_EQ(seg->pad_left, 0);
+    ASSERT_EQ(status_cols(h), 80);
+
+    /* 40 columns: the indicator's width is counted before admission, so
+     * all three credit cells still fit and the row is exactly 40. */
+    tui_runtime_send(h->rt, tui_msg_window_size(40, 24));
+    tui_runtime_flush(h->rt);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "+2 img ", out_c));
+    ASSERT_TRUE(status_has(h, "5h"));
+    ASSERT_TRUE(status_has(h, "74%\xc2\xb7w"));
+    ASSERT_TRUE(status_has(h, "37%\xc2\xb7mo"));
+    ASSERT_EQ(status_cols(h), 40);
+
+    /* Back to 80: still exact and complete. */
+    tui_runtime_send(h->rt, tui_msg_window_size(80, 24));
+    tui_runtime_flush(h->rt);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has_in(h, "+2 img ", out_c));
+    ASSERT_TRUE(status_has(h, "5h"));
+    ASSERT_EQ(status_cols(h), 80);
+
+    harness_free(h);
+    nm_credits_reset();
+}
+
 static void test_image_command_attaches_lists_and_drops(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
@@ -11262,6 +11337,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_table_blank_line_renders);
     RUN_TEST(test_table_then_fence_keeps_wire_order);
     RUN_TEST(test_image_command_attaches_lists_and_drops);
+    RUN_TEST(test_status_row_pending_image_indicator);
     RUN_TEST(test_image_command_refusals);
     RUN_TEST(test_image_subcommands_are_whole_words);
     RUN_TEST(test_img_submit_sends_parts_and_echoes);
