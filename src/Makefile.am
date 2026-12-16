@@ -54,6 +54,7 @@ EXTRA_DIST = \
     credit.h \
     connection_layout.h \
     context.h \
+    drop.h \
     history.h \
     identity.h \
     json.h \
@@ -209,6 +210,8 @@ nevermore_SOURCES = \
     image_codec.h \
     image_codec.c \
     image.c \
+    drop.h \
+    drop.c \
     mention.h \
     mention.c \
     mention_source.h \
