@@ -933,6 +933,34 @@ static void test_session_attach_image(void)
     nm_session_free(s);
 }
 
+/* A caller-supplied display name replaces the path's basename in the
+ * alt and the ATTACH marker (the clipboard path's temp file is named
+ * "clipboard.png"). */
+static void test_session_attach_image_named(void)
+{
+    char path[128];
+    t_path(path, sizeof(path), "named.png");
+    t_write(path, T_PNG, sizeof(T_PNG));
+
+    NmSession *s = nm_session_new("sys");
+    ASSERT_NOT_NULL(s);
+    char reason[64];
+
+    long id = nm_session_attach_image_named(s, path, "clipboard.png", reason,
+                                            sizeof(reason));
+    ASSERT_EQ(id, 0);
+    ASSERT_STR_EQ(reason, "");
+    const NmImage *img = nm_session_image(s, 0);
+    ASSERT_NOT_NULL(img);
+    ASSERT_STR_EQ(img->alt, "clipboard.png");
+    ASSERT_STR_EQ(img->marker_text,
+                  "[image clipboard.png — PNG 64x32, 24 B — attached earlier, "
+                  "not repeated]");
+
+    remove(path);
+    nm_session_free(s);
+}
+
 static void test_session_attach_refusals(void)
 {
     NmSession *s = nm_session_new(NULL);
@@ -1501,6 +1529,7 @@ int main(void)
     RUN_TEST(test_session_load_refusals);
     RUN_TEST(test_session_save_heading_is_one_line);
     RUN_TEST(test_session_attach_image);
+    RUN_TEST(test_session_attach_image_named);
     RUN_TEST(test_session_attach_refusals);
     RUN_TEST(test_session_attach_image_bytes);
     RUN_TEST(test_session_append_user_images);

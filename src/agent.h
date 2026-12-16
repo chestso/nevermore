@@ -469,6 +469,13 @@ int nm_agent_note_mentions(NmAgent *a, const NmMentionRef *refs, size_t n);
 long nm_agent_attach_image(NmAgent *a, const char *path, char *reason,
                            size_t reason_cap);
 
+/* The same attach with a caller-supplied display name for the image's
+ * `alt` and ATTACH marker (the clipboard path names its temp file
+ * "clipboard.png"); NULL/empty keeps the path's basename. */
+long nm_agent_attach_image_named(NmAgent *a, const char *path,
+                                 const char *name, char *reason,
+                                 size_t reason_cap);
+
 /* Attached image's captured facts (see nm_agent_image). The count is
  * what the /model warning needs (a text-only model on a conversation
  * that already carries images). */
