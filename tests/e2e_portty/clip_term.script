@@ -1,0 +1,45 @@
+# Scenario 4 — the terminal's own paste event (OSC 5522) attaches an
+# image and pastes text through a real PTY (see ../e2e-driver.sh).
+#
+# The clipboard host is coffer's: the wrapper passes
+# --clipboard image/png=@SANDBOX@/clip.png plus
+# --clipboard-primary text/plain=@SANDBOX@/clip.txt. `paste-event`
+# sends the clipboard's event (the image); `paste-event primary` sends
+# the primary selection's (the text).
+#
+# Budgets are explicit and their sum stays well under the watchdog's
+# 60 s: 10 + 5 + 5 + 1 + 5 + 1 + 5 + 1 + 1 + 1 + 1 + 8 + slack.
+
+wait-for "ollama:local" 10
+wait-for "fake:1b" 5
+wait-for "❯" 5
+
+# The startup terminal-profile probe is one round trip; a paste event
+# before it answers finds the mode off and is ignored.
+wait 1
+paste-event
+wait-for "image: clipboard.png" 5
+
+# Nothing was submitted: the attachment is still pending (the status
+# row's +1 img) and the canned model never answered a turn.
+wait 1
+assert-contains "+1 img"
+assert-not-contains "Let me line up the regions"
+
+# The primary selection carries text/plain; the same paste event path
+# lands it in the prompt as an input edit.
+paste-event primary
+wait-for "hello from clipboard" 5
+
+# Ctrl+C aborts the armed edit, then /quit.
+send "\x03"
+wait 1
+send "/quit"
+wait 1
+send "\r"
+wait 1
+send "\r"
+await-exit 8
+assert-exit 0
+
+render
