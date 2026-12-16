@@ -26,6 +26,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h> /* MultiByteToWideChar / _wfopen for UTF-8 test paths */
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -1089,7 +1090,18 @@ static int cfg_file_present(const char *path)
 
 static void write_file_at(const char *path, const char *content)
 {
+#ifdef _WIN32
+    /* fopen() decodes its path in the ANSI code page, so a UTF-8 fixture
+     * such as café.txt lands under a mojibake name (or fails outright).
+     * The test (and the product's wide mention lookup) work in UTF-8;
+     * convert at the boundary. */
+    wchar_t wpath[1024];
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath,
+                                (int)(sizeof(wpath) / sizeof(wpath[0])));
+    FILE *f = n > 0 ? _wfopen(wpath, L"wb") : NULL;
+#else
     FILE *f = fopen(path, "wb");
+#endif
     if (!f) {
         fprintf(stderr, "  setup: cannot write %s\n", path);
         return;
