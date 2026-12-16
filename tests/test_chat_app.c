@@ -58,6 +58,7 @@
 #include "reminder.h"
 #include "authinfo.h"
 #include "colors.h"
+#include "clip_image.h"
 #include "image_bytes.h"
 #include "proc.h"
 #include "fake_clock.h"            /* nm_test_clock_advance_ms (virtual deadlines) */
@@ -7702,6 +7703,17 @@ static void clip_script_write(char *path, size_t cap, const char *name,
     fclose(f);
 }
 
+/* The install hint is host- and environment-specific (Wayland, X11,
+ * macOS, WSL, Windows). The app prints what clip_image declares for the
+ * real environment; tests/test_clip_image.c owns every leg's exact text,
+ * so this family derives its needle from that declaration instead of
+ * assuming a Linux desktop. */
+static const char *clip_real_getenv(void *ud, const char *name)
+{
+    (void)ud;
+    return getenv(name);
+}
+
 static NmConfig *clip_cfg(AppHarness *h, const char *script_path)
 {
     char cmd[512];
@@ -7997,9 +8009,10 @@ static void test_clip_missing_hint_once(void)
     clip_fire(h, CLIP_CTRL_V);
     ASSERT_EQ(clip_drive_only(h, 5000), 0);
     const char *out = harness_read(h);
+    NmClipEnv env = { clip_real_getenv, NULL };
+    const char *hint = nm_clip_image_missing_hint(nm_clip_image_host(), &env);
     ASSERT_TRUE(strstr(out, "clipboard helper missing") != NULL);
-    ASSERT_TRUE(strstr(out, "wl-clipboard") != NULL ||
-                strstr(out, "xclip") != NULL);
+    ASSERT_TRUE(strstr(out, hint) != NULL);
     ASSERT_EQ(count_substr(out, "helper missing"), 1);
     clip_fire(h, CLIP_PASTE_CMD);
     ASSERT_EQ(clip_drive_only(h, 5000), 0);
