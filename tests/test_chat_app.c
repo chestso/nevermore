@@ -7929,8 +7929,9 @@ static void test_clip_text_fallback(void)
     nm_config_free(cfg);
 
     /* A path list becomes mentions through the same classifier. */
-    const char *p1 = chat_png_fixture("clip-text-a.png");
-    const char *p2 = chat_png_fixture("clip-text-b.png");
+    char p1[400], p2[400];
+    snprintf(p1, sizeof(p1), "%s", chat_png_fixture("clip-text-a.png"));
+    snprintf(p2, sizeof(p2), "%s", chat_png_fixture("clip-text-b.png"));
     char body[1024];
     snprintf(body, sizeof(body),
              "cat > \"$NM_CLIP_OUT\" <<'NMEOF'\n'%s' '%s'\nNMEOF\n"
@@ -11280,6 +11281,87 @@ static void test_drop_while_busy_edits_only_the_prompt(void)
     free(inflight);
 }
 
+/* Phase 1b: a chat-line drop whose every ref sniffs as an attachable
+ * image prints one hint (the first path) after the mentions — a hint,
+ * not an automatic attach; non-image and mixed drops print nothing.
+ * Busy prints it as a mid-turn notice without corrupting the answer. */
+static void test_drop_image_hint(void)
+{
+    const char *dir = dfx_build();
+    char img1[400], img2[400];
+    snprintf(img1, sizeof(img1), "%s", chat_png_fixture("drop-img.png"));
+    snprintf(img2, sizeof(img2), "%s", chat_png_fixture("drop-img2.png"));
+    char nonimg_path[TEST_SCRATCH_DIR_MAX + 80];
+    snprintf(nonimg_path, sizeof(nonimg_path), "%s/a.png", dir);
+    char w1[TEST_SCRATCH_DIR_MAX + 160], w2[TEST_SCRATCH_DIR_MAX + 160];
+    char wn[TEST_SCRATCH_DIR_MAX + 160];
+    dfx_word(w1, sizeof(w1), img1);
+    dfx_word(w2, sizeof(w2), img2);
+    dfx_word(wn, sizeof(wn), nonimg_path);
+
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    char want[512], payload[1024];
+
+    /* One image: one note naming the path. */
+    drop_paste(h, w1);
+    snprintf(want, sizeof(want), "note: /image %s attaches it as a picture",
+             img1);
+    ASSERT_TRUE(strstr(harness_read(h), want) != NULL);
+    ASSERT_EQ(count_substr(harness_read(h), "attaches it as a picture"), 1);
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, " img ")); /* not an attach */
+    drop_clear(h);
+
+    /* A non-image ref: no hint. */
+    drop_paste(h, wn);
+    ASSERT_EQ(count_substr(harness_read(h), "attaches it as a picture"), 1);
+    drop_clear(h);
+
+    /* One image + one non-image: still no hint. */
+    snprintf(payload, sizeof(payload), "%s %s", w1, wn);
+    drop_paste(h, payload);
+    ASSERT_EQ(count_substr(harness_read(h), "attaches it as a picture"), 1);
+    drop_clear(h);
+
+    /* Two images: one line per drop, naming the FIRST path. */
+    snprintf(payload, sizeof(payload), "%s %s", w1, w2);
+    drop_paste(h, payload);
+    const char *out = harness_read(h);
+    ASSERT_EQ(count_substr(out, "attaches it as a picture"), 2);
+    ASSERT_TRUE(strstr(out, want) != NULL);
+    char second[512];
+    snprintf(second, sizeof(second),
+             "note: /image %s attaches it as a picture", img2);
+    ASSERT_TRUE(strstr(out, second) == NULL);
+    drop_clear(h);
+
+    /* Still no pending attachment; the hint never attached anything. */
+    harness_submit(h, "/image");
+    ASSERT_TRUE(strstr(harness_read(h), "images: none pending") != NULL);
+    harness_free(h);
+
+    /* Busy: the same line as a notice (NM_SGR_TOOL), answer intact. */
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.delay_us = 1000;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"alpha \"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"beta\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h2 = script_harness(&sc, "ollama:local", "test-model");
+    harness_submit(h2, "hi");
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_STREAMING);
+    drop_paste(h2, w1);
+    ASSERT_TRUE(rec_says_role(rec(h2), NM_SGR_TOOL, want));
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_STREAMING);
+    ASSERT_EQ(harness_drive(h2, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h2->app), NM_AGENT_DONE);
+    ASSERT_TRUE(rec_says_kind(rec(h2), NM_TR_RUN, "alpha"));
+    ASSERT_TRUE(rec_says_kind(rec(h2), NM_TR_RUN, "beta"));
+    harness_free(h2);
+    chat_server_stop(&sc);
+}
+
 /* ---------------------------------------------------------------- */
 /* The prompt's `!` shell mode (D1-D9), through the nacre model      */
 /* ---------------------------------------------------------------- */
@@ -12071,6 +12153,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_drop_non_drops_are_byte_identical);
     RUN_TEST(test_drop_submit_matches_a_typed_mention);
     RUN_TEST(test_drop_while_busy_edits_only_the_prompt);
+    RUN_TEST(test_drop_image_hint);
     RUN_TEST(test_shell_line_runs_with_no_model);
     RUN_TEST(test_shell_line_waits_for_a_running_turn);
     RUN_TEST(test_shell_escape_stops_the_command);
