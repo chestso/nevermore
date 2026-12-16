@@ -384,6 +384,71 @@ void nm_tool_fmt_ms(char *out, size_t cap, int ms)
         snprintf(out, cap, "%d ms", ms);
 }
 
+/* The command-tool argument aliases (tools_internal.h): the schema
+ * advertises exactly one spelling ("command"); the parser forgives this
+ * small set, "command" first. Presence — not truthiness — decides the
+ * key: a present "command" wins even when its value is empty or
+ * non-string, so an alias is consulted only when "command" is absent.
+ * The list lives only here. */
+static const char *const NM_COMMAND_ALIASES[] = { "command", "cmd",
+                                                  "cmdline" };
+
+const char *nm_tool_command_arg(const NmJson *args)
+{
+    if (!args)
+        return NULL;
+    size_t n = sizeof(NM_COMMAND_ALIASES) / sizeof(NM_COMMAND_ALIASES[0]);
+    for (size_t i = 0; i < n; i++) {
+        NmJson *v = nm_json_get(args, NM_COMMAND_ALIASES[i]);
+        if (v)
+            return nm_json_str(v); /* present key wins, whatever it holds */
+    }
+    return NULL;
+}
+
+char *nm_tool_arg_keys(const NmJson *args)
+{
+    size_t nk = nm_json_len(args);
+    if (nk == 0)
+        return NULL;
+    size_t cap = nk * 16 + 1;
+    char *out = malloc(cap);
+    if (!out)
+        return NULL;
+    size_t len = 0;
+    for (size_t i = 0; i < nk; i++) {
+        const char *key = nm_json_key(args, i);
+        if (!key)
+            continue;
+        size_t klen = strlen(key);
+        size_t need = len + (len ? 2 : 0) + klen + 4; /* sep + "key" + NUL */
+        if (need > cap) {
+            while (cap < need)
+                cap *= 2;
+            char *nb = realloc(out, cap);
+            if (!nb) {
+                free(out);
+                return NULL;
+            }
+            out = nb;
+        }
+        if (len) {
+            memcpy(out + len, ", ", 2);
+            len += 2;
+        }
+        out[len++] = '"';
+        memcpy(out + len, key, klen);
+        len += klen;
+        out[len++] = '"';
+    }
+    out[len] = '\0';
+    if (len == 0) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
 /* run_command's wire description: the static base plus the budget the
  * tool will actually enforce (the `run_command_timeout` key). The
  * timeout is an INACTIVITY one and has no per-call override, which is
