@@ -780,15 +780,15 @@ static int tls_reuse_child(void)
         return 3;
     }
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "on");
-    int fails = 0;
-    if (tls_exchange_drive("localhost", tls_port) != 0)
-        fails++;
-    if (tls_exchange_drive("localhost", tls_port) != 0)
-        fails++;
-    if (tls_server_accepts != 1)
-        fails++;
-    if (tls_server_exchanges != 2)
-        fails++;
+    int r1 = tls_exchange_drive("localhost", tls_port);
+    int r2 = tls_exchange_drive("localhost", tls_port);
+    int fails = (r1 != 0) + (r2 != 0) + (tls_server_accepts != 1) +
+                (tls_server_exchanges != 2);
+    /* A forked child's verdict is one exit code: name the four facts
+     * when it fails, so a runner-specific reuse red says which one. */
+    if (fails)
+        fprintf(stderr, "  reuse: r1=%d r2=%d accepts=%d exch=%d\n", r1,
+                r2, tls_server_accepts, tls_server_exchanges);
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_KEEPALIVE, "off");
     nm_connection_pool_flush();
     pthread_join(th, NULL);
