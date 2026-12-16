@@ -1,12 +1,14 @@
 #!/bin/sh
 # e2e-driver.sh — run one scripted PTY scenario against the built binary.
 #
-# Usage: e2e-driver.sh SCENARIO [FAKE-OLLAMA-SCENARIO]
+# Usage: e2e-driver.sh SCENARIO [FAKE-OLLAMA-SCENARIO] [COFFER-ARG...]
 #
 # Spawns the built nevermore through coffer's PTY inspector (the
 # `coffer` CLI), points it at tools/fake-ollama on an ephemeral port,
-# and replays tests/e2e_portty/<SCENARIO>.script against it. Exit 0 =
-# the scenario passed, 1 = it failed, 77 = this box cannot run it (the
+# and replays tests/e2e_portty/<SCENARIO>.script against it. Extra
+# arguments are passed to coffer before `--` (the clipboard host's
+# --clipboard flags, say), with @SANDBOX@ expanded. Exit 0 = the
+# scenario passed, 1 = it failed, 77 = this box cannot run it (the
 # automake skip convention; see README.md).
 #
 # TIMING DISCIPLINE: every wait in a scenario is a `wait-for` with an
@@ -19,10 +21,14 @@ set -u
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 scenario=${1:-}
-fake_scenario=${2:-table-fence}
 if [ -z "$scenario" ]; then
-	echo "usage: e2e-driver.sh SCENARIO [FAKE-OLLAMA-SCENARIO]" >&2
+	echo "usage: e2e-driver.sh SCENARIO [FAKE-OLLAMA-SCENARIO] [COFFER-ARG...]" >&2
 	exit 2
+fi
+shift
+fake_scenario=${1:-table-fence}
+if [ $# -gt 0 ]; then
+	shift
 fi
 
 skip() {
@@ -63,6 +69,13 @@ for c in wait-for await-exit assert-exit; do
 	*) skip "coffer has no '$c' command (rebuild coffer)" ;;
 	esac
 done
+# A clipboard scenario drives coffer's OSC 5522 paste-event extension.
+if grep -q '^[[:space:]]*paste-event' "$script"; then
+	case "$spec" in
+	*"$(printf 'CMD\t%s' paste-event)"*) ;;
+	*) skip "coffer has no 'paste-event' command (rebuild coffer)" ;;
+	esac
+fi
 
 # --- hermetic sandbox ------------------------------------------------
 tmp=$(mktemp -d) || exit 1
@@ -86,6 +99,13 @@ fi
 rendered=$tmp/$scenario.script
 sed "s|@SANDBOX@|$tmp|g" "$script" >"$rendered" ||
 	fail "$scenario: cannot render the script"
+# Any trailing arguments are coffer CLI options; render @SANDBOX@ in
+# them like the script. One per line so spaces survive the read back.
+extra_args=$tmp/coffer.args
+: >"$extra_args"
+for a in "$@"; do
+	printf '%s\n' "$a"
+done | sed "s|@SANDBOX@|$tmp|g" >"$extra_args"
 
 # The user's config, state dir and keys are never touched: the scenario
 # runs in a throwaway home with an authinfo of /dev/null (ollama:local
@@ -159,7 +179,11 @@ export NEVERMORE_BASE_URL
 
 # --- run the scenario ------------------------------------------------
 raw=$tmp/raw
-"$COFFER_BIN" -r 28 -c 90 -w 0 -f "$rendered" -o "$raw" \
+set --
+while IFS= read -r a; do
+	set -- "$@" "$a"
+done <"$extra_args"
+"$COFFER_BIN" -r 28 -c 90 -w 0 -f "$rendered" -o "$raw" "$@" \
 	-- "$NEVERMORE_BIN" -p ollama:local -m fake:1b
 rc=$?
 if [ "$rc" -ne 0 ]; then
