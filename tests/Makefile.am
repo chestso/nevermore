@@ -37,6 +37,7 @@ check_PROGRAMS = \
     test_file_ledger \
     test_mention \
     test_drop \
+    test_clip_image \
     test_mention_source \
     test_sysout \
     test_transcript \
@@ -465,6 +466,12 @@ test_mention_CFLAGS = $(TEST_CFLAGS)
 # chat/command rendering (mention.c supplies nm_mention_format).
 test_drop_SOURCES = test_drop.c ../src/drop.c ../src/mention.c
 test_drop_CFLAGS = $(TEST_CFLAGS)
+
+# Clipboard helper selection + exit mapping: pure C with an injected
+# environment (no clipboard, no process) — the per-host table and the
+# scripts' exit protocol.
+test_clip_image_SOURCES = test_clip_image.c ../src/clip_image.c
+test_clip_image_CFLAGS = $(TEST_CFLAGS)
 
 # The mention listing: the portable half (resolve, rank, sort) plus ONE
 # OS seam for the directory read, split like proc's.
