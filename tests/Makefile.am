@@ -38,6 +38,7 @@ check_PROGRAMS = \
     test_mention \
     test_drop \
     test_clip_image \
+    test_clip_temp \
     test_mention_source \
     test_sysout \
     test_transcript \
@@ -473,6 +474,11 @@ test_drop_CFLAGS = $(TEST_CFLAGS)
 test_clip_image_SOURCES = test_clip_image.c ../src/clip_image.c
 test_clip_image_CFLAGS = $(TEST_CFLAGS)
 
+# The clipboard temp file (src/clip_temp.c): created empty 0600, written
+# whole, removed — pure C, the temp root pinned to a scratch dir.
+test_clip_temp_SOURCES = test_clip_temp.c ../src/clip_temp.c
+test_clip_temp_CFLAGS = $(TEST_CFLAGS)
+
 # The mention listing: the portable half (resolve, rank, sort) plus ONE
 # OS seam for the directory read, split like proc's.
 if HOST_WINDOWS
@@ -556,7 +562,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/sysout.c ../src/history.c \
     ../src/mention.c ../src/mention_source.c $(MENTION_SOURCE_OS) \
     ../src/mention_ui.c ../src/drop.c \
-    ../src/clip_image.c ../src/clip_ui.c \
+    ../src/clip_image.c ../src/clip_temp.c ../src/clip_ui.c \
     ../src/shell_ui.c \
     $(TEST_PROVIDER_SOURCES)
 test_chat_app_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)

@@ -49,6 +49,7 @@ EXTRA_DIST = \
     banner.h \
     chat_app.h \
     clip_image.h \
+    clip_temp.h \
     clip_ui.h \
     colors.h \
     columns.h \
@@ -216,6 +217,8 @@ nevermore_SOURCES = \
     drop.c \
     clip_image.h \
     clip_image.c \
+    clip_temp.h \
+    clip_temp.c \
     clip_ui.h \
     clip_ui.c \
     mention.h \
