@@ -76,6 +76,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# A scenario's optional setup hook builds its fixtures inside the
+# sandbox; @SANDBOX@ in the script names that directory (a scenario
+# dropping files needs absolute paths that exist on this run).
+setup=$dir/$scenario.setup.sh
+if [ -f "$setup" ]; then
+	sh "$setup" "$tmp" || fail "$scenario: fixture setup failed"
+fi
+rendered=$tmp/$scenario.script
+sed "s|@SANDBOX@|$tmp|g" "$script" >"$rendered" ||
+	fail "$scenario: cannot render the script"
+
 # The user's config, state dir and keys are never touched: the scenario
 # runs in a throwaway home with an authinfo of /dev/null (ollama:local
 # is keyless anyway).
@@ -148,7 +159,7 @@ export NEVERMORE_BASE_URL
 
 # --- run the scenario ------------------------------------------------
 raw=$tmp/raw
-"$COFFER_BIN" -r 28 -c 90 -w 0 -f "$script" -o "$raw" \
+"$COFFER_BIN" -r 28 -c 90 -w 0 -f "$rendered" -o "$raw" \
 	-- "$NEVERMORE_BIN" -p ollama:local -m fake:1b
 rc=$?
 if [ "$rc" -ne 0 ]; then
