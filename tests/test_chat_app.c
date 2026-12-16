@@ -1542,6 +1542,25 @@ static void harness_step_once(AppHarness *h)
     tui_runtime_flush(h->rt);
 }
 
+/* ONE pump pass, then the app's own step. A paced round sends exactly
+ * one protocol piece (the head, or one SSE event) per pass, so serving
+ * a single pass here leaves the NEXT delta on the server. The busy
+ * attach cases need that seam: their notice must land BETWEEN two
+ * deltas, and harness_step_once's inner walk (app_wait AND step_ack
+ * each pump) can serve two or more events before it returns on a
+ * loaded runner — the answer's second delta then precedes the notice
+ * and the ordering assertion fails on the harness, not the app. */
+static void harness_serve_paced_once(AppHarness *h)
+{
+    if (h->ts)
+        nm_ts_pump(h->ts);
+    NmSource s = app_source(h->app);
+    if (s.handle >= 0 && s.flags)
+        app_wait_src(&s, 20); /* readability, WITHOUT another pump */
+    nm_chat_app_step(h->app);
+    tui_runtime_flush(h->rt);
+}
+
 /* Step until the agent reaches the async tool phase — what every "working on
  * it" assertion stands on — the way the run loop does: wait on the app's source
  * together with the server pump's, step, then the pump pass the step made
@@ -8186,8 +8205,12 @@ static void test_clip_busy_attach(void)
     for (int i = 0; i < 20; i++) {
         if (rec_says(rec(h), "alpha"))
             break;
-        harness_step_once(h);
+        harness_serve_paced_once(h);
     }
+    /* The attach must land BETWEEN the deltas: pin the seam the server's
+     * rendezvous buys instead of letting the drive overshoot on a slow
+     * runner and putting "beta" ahead of the notice. */
+    ASSERT_FALSE(rec_says(rec(h), "beta"));
     NmTranscript *t = rec(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     size_t alpha_at = rec_find(t, NM_TR_RUN, "alpha");
@@ -8524,8 +8547,12 @@ static void test_clip_term_busy_delivery_is_a_notice(void)
     for (int i = 0; i < 20; i++) {
         if (rec_says(rec(h), "alpha"))
             break;
-        harness_step_once(h);
+        harness_serve_paced_once(h);
     }
+    /* The attach must land BETWEEN the deltas: pin the seam the server's
+     * rendezvous buys instead of letting the drive overshoot on a slow
+     * runner and putting "beta" ahead of the notice. */
+    ASSERT_FALSE(rec_says(rec(h), "beta"));
     NmTranscript *t = rec(h);
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
     size_t alpha_at = rec_find(t, NM_TR_RUN, "alpha");
