@@ -1126,6 +1126,25 @@ Two halves, one sniffer.
   `save [n] [path]` writes one. Subcommands match as whole words (`save.png` is
   a path) and the path rule (`trim_path`, shared with `/session save`) is the
   whole remainder with trailing blanks trimmed.
+- **The clipboard path.** `clip_image.{h,c}` (pure) selects the reader command
+  — the `clipboard_image_cmd` override, else Wayland (`wl-paste`), X11 (`xclip`
+  with `xsel` text fallback), macOS (`osascript`/`pbpaste`), WSL or Windows
+  (`powershell`) — and maps its exit protocol (0 image, 4 text, 3 nothing, 127
+  helper missing, else failed); the output path is written into the command as
+  `NM_CLIP_OUT` because the child's environment cannot be extended otherwise.
+  `clip_ui.{h,c}` owns the one hidden `proc` job (`user_env = 1`), its temp file
+  (unlinked on every outcome), the 5 s timeout and reap poll, the result
+  mapping and the stale-chat generation bumped by `chat_boundary`. The app's
+  `clip` host turns a fetched image into an attach named `clipboard.png`
+  (through `attach_done`, so a busy attach prints a notice and rides the next
+  submit) and feeds fetched text through `paste_text` (the same classifier and
+  one-edit path as a terminal paste). Triggers are Ctrl+V / Alt+V before nacre
+  (plain Ctrl+Shift+V stays nacre's), an empty bracketed paste (image-only) and
+  `/image paste` (image-only). A running fetch is not part of `app_busy`; Esc
+  and Ctrl+C cancel it first, before the shell or the turn. Every non-attach
+  outcome is a transcript notice only — no session, reminder, ledger or gauge
+  write — and a text fallback is only an input edit. The status row's `+N img `
+  segment is the armed state.
 - **Received images** (`delta.images`) arrive as one `NM_STREAM_IMAGE` event
   with the full data URL (a bare http(s) URL becomes a notice; nevermore fetches
   nothing). The agent attaches it **verbatim** (`nm_session_attach_image_url`:
@@ -1192,18 +1211,23 @@ Two halves, one sniffer.
   render modes.
 - **Status row** (`compose_status`). A nacre `TuiStatusLine` the app declares and
   nacre lays out (it was once a field of the text input, which could not measure
-  it). At most ten segments: the spinner glyph (left, fixed; its color rides the
-  frame the spinner hands over), then the gauge fields (counts, output count,
-  cache rate; one segment each so each carries its own color:
-  `nm_color_gauge_output` for the output, the tier's color for counts and rate),
-  then the reasoning effort, always (a star + a clipped token, left and
-  fixed like the gauge; the token is the effective effort — the set level,
-  else the catalog default, else `-` — and provenance rides the mark and
-  its color: filled `✦` in the identity's Foreground when `/effort` set
-  it, hollow `✧` in the gauge's Comment when it is the model's default),
-  all left and fixed chrome that is never cut; then up to three **credit cells**
-  (see below); then a `─` fill (priority 1) and the right-aligned identity
-  (priority 2). The ladder is a declaration, not app arithmetic: the identity
+  it). Segments are declared into a fixed local array sized for the worst case
+  and counted in the comment beside it (12 today; nacre's `TuiStatusLine` has no
+  segment cap of its own): the spinner glyph (left, fixed; its color rides the
+  frame the spinner hands over), the `shell` segment while `!` is armed or
+  running (fixed), then the gauge fields (counts, output count, cache rate; one
+  segment each so each carries its own color: `nm_color_gauge_output` for the
+  output, the tier's color for counts and rate), then the reasoning effort,
+  always (a star + a clipped token, left and fixed like the gauge; the token is
+  the effective effort — the set level, else the catalog default, else `-` — and
+  provenance rides the mark and its color: filled `✦` in the identity's
+  Foreground when `/effort` set it, hollow `✧` in the gauge's Comment when it is
+  the model's default), then the pending-attachment indicator (`+N img `, ASCII,
+  declared only when `N > 0`, fixed in `nm_color_gauge_output`; its display
+  width is part of the credit admission's fixed sum), all left and fixed chrome
+  that is never cut; then up to three **credit cells** (see below); then a `─`
+  fill (priority 1) and the right-aligned identity (priority 2). The ladder is a
+  declaration, not app arithmetic: the identity
   elides before the rule gives, the rule before the chrome, and a row with a
   fill is always exactly the terminal width. **nacre owns the columns; the app
   owns the content** (`compose_gauge`, `nm_chat_app_identity`). A field with
@@ -1308,6 +1332,22 @@ directory, and a completed mention is plain text the user can backspace into.
   `mentions` key turns the whole feature off. `/model`'s capability claim moved
   from `@vision` to `cap:vision` when `@` became the prompt's sigil; the old
   spelling is refused with the replacement rather than reinterpreted.
+- **A drop is normalised mentions.** `drop.{h,c}` is the pure classifier behind
+  a terminal drop's bracketed paste (portty sends shell-quoted words; other
+  terminals send bare, backslash-escaped or `file://` paths). It tokenises
+  POSIX or Windows words without ever expanding or handing them to a shell,
+  decodes `file://` URLs, and accepts the WHOLE payload only when it is 1–16
+  absolute paths that the injected stat finds: anything else — prose, a missing
+  file, a relative path, more than 16 refs, a newline or quote in a ref — is
+  left byte-for-byte as the terminal sent it. `nm_drop_render` makes chat-line
+  `@path` mentions (joined by one space plus a trailing one, a leading space at
+  a word byte, a quoted directory's quote closed) and a single bare path for a
+  `/` command line; `!` shell mode skips the rewrite so its own quoting stands.
+  Every chat-line drop whose refs all sniff as attachable images (a 64-byte
+  head probe; `nm_image_file_probe` with `max = 0`) prints one
+  `note: /image <path> attaches it as a picture` hint — a hint, never an
+  automatic attach. Busy drops only edit the prompt; the mention note rides the
+  existing submit seam.
 
 ### `!` shell mode
 
