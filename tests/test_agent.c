@@ -19,10 +19,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h> /* mkdir */
 #include <sys/time.h>
-#include <poll.h>
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,13 +145,13 @@ struct ServerScript
     int port;
     int fd;
     int hold_ms;
-    /* The hold's early end (POSIX): the job handle this thread watches.
-     * The round then closes as soon as the PTY reports the child side
-     * gone (POLLHUP) or the pump has reaped the job (POLLNVAL), so the
-     * hold is "until the child exited" and hold_ms is only the cap.
-     * 0 = the plain timed hold (a zeroed script; no test descriptor
-     * is ever 0). */
-    intptr_t hold_until_hup;
+    /* The hold's early end (POSIX): the file where the job writes its
+     * pid before it starts printing. The round then closes as soon as
+     * that pid is GONE — the pump's drain reaped the child — so the
+     * hold is "until the pump has the exit", and hold_ms is only the
+     * cap. NULL = the plain timed hold (Windows: no descriptor to
+     * watch, and the job's reader thread is off-loop). */
+    const char *hold_pid_path;
 };
 
 /* The job-drain test's worker thread - the file's ONE deliberate
@@ -165,35 +166,51 @@ static int ag_thread_server_bind(int *port)
     return test_bind_loopback(8, port);
 }
 
-/* Hold the round open for hold_ms — or, when a job handle is named
- * (POSIX), until that job's PTY reports the child side gone (POLLHUP:
- * the child and every descendant exited) or the pump has reaped the
- * job and retired its handle (POLLNVAL). It is the kernel's verdict,
- * read through the descriptor, so this thread shares nothing with the
- * pump that owns the job (its buffer, its reap flag). The event-driven
- * hold ends at the child's exit, not at a guess about how long printing
- * takes; hold_ms stays as the cap (and the whole hold when no handle
- * is named, or on Windows, which has no descriptor to watch). */
+#ifndef _WIN32
+/* The pid the child wrote before it started printing. Poll the file's
+ * CONTENT: the shell's `>` truncates first, so existence alone proves
+ * nothing (and a stale pid from an earlier run is not this job's). */
+static long pid_file_read(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    char line[64];
+    size_t n = fread(line, 1, sizeof(line) - 1, f);
+    fclose(f);
+    line[n] = '\0';
+    char *end = NULL;
+    long pid = strtol(line, &end, 10);
+    return end != line && pid > 0 ? pid : 0;
+}
+#endif
+
+/* Hold the round open for hold_ms — or, when a pid file is named
+ * (POSIX), until that pid is GONE. kill(pid, 0) answers ESRCH only
+ * AFTER the child was reaped, and the pump's drain pass is this drive's
+ * ONE reaper; a zombie still answers kill(). POLLHUP is too early: the
+ * kernel raises it when the last PTY slave fd closes, while the child
+ * is still in do_exit and waitpid(WNOHANG) can still say "running" —
+ * the round would then close before the reap, and a loaded runner
+ * loses the race at the turn-end assertion. The pid comes from the
+ * child itself, so this thread shares nothing with the pump that owns
+ * the job (its buffer, its reap flag). hold_ms stays as the cap a
+ * broken pump trips (and the whole hold on Windows, whose job has no
+ * descriptor to watch). */
 static void hold_round(const struct ServerScript *sc)
 {
     if (sc->hold_ms <= 0)
         return;
 #ifndef _WIN32
-    if (sc->hold_until_hup > 0) {
-        struct pollfd p = { (int)sc->hold_until_hup, POLLIN, 0 };
+    if (sc->hold_pid_path) {
         double end = nm_monotonic_seconds() + (double)sc->hold_ms / 1000.0;
+        long pid = 0;
         while (nm_monotonic_seconds() < end) {
-            int r = poll(&p, 1, 10);
-            if (r < 0)
-                break;
-            /* POLLHUP: the child side is gone (the child exited).
-             * POLLNVAL: the pump has reaped it and retired the handle
-             * (the reap closes the master), which is the later of the
-             * two. Either way the hold is over. */
-            if (r > 0 && (p.revents & (POLLHUP | POLLNVAL)))
-                return;
-            if (r > 0)
-                usleep(1000); /* readable: the pump drains it, stay off it */
+            if (pid <= 0)
+                pid = pid_file_read(sc->hold_pid_path);
+            if (pid > 0 && kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+                return; /* the pump reaped the child */
+            usleep(1000);
         }
         return;
     }
@@ -1825,14 +1842,15 @@ static void test_agent_turn_runs_async_command(void)
  * off-loop, so the assertion there is on the same shape, not on the
  * same mechanism.)
  *
- * The round stays open UNTIL THE CHILD HAS EXITED, not for a guess at
- * how long printing takes: on POSIX the server thread watches the
- * job's PTY for POLLHUP (the kernel's "the child side is gone"), so
- * the child can only have got there through the pump's drain, and its
- * exit is in the pump's hands before the round closes. hold_ms is the
- * cap a broken pump trips — the test then fails on the buffer, or on
- * the 2 s it waited, never on a hang. (Windows has no descriptor to
- * watch: there the hold is the timed one.) */
+ * The round stays open UNTIL THE PUMP HAS REAPED THE CHILD, not for a
+ * guess at how long printing takes: on POSIX the job writes its pid to
+ * a file and the server thread holds until kill(pid, 0) says ESRCH —
+ * a zombie still answers kill(), so only the pump's waitpid makes the
+ * pid disappear. POLLHUP would be the wrong signal (it fires while the
+ * child is still in do_exit). hold_ms is the cap a broken pump trips —
+ * the test then fails on the buffer, or on the 2 s it waited, never on
+ * a hang. (Windows has no descriptor to watch: there the hold is the
+ * timed one.) */
 static void test_agent_turn_drains_and_reaps_a_background_job(void)
 {
     reset_capture();
@@ -1840,8 +1858,20 @@ static void test_agent_turn_drains_and_reaps_a_background_job(void)
 
     char err[128];
     int id = -1;
-    NmProc *job = nm_proc_start(NOISY_BG_CMD, NULL, NULL, &id, err,
-                                sizeof(err));
+    const char *cmd = NOISY_BG_CMD;
+#ifndef _WIN32
+    /* The job writes its own pid before printing: the server thread
+     * holds the round until the pump has reaped it. The fixture is
+     * removed first (a stale pid from an earlier run is not ours). */
+    char pid_path[TEST_SCRATCH_DIR_MAX + 16];
+    snprintf(pid_path, sizeof(pid_path), "%s/job.pid", test_scratch_dir());
+    remove(pid_path);
+    char posix_cmd[1024];
+    snprintf(posix_cmd, sizeof(posix_cmd), "echo $$ > '%s'; %s", pid_path,
+             NOISY_BG_CMD);
+    cmd = posix_cmd;
+#endif
+    NmProc *job = nm_proc_start(cmd, NULL, NULL, &id, err, sizeof(err));
     ASSERT_NOT_NULL(job);
 
     /* THE DOCUMENTED THREAD EXCEPTION: this test's subject is ask
@@ -1854,9 +1884,10 @@ static void test_agent_turn_drains_and_reaps_a_background_job(void)
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
     sc.n_rounds = 1;
-    sc.hold_ms = 2000; /* the cap; the hold itself ends at the child's exit */
-    sc.hold_until_hup = nm_proc_handle(job);
-    ASSERT_TRUE(sc.hold_until_hup > 0);
+    sc.hold_ms = 2000; /* the cap; the hold ends when the pump reaps the child */
+#ifndef _WIN32
+    sc.hold_pid_path = pid_path;
+#endif
     sc.sse[0] = HELD_ROUND_SSE;
     sc.fd = ag_thread_server_bind(&sc.port);
     ASSERT_TRUE(sc.fd >= 0);
