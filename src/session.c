@@ -411,8 +411,9 @@ static long attach_core(NmSession *s, const unsigned char *bytes, size_t len,
     return (long)(s->n_images - 1);
 }
 
-long nm_session_attach_image(NmSession *s, const char *path, char *reason,
-                             size_t reason_cap)
+long nm_session_attach_image_named(NmSession *s, const char *path,
+                                   const char *name, char *reason,
+                                   size_t reason_cap)
 {
     attach_reason(reason, reason_cap, "");
     if (!s || !path || !*path) {
@@ -445,10 +446,17 @@ long nm_session_attach_image(NmSession *s, const char *path, char *reason,
         attach_reason(reason, reason_cap, msg);
         return -1;
     }
-    long id = attach_core(s, p.bytes, p.len, path, NULL, NM_MARKER_ATTACH,
+    const char *display = (name && *name) ? name : path;
+    long id = attach_core(s, p.bytes, p.len, display, NULL, NM_MARKER_ATTACH,
                           reason, reason_cap);
     nm_image_probe_free(&p);
     return id;
+}
+
+long nm_session_attach_image(NmSession *s, const char *path, char *reason,
+                             size_t reason_cap)
+{
+    return nm_session_attach_image_named(s, path, NULL, reason, reason_cap);
 }
 
 long nm_session_attach_image_bytes(NmSession *s, const unsigned char *bytes,

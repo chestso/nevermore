@@ -181,6 +181,16 @@ const NmSessionMessage *nm_session_append_tool_result(NmSession *s,
 long nm_session_attach_image(NmSession *s, const char *path, char *reason,
                              size_t reason_cap);
 
+/* The same attach with a caller-supplied display name: `name` (reduced
+ * to its last component) replaces the path's basename in the image's
+ * `alt` and its ATTACH marker. An absent/empty name falls back to the
+ * path, so `nm_session_attach_image` is this with NULL. The clipboard
+ * path attaches bytes fetched to a temp file under "clipboard.png" —
+ * the temp path is meaningless to the model and gone after the attach. */
+long nm_session_attach_image_named(NmSession *s, const char *path,
+                                   const char *name, char *reason,
+                                   size_t reason_cap);
+
 /* Attach bytes already in hand (a tool that read the file itself, e.g.
  * read_file's image branch): the same core as the path variant — sniff
  * the buffer (header-only), enforce the wire cap, freeze the data URL +

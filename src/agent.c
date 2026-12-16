@@ -1492,8 +1492,9 @@ static int ensure_session(NmAgent *a)
     return a->session ? 0 : -1;
 }
 
-long nm_agent_attach_image(NmAgent *a, const char *path, char *reason,
-                           size_t reason_cap)
+long nm_agent_attach_image_named(NmAgent *a, const char *path,
+                                 const char *name, char *reason,
+                                 size_t reason_cap)
 {
     if (!a) {
         if (reason && reason_cap)
@@ -1508,7 +1509,14 @@ long nm_agent_attach_image(NmAgent *a, const char *path, char *reason,
             snprintf(reason, reason_cap, "out of memory");
         return -1;
     }
-    return nm_session_attach_image(a->session, path, reason, reason_cap);
+    return nm_session_attach_image_named(a->session, path, name, reason,
+                                         reason_cap);
+}
+
+long nm_agent_attach_image(NmAgent *a, const char *path, char *reason,
+                           size_t reason_cap)
+{
+    return nm_agent_attach_image_named(a, path, NULL, reason, reason_cap);
 }
 
 const NmImage *nm_agent_image(const NmAgent *a, size_t id)
