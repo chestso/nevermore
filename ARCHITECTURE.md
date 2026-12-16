@@ -1145,6 +1145,31 @@ Two halves, one sniffer.
   outcome is a transcript notice only — no session, reminder, ledger or gauge
   write — and a text fallback is only an input edit. The status row's `+N img `
   segment is the armed state.
+- **The terminal clipboard path.** On a terminal that answers nacre's DECRQM
+  probe for paste events (`CSI ? 5522`), the view declares
+  `clipboard_events`, nacre enables the mode (`CSI ? 5522 h`), and the
+  terminal's own paste key stops sending text: it sends a paste event with the
+  type list and a one-time password, and nevermore requests exactly one type
+  with that password. nacre owns the probe, the mode, the read command
+  (`TUI_CMD_CLIPBOARD_READ`) and the chunked reply reassembly
+  (`TUI_MSG_CLIPBOARD`); nevermore's `clip_term.{h,c}` is the pure state
+  machine that picks one type in priority order (`image/png`, `image/jpeg`,
+  the other wire-accepted images, `text/uri-list`, then the text types), keeps
+  one wait keyed by that password with a 5 s deadline and the stale-chat
+  generation, and delivers through the same image (`clip_attach_image`,
+  `clipboard.png`) and text (`clip_deliver_text` / `paste_text` plus the
+  mention and shell re-sync) hosts tier 1 uses. The declaration is gated on
+  the profile being resolved with `clipboard_events` and the
+  `terminal_clipboard` key not being `off`, because with
+  the mode on a supported terminal no longer sends text pastes; tmux, an
+  unanswered probe and `off` keep today's bracketed paste. The read request
+  rides the update tail named "Paste event"; the wait is not part of
+  `app_busy`, Esc/Ctrl+C cancels it first, `chat_boundary` bumps the stale
+  generation, and a `k_app_timers` row fires the timeout notice. The user's
+  paste keypress is the consent, so there is no nevermore-initiated read.
+  Tier 1 stays for Ctrl+V / Alt+V / `/image paste` and as the fallback; over
+  SSH the helper reads the remote machine's clipboard while paste events cross
+  the terminal in-band.
 - **Received images** (`delta.images`) arrive as one `NM_STREAM_IMAGE` event
   with the full data URL (a bare http(s) URL becomes a notice; nevermore fetches
   nothing). The agent attaches it **verbatim** (`nm_session_attach_image_url`:
