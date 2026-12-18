@@ -4271,6 +4271,55 @@ static void test_reasoning_prints_before_answer(void)
         ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
 }
 
+/* Regression: a route that injects newline characters between
+ * reasoning token fragments (OpenCode Go's hy4 wire shape) must
+ * display one continuous reasoning line. The raw trace stays for the
+ * session echo (agent.c owns that half), while the transcript row and
+ * record carry the rewrapped display text — no premature rows. */
+static void test_reasoning_token_newlines_rewrap(void)
+{
+    NmTsRound rr = {
+        .close_after_reply = 1,
+        .reply =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/event-stream\r\n"
+            "Connection: close\r\n\r\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\","
+            "\"reasoning_content\":\"The\\n thom\\nasc1971\\n"
+            " Codeberg\\n\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\","
+            "\"reasoning_content\":\" user\\n redirect\\n doesn't\\n"
+            " exist\\n.\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"all clear\"}}]}"
+            "\n\n"
+            "data: [DONE]\n\n"
+    };
+    NmTsServer *ts = pump_start(&rr, 1);
+    ASSERT_NOT_NULL(ts);
+
+    AppHarness *h = harness_new_port("ollama:local", "test-model", nm_ts_port(ts));
+    const char *want = "The thomasc1971 Codeberg user redirect doesn't exist.";
+
+    row_log_reset();
+    harness_submit(h, "think");
+    ASSERT_EQ(harness_drive(h, 2000), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+
+    /* One reasoning row, whole, dim. */
+    ASSERT_TRUE(row_log_ok());
+    int dim_row = nm_row_log_find(&g_row_log, want);
+    ASSERT_TRUE(dim_row >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_row_log, (size_t)dim_row,
+                                    nm_attr_dim()));
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, want));
+
+    /* The answer still follows its separator. */
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "all clear") != NULL);
+    for (const char *p = out; *p; p++)
+        ASSERT_TRUE(*p != '\n' || (p > out && p[-1] == '\r'));
+}
+
 /* Regression: a provider error body that ends with a trailing
  * newline (wire framing) must NOT staircase the
  * transcript. The error line — message + any follow-on text — must
@@ -12435,6 +12484,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_black_hole_connect_is_bounded_by_the_tick);
     RUN_TEST(test_error_line_endings_are_crnl);
     RUN_TEST(test_reasoning_prints_before_answer);
+    RUN_TEST(test_reasoning_token_newlines_rewrap);
     RUN_TEST(test_reminder_panel_renders_in_its_own_role);
     RUN_TEST(test_reminder_panel_styles_a_body_without_a_final_newline);
     RUN_TEST(test_reminder_panel_ignores_an_escaped_tag);
