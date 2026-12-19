@@ -448,11 +448,13 @@ static void test_tls_no_backend_fails_fast(void)
  * action kills the process before the write's EPIPE ever reaches the
  * caller (sigpipe.h is why that cannot happen here; this is the proof).
  *
- * POSIX only: Windows has no SIGPIPE to survive, and (measured under
- * wine) the blocking drive into a closed peer parks in send() there
- * instead of answering — a separate question about that drive, not one
- * this change can answer. */
-#ifndef _WIN32
+ * POSIX proves the SIGPIPE half in a forked child that starts from the
+ * app's disposition. Windows has no SIGPIPE, so the same drive runs
+ * inline there: what it proves is that the blocking send into a peer
+ * that has hung up ANSWERS (ERR_SEND) instead of parking in send().
+ * (A park was measured under wine 11.20; real Winsock is the question
+ * this case answers on a real Windows box. Run it under the watchdog.)
+ */
 static int closed_peer_listen_fd = -1;
 static int closed_peer_port;
 
@@ -555,6 +557,20 @@ static int closed_peer_write_must_fail(void)
         }
     }
     memset(closed_peer_body, 'x', sizeof(closed_peer_body));
+#ifdef _WIN32
+    /* Measured on real Winsock (2026-12): the loopback stack takes the
+     * whole megabyte before the peer's RST is visible to send(), so the
+     * send itself is reported done — and nothing parks (the park seen
+     * under wine is wine's). The contract on this substrate is that the
+     * exchange ENDS with an error rather than hanging: send + head. */
+    s = nm_request(c, "POST", "/two", NULL, 0, closed_peer_body,
+                   sizeof(closed_peer_body));
+    int code = 0;
+    if (s == NM_TRANSPORT_OK) {
+        fprintf(stderr, "  closed peer: the exchange succeeded\n");
+        code = 4;
+    }
+#else
     s = nm_request_send(c, "POST", "/two", NULL, 0, closed_peer_body,
                         sizeof(closed_peer_body));
     int code = 0;
@@ -567,6 +583,7 @@ static int closed_peer_write_must_fail(void)
                 (int)s, nm_connection_last_error(c));
         code = 5;
     }
+#endif
     nm_connection_close(c);
     return code;
 }
@@ -583,6 +600,14 @@ static void test_transport_survives_a_closed_peer(void)
         closed_peer_stop();
         return;
     }
+#ifdef _WIN32
+    /* No fork, no SIGPIPE: the drive runs inline, and a send that parks
+     * is the watchdog's to report. */
+    int code = closed_peer_write_must_fail();
+    pthread_join(th, NULL);
+    closed_peer_stop();
+    ASSERT_EQ(code, 0);
+#else
     pid_t pid = fork();
     if (pid < 0) {
         printf("  FAIL: fork failed\n");
@@ -608,20 +633,8 @@ static void test_transport_survives_a_closed_peer(void)
      * exists for. */
     ASSERT_TRUE(WIFEXITED(st));
     ASSERT_EQ(WIFEXITED(st) ? WEXITSTATUS(st) : -1, 0);
+#endif
 }
-
-#else /* _WIN32 */
-
-/* Windows has no SIGPIPE to survive, so the failure this item fixes
- * cannot happen there — but the drive that WOULD exercise it is the one
- * that parks in send() under wine (see the comment above), so the case
- * is not run here rather than run and hang. */
-static void test_transport_survives_a_closed_peer(void)
-{
-    printf("  (POSIX loopback only — skipped)\n");
-}
-
-#endif /* _WIN32 */
 
 /* ---------------------------------------------------------------- */
 /* The gap the step machine exists for: a peer that holds its reply    */
