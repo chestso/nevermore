@@ -15,10 +15,11 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifdef _WIN32
-#include <direct.h> /* _chdir/_getpid/_rmdir */
-#include <io.h>     /* _findfirst */
+#include <direct.h> /* _chdir/_getpid/_rmdir/_wrmdir */
+#include <io.h>     /* _findfirst/_wfindfirst */
 #include <process.h>
 #include <stdint.h> /* intptr_t */
+#include <wchar.h>  /* wcscmp/wcslen/swprintf */
 #define getpid      _getpid
 #define mkdir(d, m) _mkdir(d)
 /* Spelled out so this header stays free of <windows.h>, which every
@@ -169,6 +170,88 @@ static char *test_join_path(const char *dir, const char *leaf)
     return p;
 }
 
+#ifdef _WIN32
+/* MultiByteToWideChar, spelled out so this header stays free of
+ * <windows.h> (its min/max macros, its winsock ordering): the CRT's
+ * wide file calls below take UTF-16, and the fixtures' paths are
+ * UTF-8 (the app's own mention lookup is wide too). */
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int cp,
+                                                        unsigned long flags,
+                                                        const char *str,
+                                                        int cbmb, wchar_t *widestr,
+                                                        int cchwide);
+#ifndef CP_UTF8
+#define CP_UTF8 65001
+#endif
+
+/* UTF-8 -> a fresh UTF-16 string (NULL on OOM or a bad sequence). */
+static wchar_t *test_to_wide(const char *s) TEST_NET_HELPERS_UNUSED;
+static wchar_t *test_to_wide(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (n <= 0)
+        return NULL;
+    wchar_t *w = malloc((size_t)n * sizeof *w);
+    if (!w)
+        return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) != n) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+/* "dir/leaf" in UTF-16, on the heap (test_join_path's wide twin). */
+static wchar_t *test_join_wide(const wchar_t *dir, const wchar_t *leaf)
+    TEST_NET_HELPERS_UNUSED;
+static wchar_t *test_join_wide(const wchar_t *dir, const wchar_t *leaf)
+{
+    size_t n = wcslen(dir) + 1 + wcslen(leaf) + 1;
+    wchar_t *p = malloc(n * sizeof *p);
+    if (p)
+        swprintf(p, n, L"%ls/%ls", dir, leaf);
+    return p;
+}
+
+/* The wide walk test_wipe_tree() drives: a UTF-8 name such as café.txt
+ * is not in the ANSI code page, so the narrow _findfirst/remove pair
+ * cannot see or delete it. */
+static int test_wipe_tree_w(const wchar_t *path) TEST_NET_HELPERS_UNUSED;
+static int test_wipe_tree_w(const wchar_t *path)
+{
+    struct _wfinddata_t self;
+    intptr_t s = _wfindfirst(path, &self); /* the path itself */
+    if (s == -1)
+        return 1; /* absent, or unreadable: the mkdir that follows says */
+    _findclose(s);
+    if (!(self.attrib & _A_SUBDIR))
+        return _wremove(path) == 0; /* a file, or a link to one */
+    if (self.attrib & FILE_ATTRIBUTE_REPARSE_POINT)
+        return _wrmdir(path) == 0; /* a junction or a directory symlink */
+    int ok = 1;
+    wchar_t *glob = test_join_wide(path, L"*");
+    struct _wfinddata_t e;
+    intptr_t h = glob ? _wfindfirst(glob, &e) : -1;
+    free(glob);
+    if (h == -1)
+        return _wrmdir(path) == 0; /* empty, or unreadable: then it fails */
+    do {
+        if (wcscmp(e.name, L".") == 0 || wcscmp(e.name, L"..") == 0)
+            continue;
+        wchar_t *child = test_join_wide(path, e.name);
+        if (!child) {
+            ok = 0;
+            continue;
+        }
+        int child_ok = test_wipe_tree_w(child);
+        free(child);
+        ok = child_ok && ok;
+    } while (_wfindnext(h, &e) == 0);
+    _findclose(h);
+    return _wrmdir(path) == 0 && ok;
+}
+#endif
+
 /* Remove `path` and whatever is under it. Returns 1 when the path is
  * gone afterwards — including when it never existed — and 0 when
  * anything survived, so the caller fails loudly instead of inheriting
@@ -190,36 +273,12 @@ static int test_wipe_tree(const char *path) TEST_NET_HELPERS_UNUSED;
 static int test_wipe_tree(const char *path)
 {
 #ifdef _WIN32
-    struct _finddata_t self;
-    intptr_t s = _findfirst(path, &self); /* the path itself */
-    if (s == -1)
-        return 1; /* absent, or unreadable: the mkdir that follows says */
-    _findclose(s);
-    if (!(self.attrib & _A_SUBDIR))
-        return remove(path) == 0; /* a file, or a link to one */
-    if (self.attrib & FILE_ATTRIBUTE_REPARSE_POINT)
-        return _rmdir(path) == 0; /* a junction or a directory symlink */
-    int ok = 1;
-    char *glob = test_join_path(path, "*");
-    struct _finddata_t e;
-    intptr_t h = glob ? _findfirst(glob, &e) : -1;
-    free(glob);
-    if (h == -1)
-        return _rmdir(path) == 0; /* empty, or unreadable: then it fails */
-    do {
-        if (strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0)
-            continue;
-        char *child = test_join_path(path, e.name);
-        if (!child) {
-            ok = 0;
-            continue;
-        }
-        int child_ok = test_wipe_tree(child);
-        free(child);
-        ok = child_ok && ok;
-    } while (_findnext(h, &e) == 0);
-    _findclose(h);
-    return _rmdir(path) == 0 && ok;
+    wchar_t *w = test_to_wide(path);
+    if (!w)
+        return 0;
+    int ok = test_wipe_tree_w(w);
+    free(w);
+    return ok;
 #else
     struct stat st;
     if (lstat(path, &st) != 0)
