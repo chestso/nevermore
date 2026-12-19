@@ -36,16 +36,20 @@ visible — the first thing worth seeing when the grid lies.
 1. **Preconditions** (each failing one exits 77, the automake SKIP —
    see below): `python3`, `coffer` on `PATH`, the built binary, and
    `coffer --help-spec` naming every command the scenario uses.
-2. **A hermetic sandbox**: `mktemp -d /tmp/nevermore-e2e.XXXXXX`
+2. **A hermetic sandbox**: `mktemp -d /tmp/nm-e2e.XXXXXX`
    becomes `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`;
    `NEVERMORE_AUTHINFO=/dev/null`. The root is pinned to `/tmp`, NOT
    `$TMPDIR`: macOS's per-user TMPDIR is ~80 columns long, and a
    `@SANDBOX@` needle that wraps across rows of the 90-column grid
-   cannot match. The user's config, history and keys are never
-   touched. An optional `<scenario>.setup.sh` builds the scenario's
-   fixtures inside it, and
-   `@SANDBOX@` in the script is replaced by the sandbox path (a drop
-   scenario needs absolute paths that exist on this run).
+   cannot match (on an MSYS/MINGW host the app sees the Windows
+   spelling, six characters longer, so the sandbox leaf stays short).
+   The user's config, history and keys are never touched. An optional
+   `<scenario>.setup.sh` builds the scenario's fixtures inside it, and
+   `@SANDBOX@` in the script is replaced by the sandbox path the APP
+   sees — `/tmp/...` on POSIX, `cygpath -m`'s `C:/...` spelling on
+   MSYS/MINGW (a drop scenario needs absolute paths that exist on this
+   run). `@Q@` and `@APOS@` carry the host's portty word quoting: its
+   quote character and its in-word apostrophe spelling.
 3. **The canned provider** on an _ephemeral_ port
    (`fake_ollama.py --host 127.0.0.1 --port 0`, whose startup line
    reports the real port), with `NEVERMORE_BASE_URL` pointing at the IP
@@ -77,10 +81,11 @@ or the runner. The driver skips, naming the reason, when:
 
 The inspector is a coffer tool, not a nevermore one: `linux.yml` and
 `macos.yml` check out and build a pinned coffer, so the e2e runs there.
-Windows does not build coffer yet — and a cross tree could not drive a
-PE anyway — so the e2e reports SKIP (77) on those. That is the intended
-state, not a gap. `COFFER_BIN` overrides which `coffer` the driver
-execs (default: `coffer` from `PATH`).
+A Windows build of coffer is driven through its ConPTY backend when it
+is on `PATH`; MSYS2 CI has none, and a cross tree cannot drive a PE
+anyway, so the e2e reports SKIP (77) there. That is the intended state,
+not a gap. `COFFER_BIN` overrides which `coffer` the driver execs
+(default: `coffer` from `PATH`).
 
 ## Writing a scenario
 
@@ -103,6 +108,9 @@ the `TESTS` entry and its `EXTRA_DIST` entries in `tests/Makefile.am`.
 A `wait-for` needle must fit on ONE row of the 90-column grid — the
 short sandbox root is what keeps a substituted `@SANDBOX@` path from
 wrapping — because a needle spanning a soft wrap never matches.
+A scenario that sends dropped-path words spells them with `@Q@` (the
+host's quote character) and `@APOS@` (its escaped in-word apostrophe) so
+the same script feeds POSIX and Windows portty's quoting.
 
 Two rules that come from the app, not from the inspector:
 

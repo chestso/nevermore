@@ -82,10 +82,28 @@ fi
 # A SHORT root, deliberately not $TMPDIR: macOS's per-user TMPDIR is a
 # /var/folders/.../T/tmp.XXXXXX path ~80 columns long, and a scenario
 # substitutes @SANDBOX@ into wait-for needles that must fit on ONE row of
-# coffer's 90-column grid (a wrapped mention cannot match). /tmp is short
-# on every platform that builds coffer (Linux, macOS); the e2e SKIPs (77)
-# on Windows, which has no coffer build yet.
-tmp=$(mktemp -d /tmp/nevermore-e2e.XXXXXX) || exit 1
+# coffer's 90-column grid (a wrapped mention cannot match). The leaf is
+# short on purpose: under an MSYS/MINGW host the app sees the Windows
+# spelling (C:/msys64/tmp/...), six characters longer than /tmp/.
+tmp=$(mktemp -d /tmp/nm-e2e.XXXXXX) || exit 1
+
+# What the APP sees as @SANDBOX@, and its platform's drop-word quoting:
+# a native Windows nevermore stats the Windows path (cygpath -m gives
+# the forward-slash form the app accepts) and portty spells dropped
+# words "..." there, while POSIX hosts keep /tmp and '...'.
+host_win=0
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) host_win=1 ;;
+esac
+if [ "$host_win" = 1 ]; then
+	sandbox=$(cygpath -m "$tmp") || exit 1
+	q='"'
+	apos="'"
+else
+	sandbox=$tmp
+	q="'"
+	apos="'\\''"
+fi
 server_pid=
 cleanup() {
 	if [ -n "$server_pid" ]; then
@@ -104,7 +122,15 @@ if [ -f "$setup" ]; then
 	sh "$setup" "$tmp" || fail "$scenario: fixture setup failed"
 fi
 rendered=$tmp/$scenario.script
-sed "s|@SANDBOX@|$tmp|g" "$script" >"$rendered" ||
+# A sed replacement is literal once its \, & and | are escaped (the
+# POSIX apostrophe spelling carries a backslash).
+sed_esc() {
+	printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
+}
+sed -e "s|@SANDBOX@|$(sed_esc "$sandbox")|g" \
+	-e "s|@Q@|$(sed_esc "$q")|g" \
+	-e "s|@APOS@|$(sed_esc "$apos")|g" \
+	"$script" >"$rendered" ||
 	fail "$scenario: cannot render the script"
 # Any trailing arguments are coffer CLI options; render @SANDBOX@ in
 # them like the script. One per line so spaces survive the read back.
@@ -112,7 +138,8 @@ extra_args=$tmp/coffer.args
 : >"$extra_args"
 for a in "$@"; do
 	printf '%s\n' "$a"
-done | sed "s|@SANDBOX@|$tmp|g" >"$extra_args"
+done | sed "s|@SANDBOX@|$(sed_esc "$sandbox")|g" >"$extra_args" ||
+	fail "$scenario: cannot render the coffer options"
 
 # The user's config, state dir and keys are never touched: the scenario
 # runs in a throwaway home with an authinfo of /dev/null (ollama:local

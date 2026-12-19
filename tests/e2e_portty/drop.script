@@ -10,6 +10,10 @@
 # mention starts at the prompt column; the clear is synchronous in the
 # app, and the keys arrive in order, so the next paste needs no wait.
 #
+# The words are quoted the way the host's portty spells them: @Q@ is
+# that host's quote character ('...' on POSIX, "..." on Windows) and
+# @APOS@ its spelling of the apostrophe inside a word.
+#
 # Budgets are explicit and their sum stays well under the watchdog's
 # 60 s: 10 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 8 + slack.
 
@@ -19,36 +23,36 @@ wait-for "fake:1b" 5
 wait-for "❯" 5
 
 # One plain file: shell-quoted word in, mention out.
-send "\e[200~'@SANDBOX@/dropfx/a.png'\e[201~"
+send "\e[200~@Q@@SANDBOX@/dropfx/a.png@Q@\e[201~"
 wait-for @@SANDBOX@/dropfx/a.png 5
 send "\x03"
 
 # A name with a space: the mention is the quoted form, never the
-# terminal's single-quoted shell word.
-send "\e[200~'@SANDBOX@/dropfx/my file.png'\e[201~"
+# terminal's shell word.
+send "\e[200~@Q@@SANDBOX@/dropfx/my file.png@Q@\e[201~"
 wait-for '@"@SANDBOX@/dropfx/my file.png"' 5
-assert-not-contains "'@SANDBOX@/dropfx/my file.png'"
+assert-not-contains "@Q@@@SANDBOX@/dropfx/my file.png@Q@"
 send "\x03"
 
-# An apostrophe name: portty's '\'' shape resolves to the real path and
+# An apostrophe name: the host's escape resolves to the real path and
 # no shell escape survives.
-send "\e[200~'@SANDBOX@/dropfx/it'\''s.txt'\e[201~"
+send "\e[200~@Q@@SANDBOX@/dropfx/it@APOS@s.txt@Q@\e[201~"
 wait-for @@SANDBOX@/dropfx/it's.txt 5
-assert-not-contains "it'\''s.txt"
+assert-not-contains "@Q@@SANDBOX@/dropfx/it@APOS@s.txt@Q@"
 send "\x03"
 
 # A directory carries its trailing slash.
-send "\e[200~'@SANDBOX@/dropfx/adir'\e[201~"
+send "\e[200~@Q@@SANDBOX@/dropfx/adir@Q@\e[201~"
 wait-for @@SANDBOX@/dropfx/adir/ 5
 send "\x03"
 
 # A non-ASCII name stays a path.
-send "\e[200~'@SANDBOX@/dropfx/café.txt'\e[201~"
+send "\e[200~@Q@@SANDBOX@/dropfx/café.txt@Q@\e[201~"
 wait-for @@SANDBOX@/dropfx/café.txt 5
 send "\x03"
 
 # Two files: two mentions joined by one space.
-send "\e[200~'@SANDBOX@/dropfx/z.txt' '@SANDBOX@/dropfx/adir'\e[201~"
+send "\e[200~@Q@@SANDBOX@/dropfx/z.txt@Q@ @Q@@SANDBOX@/dropfx/adir@Q@\e[201~"
 wait-for "@@SANDBOX@/dropfx/z.txt @@SANDBOX@/dropfx/adir/" 5
 
 # Nothing was submitted: no mention note reached the transcript.
