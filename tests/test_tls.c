@@ -1750,6 +1750,91 @@ static void live_tls_probe(void)
     nm_connection_close(c);
 }
 
+/* The same fetch through the loop's own shape: nm_connect_async, the
+ * request queued before the dial finishes, then step + the declared
+ * interest + the deadline until the body is in. This is the composition
+ * the handshake step machine exists for (the blocking probe above never
+ * sees a live association or a PENDING step). On Windows the fd is armed
+ * with WSAEventSelect first — the TUI's subscription — so the step
+ * machine runs on a socket whose mode the association owns. One portable
+ * drive (nm_source_wait_any); the association is the only #ifdef. */
+static void live_tls_probe_async(void)
+{
+    if (!getenv("NM_LIVE_TLS") || !nm_tls_backend())
+        return;
+    NmConnectInfo ci = { 0 };
+    NmConnection *c =
+        nm_connect_async("openrouter.ai", 443, NM_TRANSPORT_TLS, &ci);
+    if (!c) {
+        printf("live TLS async probe: dial failed: %s\n",
+               *ci.detail ? ci.detail : "(no detail)");
+        return;
+    }
+#ifdef _WIN32
+    WSAEVENT ev = WSACreateEvent();
+    ASSERT_TRUE(ev != WSA_INVALID_EVENT);
+    ASSERT_TRUE(WSAEventSelect((SOCKET)nm_connection_fd(c), ev,
+                               FD_CLOSE | FD_READ | FD_WRITE | FD_CONNECT) ==
+                0);
+#endif
+    /* Queue only: a connection still dialling is never drained here. */
+    NmTransportStatus qs =
+        nm_request_queue(c, "GET", "/api/v1/models", NULL, 0, NULL, 0);
+    ASSERT_TRUE(qs == NM_TRANSPORT_OK || qs == NM_TRANSPORT_PENDING);
+
+    time_t t_end = time(NULL) + 30;
+    int sent = 0, pended = 0, steps = 0;
+    char buf[1024];
+    long got = 0;
+    int done = 0;
+    while (!done && time(NULL) < t_end) {
+        NmTransportStatus s = nm_connection_step(c);
+        steps++;
+        if (s != NM_TRANSPORT_OK && s != NM_TRANSPORT_PENDING) {
+            printf("live TLS async probe: step failed (%d): %s\n", (int)s,
+                   nm_connection_last_error(c));
+            break;
+        }
+        if (s == NM_TRANSPORT_PENDING)
+            pended++;
+        else
+            sent = 1; /* OK with a request queued: it is on the wire */
+        if (sent) {
+            long n = nm_read_body(c, buf + got, sizeof(buf) - 1 - (size_t)got);
+            if (n > 0) {
+                got += n;
+                if ((size_t)got >= sizeof(buf) - 1)
+                    done = 1;
+                continue; /* more may be buffered */
+            }
+            if (n == 0 || n == -1) {
+                done = 1;
+                break;
+            }
+        }
+        NmSource src = nm_connection_interest(c);
+        int w = nm_connection_wait_ms(c);
+        if (w < 0 || w > 100)
+            w = 100;
+        if (src.handle >= 0 && src.flags != 0)
+            nm_source_wait_any(&src, 1, w);
+    }
+    buf[got] = '\0';
+    const NmResponse *r = nm_response(c);
+    printf("live TLS async probe: status=%d steps=%d pended=%d body=%ld "
+           "[0:60]=%.60s\n",
+           r->status, steps, pended, got, buf);
+#ifdef _WIN32
+    WSAEventSelect((SOCKET)nm_connection_fd(c), NULL, 0); /* before close */
+    WSACloseEvent(ev);
+#endif
+    nm_connection_close(c);
+    ASSERT_TRUE(sent);
+    ASSERT_EQ(r->status, 200);
+    ASSERT_TRUE(got > 0);
+    ASSERT_TRUE(strncmp(buf, "{\"data\"", 7) == 0);
+}
+
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
@@ -1790,5 +1875,6 @@ int main(int argc, char *argv[])
     RUN_TEST(test_tls_handshake_budget_bounds_a_silent_peer);
     RUN_TEST(test_transport_survives_a_closed_peer);
     live_tls_probe();
+    live_tls_probe_async();
     TEST_SUMMARY();
 }
