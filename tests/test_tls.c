@@ -1533,7 +1533,200 @@ static void test_schannel_flight_view_keeps_leftover(void)
     ASSERT_EQ(v.keep_len, (size_t)100);
     ASSERT_EQ(v.keep_off, (size_t)0);
 }
+
+/* ---- the SSPI resources under a cancel ---------------------------- */
+
+/* A handshake abandoned with SSPI resources live (the ISC-allocated
+ * token, the security context, the credentials handle) must give every
+ * one of them back through schannel_close — and a leak or a double free
+ * is invisible to any pass/fail assertion. There is no AppVerifier or
+ * debug CRT under MinGW, and the process's heap is NOT a witness: a
+ * mutation that skips FreeCredentialsHandle or DeleteSecurityContext
+ * leaves HeapWalk and private-bytes totals inside their noise (measured),
+ * because those objects live in Schannel's own state. So the proof is a
+ * BALANCE: the five SSPI calls are interposed at link time
+ * (tests/Makefile.am passes -Wl,--wrap for the Schannel build) and the
+ * live counts must come back to where they started after a few hundred
+ * cancelled handshakes. A skipped free leaves one outstanding per round.
+ *
+ * Two shapes, alternating: the peer HOLDS (the cancel lands while the step
+ * waits for a ServerHello) and the peer HANGS UP at once (the failure
+ * lands mid-handshake). The path with a token still OUTSTANDING at close
+ * (a send that hit WSAEWOULDBLOCK, or failed, with the token unsent) is not
+ * reachable over loopback — a 300-byte ClientHello always fits the send
+ * window — and stays an audit item: one ownership slot, freed by SEND once
+ * the last byte is out, or by schannel_close. */
+
+static volatile LONG sspi_cred, sspi_ctx, sspi_buf;
+
+SECURITY_STATUS WINAPI __real_AcquireCredentialsHandleA(
+    SEC_CHAR *, SEC_CHAR *, unsigned long, void *, void *, SEC_GET_KEY_FN,
+    void *, PCredHandle, PTimeStamp);
+SECURITY_STATUS WINAPI __real_InitializeSecurityContextA(
+    PCredHandle, PCtxtHandle, SEC_CHAR *, unsigned long, unsigned long,
+    unsigned long, PSecBufferDesc, unsigned long, PCtxtHandle, PSecBufferDesc,
+    unsigned long *, PTimeStamp);
+SECURITY_STATUS WINAPI __real_FreeContextBuffer(void *);
+
+SECURITY_STATUS WINAPI __wrap_AcquireCredentialsHandleA(
+    SEC_CHAR *a, SEC_CHAR *b, unsigned long c, void *d, void *e,
+    SEC_GET_KEY_FN f, void *g, PCredHandle h, PTimeStamp i)
+{
+    SECURITY_STATUS r =
+        __real_AcquireCredentialsHandleA(a, b, c, d, e, f, g, h, i);
+    if (r == SEC_E_OK)
+        InterlockedIncrement(&sspi_cred);
+    return r;
+}
+
+/* The context is created by the FIRST call (no input context); the output
+ * token, when the call allocated one, is a buffer the caller owes back. */
+SECURITY_STATUS WINAPI __wrap_InitializeSecurityContextA(
+    PCredHandle a, PCtxtHandle b, SEC_CHAR *c, unsigned long d,
+    unsigned long e, unsigned long f, PSecBufferDesc g, unsigned long h,
+    PCtxtHandle i, PSecBufferDesc j, unsigned long *k, PTimeStamp l)
+{
+    int first = (b == NULL);
+    SECURITY_STATUS r =
+        __real_InitializeSecurityContextA(a, b, c, d, e, f, g, h, i, j, k, l);
+    if (first && (r == SEC_E_OK || r == SEC_I_CONTINUE_NEEDED))
+        InterlockedIncrement(&sspi_ctx);
+    if (j && j->pBuffers && j->pBuffers[0].pvBuffer)
+        InterlockedIncrement(&sspi_buf);
+    return r;
+}
+
+SECURITY_STATUS WINAPI __wrap_FreeContextBuffer(void *p)
+{
+    SECURITY_STATUS r = __real_FreeContextBuffer(p);
+    if (r == SEC_E_OK)
+        InterlockedDecrement(&sspi_buf);
+    return r;
+}
+
+/* FreeCredentialsHandle and DeleteSecurityContext are declared dllimport
+ * (KSECDDDECLSPEC), so the product calls them through their import-table
+ * slots: the wrap targets the slot, a pointer variable. */
+typedef SECURITY_STATUS(WINAPI *sspi_handle_fn)(void *);
+extern sspi_handle_fn __real___imp_FreeCredentialsHandle;
+extern sspi_handle_fn __real___imp_DeleteSecurityContext;
+
+static SECURITY_STATUS WINAPI wrap_free_cred(void *h)
+{
+    SECURITY_STATUS r = __real___imp_FreeCredentialsHandle(h);
+    if (r == SEC_E_OK)
+        InterlockedDecrement(&sspi_cred);
+    return r;
+}
+sspi_handle_fn __wrap___imp_FreeCredentialsHandle = wrap_free_cred;
+
+static SECURITY_STATUS WINAPI wrap_delete_ctx(void *h)
+{
+    SECURITY_STATUS r = __real___imp_DeleteSecurityContext(h);
+    if (r == SEC_E_OK)
+        InterlockedDecrement(&sspi_ctx);
+    return r;
+}
+sspi_handle_fn __wrap___imp_DeleteSecurityContext = wrap_delete_ctx;
+
+static volatile int churn_hangup;
+static volatile int churn_stop;
+
+static void *churn_server_thread(void *arg)
+{
+    int lfd = *(int *)arg;
+    while (!churn_stop) {
+        fd_set r;
+        FD_ZERO(&r);
+        FD_SET((SOCKET)lfd, &r);
+        struct timeval tv = { 0, 50 * 1000 };
+        if (select(0, &r, NULL, NULL, &tv) <= 0)
+            continue;
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0)
+            continue;
+        if (!churn_hangup) {
+            char drain[2048];
+            for (;;) { /* hold until the client cancels (EOF) */
+                fd_set cr;
+                FD_ZERO(&cr);
+                FD_SET((SOCKET)cfd, &cr);
+                struct timeval ctv = { 0, 20 * 1000 };
+                if (select(0, &cr, NULL, NULL, &ctv) <= 0) {
+                    if (churn_stop)
+                        break;
+                    continue;
+                }
+                if (recv(cfd, drain, sizeof(drain), 0) <= 0)
+                    break;
+            }
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+
+/* One abandoned handshake: dial, step until the ClientHello is out and
+ * the step waits (or the peer's hang-up fails it), then close. */
+static void churn_one_cancel(int port)
+{
+    NmConnectInfo ci = { 0 };
+    NmConnection *c = nm_connect_async("127.0.0.1", port, NM_TRANSPORT_TLS, &ci);
+    if (!c)
+        return;
+    for (int spin = 0; spin < 40; spin++) {
+        NmTransportStatus s = nm_connection_step(c);
+        if (s != NM_TRANSPORT_PENDING && s != NM_TRANSPORT_OK)
+            break; /* the hang-up (or any failure) ended it */
+        NmSource i = nm_connection_interest(c);
+        if (!churn_hangup && s == NM_TRANSPORT_PENDING && i.handle >= 0 &&
+            i.flags == (unsigned)NM_INTEREST_READ)
+            break; /* the ClientHello is out; the cancel lands in the wait */
+        if (i.handle >= 0 && i.flags != 0)
+            win_wait_interest((int)i.handle, i.flags, 25);
+    }
+    nm_connection_close(c);
+}
+
+#define CHURN_ROUNDS 300
+
+static void test_schannel_cancelled_handshakes_do_not_leak(void)
+{
+    if (!nm_tls_backend())
+        return;
+    int port = 0;
+    int lfd = test_bind_loopback(8, &port);
+    ASSERT_TRUE(lfd >= 0);
+    churn_stop = 0;
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, churn_server_thread, &lfd), 0);
+
+    /* The counts are deltas: what earlier tests in this process left
+     * (nothing, today) is not this test's to judge. */
+    long cred0 = sspi_cred, ctx0 = sspi_ctx, buf0 = sspi_buf;
+    for (int i = 0; i < CHURN_ROUNDS; i++) {
+        churn_hangup = i & 1;
+        churn_one_cancel(port);
+    }
+    long cred = sspi_cred - cred0, ctx = sspi_ctx - ctx0, buf = sspi_buf - buf0;
+
+    churn_stop = 1;
+    pthread_join(th, NULL);
+    close(lfd);
+    if (cred || ctx || buf)
+        printf("  leaked over %d cancels: credentials=%ld contexts=%ld "
+               "tokens=%ld\n",
+               CHURN_ROUNDS, cred, ctx, buf);
+    ASSERT_EQ(cred, 0);
+    ASSERT_EQ(ctx, 0);
+    ASSERT_EQ(buf, 0);
+}
 #else
+static void test_schannel_cancelled_handshakes_do_not_leak(void)
+{
+    printf("  (SSPI resource accounting is Windows/Schannel-only — n/a)\n");
+}
+
 static void test_schannel_record_view_consumed(void)
 {
     printf("  (Schannel record bookkeeping is Windows-only — n/a)\n");
@@ -1885,6 +2078,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_tls_handshake_on_loop_owned_socket);
     RUN_TEST(test_schannel_record_view_consumed);
     RUN_TEST(test_schannel_flight_view_keeps_leftover);
+    RUN_TEST(test_schannel_cancelled_handshakes_do_not_leak);
     RUN_TEST(test_tls_handshake_budget_bounds_a_silent_peer);
     RUN_TEST(test_transport_survives_a_closed_peer);
     live_tls_probe();

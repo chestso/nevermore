@@ -303,6 +303,15 @@ test_tls_SOURCES = test_tls.c ../src/clock.c ../src/transport.c ../src/transport
     $(TEST_TLS_SOURCE)
 test_tls_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_tls_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
+# The Schannel resource-balance case interposes the SSPI acquire/release
+# calls at link time (tests/test_tls.c says why a memory measurement cannot
+# see them); the two dllimport ones are wrapped at their import slot.
+if TLS_SCHANNEL
+test_tls_LDFLAGS += -Wl,--wrap=AcquireCredentialsHandleA \
+    -Wl,--wrap=InitializeSecurityContextA -Wl,--wrap=FreeContextBuffer \
+    -Wl,--wrap=__imp_FreeCredentialsHandle \
+    -Wl,--wrap=__imp_DeleteSecurityContext
+endif
 test_tls_LDADD = -lpthread $(TEST_TLS_LIBS)
 
 # Session: transcript + context window (pure C, links session.c +
