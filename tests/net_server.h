@@ -82,6 +82,10 @@ typedef struct
                             * pass instead of the whole body at once - a
                             * mid-round observer sees each event land,
                             * where a thread had to usleep for the same */
+    int whole_reply;       /* 1 = write the head AND the body in one pass
+                            * (the one-TLS-record shape a real peer
+                            * produces), instead of the default head, then
+                            * body on the next pump */
     NmTsOnRequest on_request;
 } NmTsRound;
 

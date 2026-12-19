@@ -473,7 +473,13 @@ const char *nm_response_header(const NmConnection *conn, const char *name);
  * returns NM_READ_WOULD_BLOCK (-2) when the socket has no bytes
  * pending. Reads are resumable at any boundary (mid response-head,
  * mid chunk header, mid chunk data) — all parse state lives in the
- * connection, nothing is dropped between calls. */
+ * connection, nothing is dropped between calls.
+ *
+ * Gzip bodies are decoded transparently below this same call: every
+ * byte handed over is decoded body, and NM_READ_WOULD_BLOCK means
+ * nothing is immediately available to hand over — even when the head
+ * itself was parsed inside that call (the decoder handoff completes
+ * before the call returns). */
 long nm_read_body(NmConnection *conn, char *buf, size_t buf_len);
 
 #define NM_READ_WOULD_BLOCK  (-2) /* socket would block: call again later */

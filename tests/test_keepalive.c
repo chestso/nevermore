@@ -679,11 +679,16 @@ static void test_fetch_consumes_a_gzipped_body(void)
     NmTsRound rs[1] = { { 0 } };
     rs[0].reply = resp;
     rs[0].reply_len = n;
+    /* Head AND body in one pass: the one-record shape a real peer
+     * sends for a small gzipped answer. The default split write would
+     * dodge the very path this test pins. */
+    rs[0].whole_reply = 1;
     NmTsServer *s = ka_start(rs, 1);
     ASSERT_NOT_NULL(s);
 
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    keepalive_on();
 
     NmFetchStream *f = nm_fetch_begin(base, "GET", "/models", NULL, NULL, NULL,
                                       0, NULL);
@@ -695,8 +700,18 @@ static void test_fetch_consumes_a_gzipped_body(void)
             break;
         NmSource src = nm_fetch_source(f);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
-                fprintf(stderr, "  (gzip fetch stalled: neither end moved)\n");
+            /* The peer holds the connection open and its whole reply
+             * is already delivered: a quiet slice here is a STALL, not
+             * a step. A loopback event lands in microseconds; 2 s is
+             * generous and still below the 5 s fetch idle deadline the
+             * stall used to hide behind (the drive loop re-stepped
+             * after the quiet timeout and completed anyway). */
+            int ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+            if (ready == 0)
+                fprintf(stderr,
+                        "  gzip fetch stalled: the driver waited with the "
+                        "head parsed and its compressed body pending\n");
+            ASSERT_TRUE(ready > 0);
         } else {
             nm_ts_pump(s);
         }
@@ -710,6 +725,7 @@ static void test_fetch_consumes_a_gzipped_body(void)
     ASSERT_STR_EQ(nm_json_str(probe), "gzip-works");
     nm_json_free(doc);
     nm_fetch_end(f);
+    keepalive_off();
     ka_stop(s);
 }
 

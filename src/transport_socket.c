@@ -1965,8 +1965,9 @@ long nm_socket_read_body(NmConnection *conn, char *buf, size_t buf_len)
             /* The head armed a decoder MID-CALL: from here the wrapper above
              * nm_read_body owns every byte, and a bare WOULD-BLOCK (never
              * data) is what guarantees no compressed octet crosses to a
-             * caller undecoded — the next call arrives armed and routes
-             * itself. */
+             * caller undecoded. nm_read_body consumes this sentinel in the
+             * SAME call (the body may already sit in scratch, and there is
+             * no fd event left to wake a caller that returned to its loop). */
             return NM_READ_WOULD_BLOCK;
     }
 

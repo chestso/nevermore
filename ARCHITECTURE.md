@@ -577,7 +577,9 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   above counts decoded bytes, the fetch caps are already the bomb backstop, and SSE stays incremental. The module
   keeps its own absolute ceiling (`NM_GZIP_MAX_OUT`) and an input budget over incompressible junk. No decode state
   survives an exchange: arming, resetting and freeing are per-exchange, so a pooled connection carries nothing into
-  its next one.
+  its next one. When the head parse arms the decoder mid-read, `nm_read_body` finishes the handoff in the SAME call:
+  `NM_READ_WOULD_BLOCK` is only ever returned with nothing buffered, so an event loop never waits on a fd that has
+  already delivered its last byte (the head-plus-body-in-one-record case).
 - `nm_socket_wait_ready_ms` retries EINTR (SIGWINCH can land mid-handshake).
 
 ## Agent loop

@@ -1069,7 +1069,15 @@ long nm_read_body(NmConnection *conn, char *buf, size_t buf_len)
         return -1;
     if (conn->gz)
         return gz_exchange(conn, buf, buf_len);
-    return nm_socket_read_body(conn, buf, buf_len);
+    long n = nm_socket_read_body(conn, buf, buf_len);
+    /* A head parsed INSIDE this call can arm the gzip decoder and leave
+     * the compressed body bytes pending in scratch. Re-drive the wrapper
+     * here so WOULD-BLOCK only ever means "nothing buffered, wait for the
+     * fd": the event loop may never see another FD_READ (the head parse
+     * already consumed every byte from the socket). */
+    if (n == NM_READ_WOULD_BLOCK && conn->gz)
+        return gz_exchange(conn, buf, buf_len);
+    return n;
 }
 
 NmTransportStatus nm_connection_set_nonblocking(NmConnection *conn)

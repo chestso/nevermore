@@ -66,6 +66,7 @@ struct NmTsServer
     size_t out_off;
     int head_sent;
     int paced; /* one SSE event per pass (the round's chunk_events) */
+    int whole; /* head + body in one pass (the round's whole_reply) */
     int close_after;
     /* the script */
     const NmTsRound *script;
@@ -238,10 +239,12 @@ static void ts_flush(NmTsServer *s)
     /* One protocol piece per pass: the head, then the body - or, when
      * the round paces, one SSE event per pass. A pass is one pump,
      * which is one client step apart: the split arrival the client's
-     * incremental parser must survive, without a timer anywhere. */
+     * incremental parser must survive, without a timer anywhere. A
+     * whole_reply round opts out of the split (the one-record shape a
+     * real peer produces for a small answer). */
     for (;;) {
         size_t limit = s->out_len;
-        if (!s->head_sent) {
+        if (!s->head_sent && !s->whole) {
             const char *blank = strstr(s->out, "\r\n\r\n");
             limit = blank ? (size_t)(blank - s->out) + 4 : s->out_len;
         } else if (s->paced && s->out_off < s->out_len) {
@@ -259,7 +262,8 @@ static void ts_flush(NmTsServer *s)
         }
         if (!s->head_sent) {
             s->head_sent = 1;
-            return; /* the body rides the NEXT pump */
+            if (!s->whole)
+                return; /* the body rides the NEXT pump */
         }
         if (s->out_off < s->out_len)
             return; /* paced: one event per pass */
@@ -385,6 +389,7 @@ void nm_ts_pump(NmTsServer *s)
             }
         }
         s->paced = r->chunk_events;
+        s->whole = r->whole_reply;
         s->close_after = r->close_after_reply;
     }
 
