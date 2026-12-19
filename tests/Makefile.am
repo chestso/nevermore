@@ -30,7 +30,6 @@ check_PROGRAMS = \
     test_spinner \
     test_history \
     test_markdown \
-    test_rewrap \
     test_highlight \
     test_image \
     test_image_codec \
@@ -395,7 +394,7 @@ test_helpers_CFLAGS = $(TEST_CFLAGS)
 
 # Agent: the full stream -> tool -> stream loop against a canned
 # loopback SSE server (the openai vtable with a test endpoint).
-test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../src/rewrap.c ../src/conversation_id.c ../src/session.c \
+test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../src/conversation_id.c ../src/session.c \
     ../src/image_bytes.c ../src/size.c \
     ../src/context.c ../src/reminder.c \
     ../src/skills.c \
@@ -443,11 +442,6 @@ test_markdown_SOURCES = test_markdown.c ../src/markdown.c \
     ../src/transcript.c
 test_markdown_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
 test_markdown_LDADD = $(NACRE_LIBS)
-
-# Reasoning display rewrapper (pure C): token-boundary newline repair
-# and clean-Markdown preservation, chunking-invariant.
-test_rewrap_SOURCES = test_rewrap.c ../src/rewrap.c
-test_rewrap_CFLAGS = $(TEST_CFLAGS)
 
 # Image tier: the policy half (src/image.c) + integration through
 # nacre's transcript with the real renderer pair. Links nacre (the
@@ -582,7 +576,7 @@ test_shell_ui_LDADD = $(NACRE_LIBS) -lpthread
 test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_app.c ../src/conf.c \
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
-    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/rewrap.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
     ../src/transcript.c ../src/transcript_md.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \

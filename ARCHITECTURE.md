@@ -620,18 +620,6 @@ choice. There are two carriers and two independent knobs:
 
 Rules:
 
-- **Display rewrap, never a wire rewrite.** Some routes (OpenCode Go's
-  `hy4`, an earlier Go DeepSeek route) inject newline runs between reasoning
-  token fragments on the stream. The agent therefore passes the display
-  channel through `src/rewrap.c`: a stateful pass that keeps clean Markdown
-  byte-for-byte, latches repair on an artifact signature (a 3+ newline run, a
-  newline before bare punctuation, or a newline followed by a single
-  indentation space), and then drops token-boundary breaks while preserving
-  fences, block markers and paragraph breaks. The session's `reasoning` text
-  is still the raw wire trace (echoed back unchanged); `reasoning_details` is
-  untouched. The transcript record and both frontends see the repaired
-  display bytes because the rewrap sits at the agent's display callback,
-  ahead of every UI.
 - `begin_round` attaches a field to an outgoing message only when the mode and
   the turn scope say so (`echo_trace` / `echo_details` in `agent.c`, the whole
   table in one place), so the wire client stays a dumb serializer. The modes:

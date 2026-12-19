@@ -49,7 +49,6 @@
 
 #include "file_ledger.h"
 #include "reminder.h"
-#include "rewrap.h"
 #include "size.h"
 
 #include "provider_internal.h"
@@ -218,12 +217,6 @@ struct NmAgent
     char *reasoning;
     size_t reasoning_len;
     size_t reasoning_cap;
-    /* Display-side rewrap for the reasoning channel (rewrap.h). The
-     * session's `reasoning` above stays the raw wire trace (it is
-     * echoed back), while on_delta receives the rewrapped text: some
-     * OpenCode Go routes inject token-boundary newlines into the
-     * reasoning stream. Reset per round. */
-    NmRewrap rewrap;
     /* This round's accumulated reasoning_details array (the structured
      * carrier). One reused buffer for the agent's life, truncated at
      * round_reset; copied into the session at finish_round (the
@@ -562,7 +555,6 @@ void nm_agent_free(NmAgent *a)
     free(a->last_error);
     free(a->text); /* reused round buffer; released with the agent */
     free(a->reasoning);
-    nm_rewrap_free(&a->rewrap);
     free(a->details);
     for (size_t i = 0; i < a->n_tool_images; i++)
         free(a->tool_images[i].tool);
@@ -1308,24 +1300,6 @@ const char *nm_agent_last_error(const NmAgent *a)
 /* Turn internals                                                    */
 /* ---------------------------------------------------------------- */
 
-/* Reasoning display callback: the rewrap pass produces display bytes;
- * forward them as the reasoning channel. */
-static void reason_display_emit(void *userdata, const char *text, size_t len)
-{
-    NmAgent *a = userdata;
-    if (a && a->on_delta && text && len)
-        a->on_delta(NM_STREAM_REASONING, text, NULL, 0, a->userdata);
-}
-
-/* Flush the reasoning display pass (phase boundary, tool call, round
- * end). Idempotent; the raw trace in a->reasoning is untouched. */
-static void reason_display_finish(NmAgent *a)
-{
-    if (!a)
-        return;
-    nm_rewrap_finish(&a->rewrap, reason_display_emit, a);
-}
-
 /* Streaming collector: content text accumulates into the agent's
  * reused round buffer; reasoning text accumulates into a second
  * reused buffer (recorded with the round's assistant message —
@@ -1342,14 +1316,6 @@ static void round_on_delta(NmStreamChannel channel, const char *delta_text,
     /* Any delta is progress: the inactivity deadline resets on the wire
      * activity that produced it (a live answer is never cut). */
     a->last_activity = nm_monotonic_seconds();
-
-    /* Any other channel ends the reasoning display phase (reasoning and
-     * content/image are phase-sequential; a tool-call completion also
-     * arrives below with delta_text NULL). Flush held reasoning display
-     * bytes before the next phase can reach the UI. */
-    if (channel != NM_STREAM_REASONING &&
-        channel != NM_STREAM_REASONING_DETAILS)
-        reason_display_finish(a);
 
     /* A generated image: the WHOLE data URL in one event. The received
      * bytes are attached VERBATIM into the session
@@ -1444,11 +1410,9 @@ static void round_on_delta(NmStreamChannel channel, const char *delta_text,
             memcpy(a->reasoning + a->reasoning_len, delta_text, dlen);
             a->reasoning_len += dlen;
             a->reasoning[a->reasoning_len] = '\0';
-            /* Display only: rewrap token-boundary newline artifacts;
-             * the session keeps the raw wire trace above. */
             if (a->on_delta)
-                nm_rewrap_feed(&a->rewrap, delta_text, dlen,
-                               reason_display_emit, a);
+                a->on_delta(NM_STREAM_REASONING, delta_text, NULL, 0,
+                            a->userdata);
             return;
         }
         size_t dlen = strlen(delta_text);
@@ -1472,7 +1436,6 @@ static void round_on_delta(NmStreamChannel channel, const char *delta_text,
         /* Final call: tool calls delivered; ownership of the array
          * moves to us. We free with nm_tool_calls_free at round end
          * (after the session has copied what it keeps). */
-        reason_display_finish(a);
         a->calls = (NmToolCall *)calls;
         a->n_calls = n_calls;
     }
@@ -1665,7 +1628,6 @@ static void round_reset(NmAgent *a)
     a->reasoning_len = 0;
     if (a->reasoning)
         a->reasoning[0] = '\0';
-    nm_rewrap_reset(&a->rewrap);
     /* The round's reasoning_details array dies with the round — a VOID
      * round's partial accumulation included (the retry starts empty:
      * the signature is not the answer, and a stale one must never ride
@@ -2378,10 +2340,6 @@ static int void_round(NmAgent *a, const NmChatResult *r)
 
 static int finish_round(NmAgent *a, const NmChatResult *r)
 {
-    /* The round is over: release any reasoning display bytes still
-     * held by the rewrap pass before the next phase/state reports. */
-    reason_display_finish(a);
-
     /* The round's provider response metadata (the served upstream
      * rate windows): preserved across every finish (including failed rounds). */
     a->round_meta = r->meta;

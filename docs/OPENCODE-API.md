@@ -235,22 +235,7 @@ Delta shape (Go, `glm-5.3-flash`, probed):
     Go at all — the Go catalog files it under `messages` only,
     while Zen serves it over chat-completions **with** the field.
     The distinctions above stopped being guesswork: a client can
-    read the key off the catalog. (2026-12-16 catalog: `hy4` now
-    carries `reasoning_field: "reasoning_content"`, yet its chat
-    stream still sends `delta.reasoning` + `reasoning_details`.)
-  - **Reasoning streams can carry token-boundary newline runs**
-    (2026-12-16 wire dump, Go `hy4`; an earlier Go DeepSeek route did
-    the same). Deltas split the trace into small token fragments and
-    insert newline runs of 1-3 characters between them, even inside
-    words or JSON strings — e.g. `"The\n thom\nasc1971\n Codeberg"`
-    for the sentence "The thomasc1971 Codeberg". `reasoning_details`
-    repeats the same text per element. Some rounds are clean, some
-    are affected, and replaying a captured request from outside
-    nevermore (plain HTTP SSE client) reproduces the newlines — the
-    bytes come from the upstream, not the client's SSE/JSON path.
-    The raw trace stays in the session (the echo-back source);
-    nevermore rewraps only the display stream (drop token-boundary
-    breaks, keep Markdown structure — `src/rewrap.c`).
+    read the key off the catalog.
 - Tool calls: byte-identical to OpenAI. Leaked argument: one
   delta carries `delta.tool_calls[0]` with `index`, `id`
   (`chatcmpl-tool-<hex>`), `type:"function"`, and the complete

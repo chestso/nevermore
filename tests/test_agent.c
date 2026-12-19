@@ -2232,73 +2232,6 @@ static void test_agent_reasoning_echoed_by_default(void)
     remove(FIXTURE);
 }
 
-/* Display rewrap is presentation only: the reasoning channel gets the
- * repaired text (no token-boundary newlines), while the session's raw
- * trace — what the next request echoes as reasoning_content — keeps
- * the wire's bytes unchanged. */
-static void test_agent_reasoning_display_rewrap_keeps_raw_echo(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"The\\n thom\\nasc1971\\n Codeberg\\n\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\" user\\n redirect\\n.\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_rw\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all"), 0);
-
-    int rc = nm_agent_start(agent, "read the fixture", NULL, 0);
-    rc = agent_drive(s, agent, 2000);
-    ag_take(s);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-
-    /* Display: one repaired sentence. */
-    ASSERT_STR_EQ(g_reasoning, "The thomasc1971 Codeberg user redirect.");
-    ASSERT_STR_EQ(g_text, "all done");
-
-    /* Wire: the raw trace, token-boundary newlines and all. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1],
-                       "\"reasoning_content\":\"The\\n thom\\nasc1971\\n"
-                       " Codeberg\\n user\\n redirect\\n.\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
 /* The wire that NEEDS the echo gets it by default: opencode:go's
  * `deepseek` endpoint 400s a replayed tool-call turn that omits
  * `reasoning_content` (docs/OPENCODE-API.md §3), and with NO store key
@@ -8325,7 +8258,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_reasoning_collected_and_echoed);
     RUN_TEST(test_agent_reasoning_not_echoed_when_off);
     RUN_TEST(test_agent_reasoning_echoed_by_default);
-    RUN_TEST(test_agent_reasoning_display_rewrap_keeps_raw_echo);
     RUN_TEST(test_agent_reasoning_echo_default_on_the_wire_that_needs_it);
     RUN_TEST(test_agent_reasoning_echo_user_overrides_the_default);
     RUN_TEST(test_agent_reasoning_echo_tools_scope);
