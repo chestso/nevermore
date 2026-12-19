@@ -729,6 +729,59 @@ static void test_fetch_consumes_a_gzipped_body(void)
     ka_stop(s);
 }
 
+/* The deadline is checked ONLY when a read finds nothing: a step that wakes
+ * after the idle window with the response already sitting in the socket must
+ * deliver it, not fail with the budget expired. The fake clock moves past the
+ * deadline; nothing sleeps. */
+static void test_fetch_deadline_does_not_fail_buffered_reply(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = RESP_200_CL, .whole_reply = 1 },
+    };
+    NmTsServer *s = ka_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+
+    NmFetchStream *f = nm_fetch_begin(base, "GET", "/models", NULL, NULL, NULL,
+                                      0, NULL);
+    ASSERT_NOT_NULL(f);
+
+    /* Drive until the request has landed and the whole reply is flushed,
+     * WITHOUT reading it into the fetch: the bytes wait in the socket. */
+    NmCatalogStatus st = NM_CATALOG_PENDING;
+    for (int spins = 0; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
+        st = nm_fetch_step(f);
+        if (st != NM_CATALOG_PENDING)
+            break;
+        NmSource src = nm_fetch_source(f);
+        if (!(src.handle >= 0 && src.flags)) {
+            nm_ts_pump(s);
+            continue;
+        }
+        int ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+        ASSERT_TRUE(ready > 0);
+        if (nm_ts_requests(s) >= 1)
+            break; /* the reply was flushed in that pump */
+    }
+    ASSERT_EQ(st, NM_CATALOG_PENDING);
+    ASSERT_EQ(nm_ts_requests(s), 1);
+
+    /* The idle window passes while the reply waits unread. */
+    nm_test_clock_advance_ms(6000);
+
+    st = nm_fetch_step(f);
+    ASSERT_EQ(st, NM_CATALOG_OK);
+
+    NmJson *doc = nm_fetch_take(f);
+    ASSERT_NOT_NULL(doc);
+    nm_json_free(doc);
+    nm_fetch_end(f);
+    nm_test_clock_reset();
+    ka_stop(s);
+}
+
 /* The reset guard: exchange 1 decodes a gzipped body; exchange 2 — the SAME
  * persistent socket, keep-alive on — answers PLAIN. The queue-side reset frees
  * the armed decoder, and a stale arm would route the plain answer through the
@@ -804,6 +857,7 @@ int main(void)
     RUN_TEST(test_keepalive_off_is_todays_wire);
     RUN_TEST(test_204_on_a_persistent_socket);
     RUN_TEST(test_fetch_consumes_a_gzipped_body);
+    RUN_TEST(test_fetch_deadline_does_not_fail_buffered_reply);
     RUN_TEST(test_gz_exchange_leaves_no_decode_state);
 
     RUN_TEST(test_redial_repairs_a_dropped_reuse);

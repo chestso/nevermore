@@ -2136,16 +2136,6 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
     if (f->deadline == 0)
         f->deadline = nm_monotonic_seconds() +
                       (double)NM_FETCH_IDLE_TIMEOUT_MS / 1000.0;
-    if (nm_monotonic_seconds() >= f->deadline) {
-        /* The degradation is on the record: the wire log says the
-         * catalog fetch gave up, so a session that fell back to the
-         * built-in list is not a mystery. */
-        nm_wire_tap_error(f->conn, "fetch",
-                          "the response budget expired (no bytes for the "
-                          "whole window)");
-        fetch_fail(f);
-        return NM_CATALOG_ERR;
-    }
 
     for (;;) {
         if (f->len >= (f->max_body ? f->max_body : NM_FETCH_BODY_MAX)) {
@@ -2166,8 +2156,23 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
         }
         long n =
             nm_read_body(f->conn, f->body + f->len, f->cap - f->len - 1);
-        if (n == NM_READ_WOULD_BLOCK)
+        if (n == NM_READ_WOULD_BLOCK) {
+            /* Only a read that found nothing can call the window silent:
+             * checking BEFORE the attempt failed a step that woke late
+             * with the body already buffered (the gzip head+body-in-
+             * one-read shape). */
+            if (nm_monotonic_seconds() >= f->deadline) {
+                /* The degradation is on the record: the wire log says
+                 * the fetch gave up, so a session that fell back to a
+                 * degraded value is not a mystery. */
+                nm_wire_tap_error(f->conn, "fetch",
+                                  "the response budget expired (no bytes for the "
+                                  "whole window)");
+                fetch_fail(f);
+                return NM_CATALOG_ERR;
+            }
             return NM_CATALOG_PENDING;
+        }
         if (n < 0) {
             fetch_fail(f);
             return NM_CATALOG_ERR;
