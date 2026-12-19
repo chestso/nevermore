@@ -450,11 +450,10 @@ static void test_tls_no_backend_fails_fast(void)
  *
  * POSIX proves the SIGPIPE half in a forked child that starts from the
  * app's disposition. Windows has no SIGPIPE, so the same drive runs
- * inline there: what it proves is that the blocking send into a peer
- * that has hung up ANSWERS (ERR_SEND) instead of parking in send().
- * (A park was measured under wine 11.20; real Winsock is the question
- * this case answers on a real Windows box. Run it under the watchdog.)
- */
+ * inline there: what it proves is that the exchange with a peer that has
+ * hung up ENDS with an error instead of parking in send(). (A park was
+ * measured under wine 11.20; real Winsock takes the body and the error
+ * arrives at the response head — see the Windows branch below.) */
 static int closed_peer_listen_fd = -1;
 static int closed_peer_port;
 

@@ -231,3 +231,43 @@ outside the app's transcript: do not assert stderr's presence or absence. Not
 covered here: the Esc interrupt ladder (the polite interrupt IS the Job
 Object kill under wine, so the grace deadline is moot there) and anything a
 real console answers differently — hardware remains the only judge.
+
+### A real Windows box (native MSYS2/UCRT64, Schannel)
+
+Wine is not a Windows: where one is at hand, these run on the real thing and
+outrank the wine smoke above.
+
+- **The suite** builds and runs natively (`make check`), and the e2e
+  scenarios under `tests/e2e_portty` run through coffer's ConPTY backend when
+  `coffer` and `python3` are on `PATH` — including the `!` shell run.
+- **Real Schannel:** `NM_LIVE_TLS=1 build/tests/test_tls.exe -v` runs two live
+  legs against a public endpoint: the blocking fetch and one through
+  `nm_connect_async` with the fd armed by `WSAEventSelect`, the TUI's own shape
+  (a held association owns the socket's mode, so this is the composition the
+  step machine runs in on Windows). The full path adds a turn through the TUI
+  under coffer with a throwaway `NEVERMORE_AUTHINFO` holding the one provider
+  line — never the real file, and never in a committed capture.
+- **The dot breathes through a stalled handshake:** a raw TCP stub that accepts
+  and never answers, `NEVERMORE_BASE_URL=https://127.0.0.1:<port>/v1`, a short
+  `NEVERMORE_HANDSHAKE_TIMEOUT_MS`, and an ad-hoc coffer script that renders
+  across the stall. `render` shows only glyphs (the dot is `●` throughout);
+  the pulse is colour, so read the `-o` raw capture for the `38;2;r;g;b` runs
+  before each `●` — a smooth ramp up and down for the budget's length is the
+  property, and the turn must then fail with the handshake's timeout reason.
+- **A blocking send into a closed peer does not park on real Winsock** (it did
+  under wine 11.20). Loopback takes the whole megabyte before the peer's reset
+  is visible to `send()`, so the send reports done and the exchange ends at the
+  response head with the peer-closed error; `test_transport_survives_a_closed_peer`
+  pins that it ENDS with an error, inline (no `fork`, no SIGPIPE to survive).
+- **SSPI resources are pinned as a balance, not a measurement.** A skipped
+  `FreeCredentialsHandle`/`DeleteSecurityContext` leaves HeapWalk and
+  private-bytes totals inside their noise, so a heap probe would pass over a
+  leak. `test_tls` interposes the five SSPI calls with `-Wl,--wrap`
+  (`tests/Makefile.am`, Schannel build only) and requires the live counts back
+  at zero after hundreds of cancelled handshakes. Two traps: `FreeCredentialsHandle`
+  and `DeleteSecurityContext` are `dllimport` in the MinGW headers, so their
+  wrap targets the import slot (`--wrap=__imp_…`, a function-pointer variable
+  named `__wrap___imp_…`); and the token still outstanding at close (a send
+  that would block with the token unsent) cannot be forced over loopback, so
+  that path is held by audit: one ownership slot, freed by the handshake's send
+  state once the last byte is out, or by `schannel_close`.
