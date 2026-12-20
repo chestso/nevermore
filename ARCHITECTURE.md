@@ -1537,8 +1537,14 @@ still commits our rows.
   `tui_row_end`, and base and span attrs compose by OR-ing into **one** SGR run,
   never nested. Only bytes that can no longer change reach the terminal; the
   live region renders in `view()`. Tables and standalone image lines are
-  block-granular (table cells stay span-free, since the width math counts SGR
-  bytes as glyphs).
+  block-granular. Table cells are styled runs from day one: the shared
+  inline walker flattens a cell into display text (delimiters stripped,
+  `\|` unescaped) plus a run overlay, and the width and wrap walks see
+  only those plain bytes — no SGR byte ever reaches a measurement walk.
+  Column widths come from the header row alone (floor 2, widest-shrink
+  to fit), so body rows never move a border; cells wrap vertically on
+  cluster boundaries, a full grid separates every row, and `rows_cap`
+  windows the live tail by frame row.
   - **A blank line the model wrote is content.** nacre draws no row for a `BLANK`
     verdict, so the first blank of a run continues its block and the renderer
     draws the empty row; the second blank is a separator. Tables and images are

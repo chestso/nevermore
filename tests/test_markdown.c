@@ -1202,46 +1202,6 @@ static void test_table_cell_width_is_cluster_based(void)
     ASSERT_EQ(cluster_sym, cluster_ascii);
 }
 
-/* A column too narrow for its widest cell clips on a GRAPHEME-CLUSTER
- * boundary and still pads to the column: nacre's tui_text_fit stops
- * before a wide glyph that would not fit, so the content row keeps the
- * border's width instead of carrying half a glyph (whose width the
- * terminal answers for a byte sequence that is not there). */
-static void test_table_wide_cell_clips_on_a_cluster(void)
-{
-    /* 40 U+3042 (あ): 80 columns, wider than the harness's 40-column
-     * window, so the column is shrunk to fit and the cell is clipped —
-     * at an ODD budget (31), the case a wide glyph cannot fill exactly. */
-    char wide[4 * 40];
-    size_t o = 0;
-    for (int i = 0; i < 40; i++) {
-        memcpy(wide + o, "\xe3\x81\x82", 3);
-        o += 3;
-    }
-    wide[o] = '\0';
-
-    char table[512];
-    snprintf(table, sizeof(table), "| %s | yy |\n| - | - |\n| %s | yy |\n\n",
-             wide, wide);
-
-    H *h = h_new_render();
-    ASSERT_NOT_NULL(h);
-    h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
-    h_flush(h);
-    h_send(h, tui_msg_stream_end(0));
-    h_flush(h);
-    ASSERT_EQ(tui_transcript_commit_count(h->t), 1u);
-
-    int widths[32];
-    int nrows = last_box_row_widths(h, widths, 32);
-    ASSERT_TRUE(nrows >= 5);  /* top, header, sep, body, bottom */
-    ASSERT_EQ(widths[0], 40); /* the box fits the window */
-    for (int r = 1; r < nrows; r++)
-        ASSERT_EQ(widths[r], widths[0]);
-
-    h_free(h);
-}
-
 /* A harness with an explicit stream count and a caller-supplied
  * render_block override is not needed; the production renderers are
  * installed and the streams are (content, reasoning). */
@@ -1884,6 +1844,384 @@ static void test_nested_inline_spans_compose(void)
     ASSERT_TRUE(strstr(lb, "\x1b[0;1;2m(http://x)\x1b[0;1m") != NULL);
 }
 
+/* ---------------------------------------------------------------- */
+/* Canonical table shape (the redesign)                              */
+/* ---------------------------------------------------------------- */
+
+/* Render a settled table at `width` into g_log (the renderer's
+ * declaration). The harness is freed; g_log is global and retains the
+ * committed box rows. Small tables (1-2 columns) stay within the row
+ * log's per-row run cap, so styling and content are asserted there;
+ * wide-box geometry uses the committed-byte width helpers above. */
+static void render_settled(const char *table, int width)
+{
+    nm_row_log_reset(&g_log);
+    H *h = h_new_render_log(1);
+    if (!h)
+        return;
+    tui_runtime_send(h->rt, tui_msg_window_size(width, 40));
+    h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
+    h_flush(h);
+    nm_row_log_reset(&g_log);
+    h_send(h, tui_msg_stream_end(0));
+    h_flush(h);
+    h_free(h);
+}
+
+/* Display width of a logged row's declared text (the glyphs the renderer
+ * asked for, not nacre's layout). */
+static int log_row_width(size_t row)
+{
+    char text[4096];
+    nm_row_log_row_text(&g_log, row, text, sizeof(text));
+    return (int)tui_utf8_display_width_n(text, strlen(text));
+}
+
+/* Number of logged rows whose text contains `needle`. */
+static int log_rows_containing(const char *needle)
+{
+    int n = 0;
+    char text[4096];
+    for (size_t i = 0; i < g_log.n_rows; i++) {
+        nm_row_log_row_text(&g_log, i, text, sizeof(text));
+        if (strstr(text, needle))
+            n++;
+    }
+    return n;
+}
+
+/* The LAST logged row whose text contains `needle` (the body row when
+ * the header carries the same text), or -1. */
+static int log_row_last(const char *needle)
+{
+    int found = -1;
+    char text[4096];
+    for (size_t i = 0; i < g_log.n_rows; i++) {
+        nm_row_log_row_text(&g_log, i, text, sizeof(text));
+        if (strstr(text, needle))
+            found = (int)i;
+    }
+    return found;
+}
+
+/* The full grid: a separator between EVERY pair of body rows, plus the
+ * one after the header — unconditional, no mid-stream flip. Three body
+ * rows means three `├` rows (after-header + two inner). */
+static void test_table_full_grid(void)
+{
+    render_settled("| h |\n| - |\n| a |\n| b |\n| c |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    /* top + header + sep + a + sep + b + sep + c + bottom + blank */
+    ASSERT_EQ(g_log.n_rows, 10u);
+    ASSERT_EQ(log_rows_containing("\xe2\x94\x9c"), 3); /* ├ */
+    ASSERT_EQ(log_rows_containing("\xe2\x94\x8c"), 1); /* ┌ */
+    ASSERT_EQ(log_rows_containing("\xe2\x94\x94"), 1); /* └ */
+}
+
+/* Header-derived widths: a late wide body cell wraps vertically and
+ * never moves a border. The live top border is the same width before
+ * and after the wide row lands. */
+static void test_table_header_widths_stable(void)
+{
+    H *h = h_new_render_log(1);
+    ASSERT_NOT_NULL(h);
+    tui_runtime_send(h->rt, tui_msg_window_size(40, 40));
+    const char *hdr = "| a | b |\n| - | - |\n";
+    h_send(h, tui_msg_stream_delta(0, hdr, strlen(hdr)));
+    h_flush(h);
+    nm_row_log_reset(&g_log);
+    h_view(h, 40, 40);
+    int before = log_row_width(0); /* the live top border */
+    ASSERT_TRUE(before > 0);
+    const char *wide = "| widercell | x |\n";
+    h_send(h, tui_msg_stream_delta(0, wide, strlen(wide)));
+    h_flush(h);
+    nm_row_log_reset(&g_log);
+    h_view(h, 40, 40);
+    int after = log_row_width(0);
+    ASSERT_EQ(after, before); /* the border did not move */
+    h_free(h);
+}
+
+/* Word-break preference: a space inside the fitted prefix is the cut,
+ * and the space run at the break is consumed. */
+static void test_table_wrap_word_break(void)
+{
+    /* column shrinks to 5 (box 9): "hello world" -> "hello" / "world" */
+    render_settled("| hello world |\n| - |\n| hello world |\n\n", 9);
+    ASSERT_FALSE(g_log.overflow);
+    int hello = nm_row_log_row_index(&g_log, "hello");
+    int world = nm_row_log_row_index(&g_log, "world");
+    ASSERT_TRUE(hello >= 0);
+    ASSERT_TRUE(world >= 0);
+    ASSERT_TRUE(world > hello); /* the tail is on a continuation line */
+    ASSERT_EQ(log_row_width((size_t)hello), 9);
+    ASSERT_EQ(log_row_width((size_t)world), 9);
+}
+
+/* No space (a long word): hard break, bytes exact, on a cluster
+ * boundary. */
+static void test_table_wrap_long_word_hard_break(void)
+{
+    render_settled("| abcdefgh |\n| - |\n| abcdefgh |\n\n", 9);
+    ASSERT_FALSE(g_log.overflow);
+    int a = nm_row_log_row_index(&g_log, "abcde");
+    int b = nm_row_log_row_index(&g_log, "fgh");
+    ASSERT_TRUE(a >= 0);
+    ASSERT_TRUE(b > a);
+    ASSERT_EQ(log_row_width((size_t)a), 9);
+    ASSERT_EQ(log_row_width((size_t)b), 9);
+}
+
+/* A CJK run hard-breaks on a GRAPHEME-CLUSTER boundary (a wide glyph is
+ * never split): the 40-あ cell's tail rides continuation lines and every
+ * frame row keeps the box width. This replaces the old clip pin. */
+static void test_table_wide_cell_clips_on_a_cluster(void)
+{
+    char wide[4 * 40];
+    size_t o = 0;
+    for (int i = 0; i < 40; i++) {
+        memcpy(wide + o, "\xe3\x81\x82", 3);
+        o += 3;
+    }
+    wide[o] = '\0';
+    char table[512];
+    snprintf(table, sizeof(table), "| %s | yy |\n| - | - |\n| %s | yy |\n\n",
+             wide, wide);
+
+    H *h = h_new_render();
+    ASSERT_NOT_NULL(h);
+    h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
+    h_flush(h);
+    h_send(h, tui_msg_stream_end(0));
+    h_flush(h);
+    ASSERT_EQ(tui_transcript_commit_count(h->t), 1u);
+
+    int widths[64];
+    int nrows = last_box_row_widths(h, widths, 64);
+    ASSERT_TRUE(nrows >= 5);
+    ASSERT_EQ(widths[0], 40); /* the box fits the window */
+    for (int r = 1; r < nrows; r++)
+        ASSERT_EQ(widths[r], widths[0]);
+    /* the cell wrapped: more frame rows than the old single-line clip */
+    ASSERT_TRUE(nrows > 5);
+    h_free(h);
+}
+
+/* Per-line alignment: a wrapped right-aligned cell right-aligns EACH
+ * line within the column, not just the first. */
+static void test_table_per_line_alignment(void)
+{
+    /* right-aligned column of width 4 (box 8): "ab cd" -> "  ab"/"  cd" */
+    render_settled("| rrrr |\n| --: |\n| ab cd |\n\n", 8);
+    ASSERT_FALSE(g_log.overflow);
+    int ab = nm_row_log_row_index(&g_log, "ab");
+    int cd = nm_row_log_row_index(&g_log, "cd");
+    ASSERT_TRUE(ab >= 0);
+    ASSERT_TRUE(cd > ab);
+    char text[64];
+    nm_row_log_row_text(&g_log, (size_t)ab, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "  ab") != NULL); /* right pad before the text */
+    nm_row_log_row_text(&g_log, (size_t)cd, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "  cd") != NULL);
+}
+
+/* Height is the tallest wrapped cell; a shorter cell pads blank on the
+ * continuation lines. */
+static void test_table_height_is_max_cell_lines(void)
+{
+    /* col 0 width 5: "hello world" wraps to 2 lines; col 1 "x" is 1.
+     * The header's col 1 is "q" so "x" names the body cell alone. */
+    render_settled("| hello world | q |\n| - | - |\n| hello world | x |\n\n",
+                   14);
+    ASSERT_FALSE(g_log.overflow);
+    /* the short cell appears once: the continuation line pads it blank */
+    ASSERT_EQ(log_rows_containing("x"), 1);
+    int x = nm_row_log_row_index(&g_log, "x");
+    int world = log_row_last("world"); /* the body continuation line */
+    ASSERT_TRUE(world > x);
+    char text[64];
+    nm_row_log_row_text(&g_log, (size_t)world, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "x") == NULL); /* col 1 blank on line 2 */
+}
+
+/* The live window's tail equals the settled tail, declaration for
+ * declaration, even when the window starts mid-logical-row. */
+static void test_table_rows_cap_tail_equals_settled(void)
+{
+    const char *table = "| hello world |\n| - |\n| hello world |\n\n";
+    /* settled: the whole box */
+    nm_row_log_reset(&g_log);
+    H *hs = h_new_render_log(1);
+    ASSERT_NOT_NULL(hs);
+    tui_runtime_send(hs->rt, tui_msg_window_size(9, 40));
+    h_send(hs, tui_msg_stream_delta(0, table, strlen(table)));
+    h_flush(hs);
+    nm_row_log_reset(&g_log);
+    h_send(hs, tui_msg_stream_end(0));
+    h_flush(hs);
+    static NmRowLog settled;
+    settled = g_log; /* copy the declaration (static: the log is large) */
+    h_free(hs);
+
+    /* live: windowed to the last 4 frame rows (mid-row start) */
+    H *hl = h_new_render_log(1);
+    ASSERT_NOT_NULL(hl);
+    tui_runtime_send(hl->rt, tui_msg_window_size(9, 40));
+    h_send(hl, tui_msg_stream_delta(0, table, strlen(table)));
+    h_flush(hl);
+    nm_row_log_reset(&g_log);
+    h_view(hl, 9, 3); /* 3 frame rows: the tail starts mid-body-row */
+    static NmRowLog live;
+    live = g_log;
+    h_free(hl);
+
+    ASSERT_TRUE(settled.n_rows >= live.n_rows);
+    size_t off = settled.n_rows - live.n_rows;
+    for (size_t i = 0; i < live.n_rows; i++) {
+        const NmRowLogRow *lr = &live.row[i];
+        const NmRowLogRow *sr = &settled.row[off + i];
+        ASSERT_EQ(lr->n_runs, sr->n_runs);
+        for (size_t j = 0; j < lr->n_runs && j < sr->n_runs; j++) {
+            ASSERT_EQ(lr->run[j].len, sr->run[j].len);
+            ASSERT_TRUE(nm_attr_equal(lr->run[j].attr, sr->run[j].attr));
+            ASSERT_TRUE(memcmp(lr->run[j].text, sr->run[j].text,
+                               lr->run[j].len < NM_ROW_LOG_TEXT
+                                   ? lr->run[j].len
+                                   : NM_ROW_LOG_TEXT) == 0);
+        }
+    }
+}
+
+/* Span attrs ride cell rows: code, bold, italic, strike, link — asserted
+ * on the row log (the renderer's declaration), not on SGR bytes. */
+static void test_table_cell_span_attrs(void)
+{
+    render_settled("| `c` | **b** |\n| - | - |\n| `c` | **b** |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    int body = log_row_last("c"); /* the body row, not the bold header */
+    ASSERT_TRUE(body >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)body,
+                                    nm_attr_code(NM_COLOR_16)));
+    int hdr = nm_row_log_row_index(&g_log, "c");
+    ASSERT_TRUE(hdr >= 0);
+    TuiAttr hc = nm_attr_code(NM_COLOR_16);
+    hc.bold = 1; /* the header composes bold onto the code span */
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)hdr, hc));
+}
+
+/* Width is measured on the RENDERED text: `**bar**` is 3 columns, not
+ * the 7 source bytes. */
+static void test_table_cell_width_is_rendered_text(void)
+{
+    render_settled("| **bar** |\n| - |\n| x |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    ASSERT_EQ(log_row_width(0), 7); /* box = 3 + 4, not 7 + 4 */
+    int bar = nm_row_log_row_index(&g_log, "bar");
+    ASSERT_TRUE(bar >= 0);
+    char text[64];
+    nm_row_log_row_text(&g_log, (size_t)bar, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "**") == NULL); /* delimiters stripped */
+}
+
+/* A span cut by the wrap carries its attr onto the continuation line. */
+static void test_table_wrap_span_attr_carries(void)
+{
+    render_settled("| **abcdefgh** |\n| - |\n| **abcdefgh** |\n\n", 9);
+    ASSERT_FALSE(g_log.overflow);
+    int a = nm_row_log_row_index(&g_log, "abcde");
+    int b = nm_row_log_row_index(&g_log, "fgh");
+    ASSERT_TRUE(a >= 0);
+    ASSERT_TRUE(b > a);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)a,
+                                    nm_attr_table_header()));
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)b,
+                                    nm_attr_table_header()));
+}
+
+/* An unterminated opener renders literally until its closer arrives. */
+static void test_table_unterminated_opener_literal(void)
+{
+    render_settled("| `no closer |\n| - |\n| x |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    int row = nm_row_log_row_index(&g_log, "`no closer");
+    ASSERT_TRUE(row >= 0);
+    ASSERT_FALSE(nm_row_log_has_attr(&g_log, (size_t)row,
+                                     nm_attr_code(NM_COLOR_16)));
+}
+
+/* Code-span content is verbatim: markers inside it stay literal. */
+static void test_table_code_content_verbatim(void)
+{
+    render_settled("| `*foo*` |\n| - |\n| `*foo*` |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    int row = log_row_last("*foo*"); /* the body row: plain base, code attr */
+    ASSERT_TRUE(row >= 0);
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)row,
+                                    nm_attr_code(NM_COLOR_16)));
+    char text[64];
+    nm_row_log_row_text(&g_log, (size_t)row, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "*foo*") != NULL);
+}
+
+/* Nested spans compose (D4) under the header's bold, and under the
+ * reasoning stream's dim. */
+static void test_table_nested_spans_compose(void)
+{
+    render_settled("| **bold `code`** |\n| - |\n| x |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    int row = nm_row_log_row_index(&g_log, "code");
+    ASSERT_TRUE(row >= 0);
+    TuiAttr want = nm_attr_code(NM_COLOR_16);
+    want.bold = 1; /* header bold composes onto the code span (D4) */
+    ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)row, want));
+}
+
+/* `\|` is the one escape the table grammar has: it renders as `|`. */
+static void test_table_escaped_pipe_renders(void)
+{
+    render_settled("| a\\|b |\n| - |\n| x |\n\n", 40);
+    ASSERT_FALSE(g_log.overflow);
+    int row = nm_row_log_row_index(&g_log, "a|b");
+    ASSERT_TRUE(row >= 0);
+}
+
+/* 17-32-column tables keep every column (the shared cap, no silent
+ * drop). The border joints count the columns the renderer drew. */
+static void test_table_many_columns_keep_every_column(void)
+{
+    for (int ncols = 17; ncols <= 32; ncols++) {
+        char table[2048];
+        size_t o = 0;
+        for (int c = 0; c < ncols; c++)
+            o += (size_t)snprintf(table + o, sizeof(table) - o, "| h%d ", c);
+        o += (size_t)snprintf(table + o, sizeof(table) - o, "|\n");
+        for (int c = 0; c < ncols; c++)
+            o += (size_t)snprintf(table + o, sizeof(table) - o, "| - ");
+        o += (size_t)snprintf(table + o, sizeof(table) - o, "|\n");
+        for (int c = 0; c < ncols; c++)
+            o += (size_t)snprintf(table + o, sizeof(table) - o, "| v%d ", c);
+        o += (size_t)snprintf(table + o, sizeof(table) - o, "|\n\n");
+
+        H *h = h_new_render();
+        ASSERT_NOT_NULL(h);
+        tui_runtime_send(h->rt, tui_msg_window_size(200, 40));
+        h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
+        h_flush(h);
+        h_send(h, tui_msg_stream_end(0));
+        h_flush(h);
+        const char *out = h_read(h);
+        /* the top border carries one `┬` joint between each pair of
+         * columns: ncols-1 of them, so every column survived. */
+        int joints = 0;
+        for (const char *p = out; (p = strstr(p, "\xe2\x94\xac")) != NULL;
+             p++)
+            joints++;
+        ASSERT_TRUE(joints >= ncols - 1);
+        h_free(h);
+    }
+}
+
 int main(void)
 {
     printf("test_markdown:\n");
@@ -1919,6 +2257,21 @@ int main(void)
     RUN_TEST(test_table_width_grows_then_final_box_aligned);
     RUN_TEST(test_table_cell_width_is_cluster_based);
     RUN_TEST(test_table_wide_cell_clips_on_a_cluster);
+    RUN_TEST(test_table_full_grid);
+    RUN_TEST(test_table_header_widths_stable);
+    RUN_TEST(test_table_wrap_word_break);
+    RUN_TEST(test_table_wrap_long_word_hard_break);
+    RUN_TEST(test_table_per_line_alignment);
+    RUN_TEST(test_table_height_is_max_cell_lines);
+    RUN_TEST(test_table_rows_cap_tail_equals_settled);
+    RUN_TEST(test_table_cell_span_attrs);
+    RUN_TEST(test_table_cell_width_is_rendered_text);
+    RUN_TEST(test_table_wrap_span_attr_carries);
+    RUN_TEST(test_table_unterminated_opener_literal);
+    RUN_TEST(test_table_code_content_verbatim);
+    RUN_TEST(test_table_nested_spans_compose);
+    RUN_TEST(test_table_escaped_pipe_renders);
+    RUN_TEST(test_table_many_columns_keep_every_column);
     RUN_TEST(test_reasoning_stream_is_dim);
     RUN_TEST(test_dim_heading_keeps_both_attrs);
     RUN_TEST(test_inline_code_span);

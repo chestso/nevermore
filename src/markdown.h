@@ -64,6 +64,13 @@
 
 #include <nacre/stream.h>
 
+/* The one column cap, shared by the classifier and the renderer so the
+ * two never disagree about a row's width: a table wider than this is
+ * clamped to it on BOTH sides (no silent drop where the classifier sees
+ * more columns than the renderer draws). Cells beyond the cap are
+ * dropped consistently; up to it, every column renders. */
+#define NM_TABLE_MAX_COLS 32
+
 /* Classifier state. One per stream. */
 typedef struct NmMarkdown
 {

@@ -11,17 +11,19 @@
  *     portty reflows them); only the live frame wraps at the width.
  *   - A block-mode table is emitted by the same geometry code from
  *     both render_block (final) and render_live (provisional,
- *     clipped to the tail rows_cap). Both call sites share one
- *     implementation, so the final and the live table cannot drift.
+ *     windowed to the last rows_cap frame rows). Both call sites share
+ *     one implementation, so the final and the live table cannot drift.
  *
  * Styling rules:
  *   - The reasoning stream (blk->stream == NM_STREAM_ID_REASONING)
  *     renders dim: every row is wrapped in the dim attr, and a span's
  *     reset restores the row's BASE attr (heading color, quote tint)
  *     rather than plain, so a dimmed heading keeps both.
- *   - Inline spans are line-scoped: a span never crosses a line, an
- *     unterminated opener renders literally, and there is no inline
- *     state in the classifier.
+ *   - Inline spans are SOURCE-line-scoped: a span never crosses a
+ *     source line, an unterminated opener renders literally, and there
+ *     is no inline state in the classifier. A wrapped table line is one
+ *     logical line, so a span crosses the wrap and the continuation
+ *     re-opens its attr.
  *   - A styled row resets BEFORE tui_row_end (D8): an attr emitted
  *     after row_end is only legal for nacre's own live_attr reset.
  */
@@ -39,8 +41,22 @@
 #include "markdown.h"
 #include "size.h"
 
-#define MAX_COLS      16
-#define MIN_COL_WIDTH 1
+/* The column cap is NM_TABLE_MAX_COLS (markdown.h), shared with the
+ * classifier. The floor is 2: every grapheme cluster the width model
+ * reports is at most 2 columns, so a strict fit into any column always
+ * progresses — no at_least_one path, no borrow/clamp special case. The
+ * cost is the degenerate band: a floor box is 5n+1 columns, so enough
+ * columns exceed the terminal and their rows frame-wrap (nacre's
+ * deferred wrap makes that correct; portty reflows the committed box). */
+#define MIN_COL_WIDTH 2
+
+/* Per-cell prep scratch: the display text (delimiters stripped, `\|`
+ * unescaped) and a bounded run overlay. A cell beyond either cap renders
+ * as its literal source bytes (today's span-free behavior for that one
+ * cell), so no content is lost — the overlay is the seam for styled
+ * cells, and the fallback is the rare pathological cell. */
+#define NM_TABLE_CELL_MAX 1024
+#define NM_TABLE_RUN_MAX  32
 
 /* ---------------------------------------------------------------- */
 /* Attr composition                                                 */
@@ -798,8 +814,8 @@ static void emit_fence_line(const char *s, size_t len, NmRowOut *out,
 
 typedef struct
 {
-    const char *cells[MAX_COLS];
-    size_t clens[MAX_COLS];
+    const char *cells[NM_TABLE_MAX_COLS];
+    size_t clens[NM_TABLE_MAX_COLS];
     int ncols;
 } TableRow;
 
@@ -808,9 +824,9 @@ typedef struct
     TableRow rows[256];
     int nrows;
     int ncols;
-    int align[MAX_COLS]; /* 0 left, 1 center, 2 right */
-    int trailing_blank;  /* the block carries the blank line that ended
-                          * it: render one empty row after the box */
+    int align[NM_TABLE_MAX_COLS]; /* 0 left, 1 center, 2 right */
+    int trailing_blank;           /* the block carries the blank line that ended
+                                   * it: render one empty row after the box */
 } Table;
 
 /* Split a `|`-separated table row into trimmed cells. Returns the cell
@@ -849,7 +865,7 @@ static int split_row(const char *s, size_t len, const char **cells,
                 cl--;
             if (i == len && cl == 0 && n > 0)
                 break;
-            if (n < MAX_COLS) {
+            if (n < NM_TABLE_MAX_COLS) {
                 cells[n] = cs;
                 clens[n] = cl;
             }
@@ -861,19 +877,19 @@ static int split_row(const char *s, size_t len, const char **cells,
     }
     if (out_pipe)
         *out_pipe = pipe;
-    return n;
+    return n < NM_TABLE_MAX_COLS ? n : NM_TABLE_MAX_COLS;
 }
 
 /* True when every cell is `:?-+:?` (a delimiter row). */
 static int is_delim_row(const char *s, size_t len)
 {
-    const char *cells[MAX_COLS];
-    size_t clens[MAX_COLS];
+    const char *cells[NM_TABLE_MAX_COLS];
+    size_t clens[NM_TABLE_MAX_COLS];
     int pipe = 0;
     int n = split_row(s, len, cells, clens, &pipe);
     if (n <= 0)
         return 0;
-    for (int i = 0; i < n && i < MAX_COLS; i++) {
+    for (int i = 0; i < n && i < NM_TABLE_MAX_COLS; i++) {
         const char *c = cells[i];
         size_t cn = clens[i];
         size_t k = 0;
@@ -916,8 +932,8 @@ static int table_parse(const char *text, size_t len, Table *t)
         int nc = split_row(line, llen, r->cells, r->clens, &pipe);
         if (nc <= 0)
             continue;
-        if (nc > MAX_COLS)
-            nc = MAX_COLS;
+        if (nc > NM_TABLE_MAX_COLS)
+            nc = NM_TABLE_MAX_COLS;
         r->ncols = nc;
         if (!header_seen) {
             header_seen = 1;
@@ -945,22 +961,217 @@ static int table_parse(const char *text, size_t len, Table *t)
     return t->nrows > 0 && t->ncols > 0;
 }
 
-/* A cell's width and the prefix that fits its column are nacre's walks
- * (unicode.h's tui_utf8_display_width_n, text.h's tui_text_fit), so the
- * table's columns are the columns the rest of the app measures. Cells
- * are bytes, never styled spans (D5), so a cell carries no escape
- * sequence for the fit walk to step over.
- *
- * Natural column widths, then shrink the widest columns until the
- * bordered table fits `width` (never below MIN_COL_WIDTH). */
-static void table_widths(const Table *t, int *w, int width)
+/* ---------------------------------------------------------------- */
+/* Cell prep: display text + a run overlay (the styled-cell seam)    */
+/* ---------------------------------------------------------------- */
+
+/* One overlay run: a byte range of the cell's DISPLAY text under a
+ * span-composed attr (relative to a plain base; the emitter ORs the
+ * cell base onto it). Delimiters are stripped from the display text,
+ * `\|` unescaped, the link url kept (it renders, so it measures), code
+ * content verbatim, unterminated openers literal — the same grammar
+ * prose walks, so a new span kind lights up everywhere at once. */
+typedef struct
 {
-    for (int c = 0; c < t->ncols; c++)
+    size_t off, len;
+    TuiAttr attr;
+} CellRun;
+
+typedef struct
+{
+    char text[NM_TABLE_CELL_MAX];
+    size_t len;
+    CellRun run[NM_TABLE_RUN_MAX];
+    size_t n_runs;
+    int overflow; /* beyond a cap: the cell renders as literal source */
+} CellPrep;
+
+/* A cell ready to measure and draw: prepped display text + overlay, or
+ * the literal source bytes when prep overflowed (run == NULL, one plain
+ * piece). Width and wrap walks see only plain bytes either way, so no
+ * SGR byte ever reaches a measurement walk (D5 holds by construction). */
+typedef struct
+{
+    const char *text;
+    size_t len;
+    const CellRun *run;
+    size_t n_runs;
+} Cell;
+
+/* Append source bytes to the display text, unescaping `\|` (the one
+ * escape the table grammar has), and record the range under `attr`.
+ * Contiguous same-attr appends merge into one run. */
+static void prep_append(CellPrep *p, const char *s, size_t len, TuiAttr attr)
+{
+    if (p->overflow)
+        return;
+    size_t start = p->len;
+    for (size_t i = 0; i < len; i++) {
+        char ch = s[i];
+        if (ch == '\\' && i + 1 < len && s[i + 1] == '|') {
+            ch = '|';
+            i++;
+        }
+        if (p->len >= NM_TABLE_CELL_MAX) {
+            p->overflow = 1;
+            return;
+        }
+        p->text[p->len++] = ch;
+    }
+    if (p->len == start)
+        return;
+    if (p->n_runs > 0) {
+        CellRun *last = &p->run[p->n_runs - 1];
+        if (last->off + last->len == start && attr_eq(last->attr, attr)) {
+            last->len = p->len - last->off;
+            return;
+        }
+    }
+    if (p->n_runs >= NM_TABLE_RUN_MAX) {
+        p->overflow = 1;
+        return;
+    }
+    p->run[p->n_runs].off = start;
+    p->run[p->n_runs].len = p->len - start;
+    p->run[p->n_runs].attr = attr;
+    p->n_runs++;
+}
+
+/* Flatten a cell through the shared walker, composing spans onto a
+ * plain base (the cell base is composed at emit). Mirrors the prose
+ * emitter's structure exactly, building text + overlay instead of rows. */
+static void prep_walk(CellPrep *p, const char *s, size_t len, TuiAttr base,
+                      NmColorDepth depth)
+{
+    size_t i = 0, plain = 0;
+    InlineSpan sp;
+    while (next_span(s, len, i, depth, &sp)) {
+        if (p->overflow)
+            return;
+        if (plain < sp.start)
+            prep_append(p, s + plain, sp.start - plain, base);
+        TuiAttr composed = attr_or(base, sp.attr);
+        if (sp.verbatim)
+            prep_append(p, s + sp.content_at, sp.content_len, composed);
+        else
+            prep_walk(p, s + sp.content_at, sp.content_len, composed, depth);
+        if (sp.url_len)
+            prep_append(p, s + sp.url_at, sp.url_len,
+                        attr_or(base, sp.url_attr));
+        i = sp.start + sp.len;
+        plain = i;
+    }
+    if (plain < len)
+        prep_append(p, s + plain, len - plain, base);
+}
+
+static void cell_prep(const char *src, size_t srclen, NmColorDepth depth,
+                      CellPrep *p)
+{
+    p->len = 0;
+    p->n_runs = 0;
+    p->overflow = 0;
+    prep_walk(p, src, srclen, nm_attr_plain(), depth);
+}
+
+static Cell cell_view(const CellPrep *p, const char *src, size_t srclen)
+{
+    Cell c;
+    if (p->overflow) {
+        c.text = src;
+        c.len = srclen;
+        c.run = NULL;
+        c.n_runs = 0;
+    } else {
+        c.text = p->text;
+        c.len = p->len;
+        c.run = p->run;
+        c.n_runs = p->n_runs;
+    }
+    return c;
+}
+
+/* ---------------------------------------------------------------- */
+/* Wrap walk                                                          */
+/* ---------------------------------------------------------------- */
+
+/* One wrapped line of display text from *pos into a column of `w`
+ * columns. Strict fit (the floor of 2 guarantees progress); when
+ * clipped, back off to the last ASCII space in the fitted prefix and
+ * re-fit the shortened prefix so the cut lands on a cluster boundary,
+ * then consume the space run at the break. No space (a long word, a CJK
+ * run) — or a break that would empty the line — falls back to the hard
+ * break, bytes exact. Advances *pos past the line; returns 0 at the end. */
+static int wrap_line(const char *text, size_t len, int w, size_t *pos,
+                     size_t *start, size_t *end, int *cols)
+{
+    size_t p = *pos;
+    if (p >= len)
+        return 0;
+    TuiTextFit fit = tui_text_fit(text + p, len - p, w, 0);
+    size_t e = p + fit.bytes;
+    int c = fit.cols;
+    size_t next;
+    if (fit.clipped) {
+        size_t sp = 0;
+        int have = 0;
+        /* the last ASCII space at or before the fit boundary: the byte
+         * at `e` is the first dropped one, and a space there is the
+         * natural break ("hello| world"), so the search includes it */
+        for (size_t k = p; k <= e && k < len; k++) {
+            if (text[k] == ' ') {
+                sp = k;
+                have = 1;
+            }
+        }
+        if (have && sp > p) {
+            TuiTextFit f2 = tui_text_fit(text + p, sp - p, w, 0);
+            e = p + f2.bytes;
+            c = f2.cols;
+            next = sp;
+            while (next < len && text[next] == ' ')
+                next++;
+        } else {
+            next = e; /* hard break */
+        }
+    } else {
+        next = len; /* the rest fits: this is the last line */
+    }
+    *start = p;
+    *end = e;
+    *cols = c;
+    *pos = next;
+    return 1;
+}
+
+static int cell_line_count(const Cell *c, int w)
+{
+    size_t pos = 0, start, end;
+    int cols, n = 0;
+    while (wrap_line(c->text, c->len, w, &pos, &start, &end, &cols))
+        n++;
+    return n;
+}
+
+/* ---------------------------------------------------------------- */
+/* Geometry                                                           */
+/* ---------------------------------------------------------------- */
+
+/* Widths from the HEADER ROW ONLY: natural display widths of the header
+ * cells, floor MIN_COL_WIDTH, then shrink the widest until the bordered
+ * box fits `width`. Body rows never move a border — a late wide cell
+ * wraps vertically instead of pushing every column, so horizontal churn
+ * is gone by design. Alignment still comes from the delimiter row. */
+static void table_widths(const Table *t, int *w, int width, NmColorDepth depth)
+{
+    const TableRow *h = &t->rows[0];
+    for (int c = 0; c < t->ncols; c++) {
         w[c] = MIN_COL_WIDTH;
-    for (int r = 0; r < t->nrows; r++) {
-        for (int c = 0; c < t->rows[r].ncols; c++) {
-            int cw = tui_utf8_display_width_n(t->rows[r].cells[c],
-                                              t->rows[r].clens[c]);
+        if (c < h->ncols) {
+            CellPrep p;
+            cell_prep(h->cells[c], h->clens[c], depth, &p);
+            Cell cv = cell_view(&p, h->cells[c], h->clens[c]);
+            int cw = tui_utf8_display_width_n(cv.text, cv.len);
             if (cw > w[c])
                 w[c] = cw;
         }
@@ -1012,51 +1223,108 @@ static void emit_border(NmRowOut *out, const Table *t, const int *w,
     end_row(out, base);
 }
 
-/* A content row: `│` + (space + aligned field + space) per column,
- * with `│` between columns. Borders Comment; header cells bold; body
- * cells plain (no spans inside cells — D5: tui_utf8_display_width_n does
- * not skip escape sequences, so SGR bytes would count as glyphs). */
-static void emit_table_row(NmRowOut *out, const Table *t, const int *w,
-                           const TableRow *r, int is_header, TuiAttr base,
-                           NmColorDepth depth)
+/* Paint one wrapped line's display range [start,end) through the cell's
+ * overlay: each run piece under attr_or(cell base, run attr), the base
+ * restored after (D8). A cut inside a run splits it; the continuation
+ * line re-opens the attr, so a span crosses the wrap (a wrapped line is
+ * one logical line). A literal cell (run == NULL) is one plain piece. */
+static void emit_cell_line(NmRowOut *out, const Cell *c, size_t start,
+                           size_t end, TuiAttr cell_base, TuiAttr base)
 {
-    TuiAttr border = attr_or(base, nm_attr_table_border(depth));
-    TuiAttr cell = is_header ? attr_or(base, nm_attr_table_header()) : base;
-    begin_row(out, base);
-    for (int c = 0; c < t->ncols; c++) {
-        emit_styled(out, "\xe2\x94\x82", 3, border, base);
-        emit_styled(out, " ", 1, cell, base);
-        /* The fit IS the field: the bytes to emit and the columns they
-         * occupy come from one walk (tui_text_fit), so a cell clipped to
-         * an odd budget — the next glyph is wide and a wide glyph is
-         * never split — leaves the leftover column as PADDING instead of
-         * ending the row one column short of its own border. */
-        size_t keep = 0;
-        int cw = 0;
-        if (c < r->ncols) {
-            TuiTextFit fit = tui_text_fit(r->cells[c], r->clens[c], w[c], 0);
-            keep = fit.bytes;
-            cw = fit.cols;
-        }
-        int pad = w[c] - cw;
-        int lp = t->align[c] == 2 ? pad : t->align[c] == 1 ? pad / 2
-                                                           : 0;
-        emit_spaces(out, lp, cell, base);
-        if (keep)
-            emit_styled(out, r->cells[c], keep, cell, base);
-        emit_spaces(out, pad - lp, cell, base);
-        emit_styled(out, " ", 1, cell, base);
+    if (!c->run) {
+        if (end > start)
+            emit_styled(out, c->text + start, end - start, cell_base, base);
+        return;
     }
-    emit_styled(out, "\xe2\x94\x82", 3, border, base);
-    end_row(out, base);
+    for (size_t i = 0; i < c->n_runs; i++) {
+        const CellRun *r = &c->run[i];
+        size_t rs = r->off, re = r->off + r->len;
+        if (re <= start)
+            continue;
+        if (rs >= end)
+            break;
+        size_t s = rs > start ? rs : start;
+        size_t e = re < end ? re : end;
+        if (e > s)
+            emit_styled(out, c->text + s, e - s, attr_or(cell_base, r->attr),
+                        base);
+    }
 }
 
-/* Total rendered row count: top + header + separator + body + bottom
- * (+ the trailing blank line's own row). */
-static int table_total_rows(const Table *t)
+/* A logical row as `height` frame rows: `│` + line k of every cell (or
+ * blank) + `│`. Per-line alignment with the odd-budget pad rule (a wide
+ * glyph is never split, so the leftover column is padding). Borders
+ * Comment; header cells bold; spans compose onto the cell base. Cells
+ * wrap in lockstep — one wrap step per column per frame row — so a
+ * missing or exhausted cell pads blank. Returns the next frame index. */
+static int emit_table_row(NmRowOut *out, const Table *t, const int *w,
+                          const TableRow *r, int height, int is_header,
+                          TuiAttr base, NmColorDepth depth, int idx, int skip)
 {
-    return 1 + 1 + (t->nrows > 0 ? 1 : 0) + (t->nrows > 0 ? t->nrows - 1 : 0) +
-           1 + (t->trailing_blank ? 1 : 0);
+    if (idx + height <= skip)
+        return idx + height; /* wholly above the window: no prep needed */
+    TuiAttr border = attr_or(base, nm_attr_table_border(depth));
+    TuiAttr cell_base =
+        is_header ? attr_or(base, nm_attr_table_header()) : base;
+    CellPrep preps[NM_TABLE_MAX_COLS];
+    Cell cells[NM_TABLE_MAX_COLS];
+    size_t pos[NM_TABLE_MAX_COLS];
+    for (int c = 0; c < t->ncols; c++) {
+        pos[c] = 0;
+        if (c < r->ncols) {
+            cell_prep(r->cells[c], r->clens[c], depth, &preps[c]);
+            cells[c] = cell_view(&preps[c], r->cells[c], r->clens[c]);
+        } else {
+            cells[c].text = "";
+            cells[c].len = 0;
+            cells[c].run = NULL;
+            cells[c].n_runs = 0;
+        }
+    }
+    for (int k = 0; k < height; k++) {
+        int draw = idx >= skip;
+        if (draw)
+            begin_row(out, base);
+        for (int c = 0; c < t->ncols; c++) {
+            size_t start = 0, end = 0;
+            int cols = 0;
+            int have = wrap_line(cells[c].text, cells[c].len, w[c], &pos[c],
+                                 &start, &end, &cols);
+            if (!draw)
+                continue;
+            emit_styled(out, "\xe2\x94\x82", 3, border, base); /* U+2502 */
+            emit_styled(out, " ", 1, cell_base, base);
+            if (have) {
+                int pad = w[c] - cols;
+                int lp = t->align[c] == 2 ? pad : t->align[c] == 1 ? pad / 2
+                                                                   : 0;
+                emit_spaces(out, lp, cell_base, base);
+                emit_cell_line(out, &cells[c], start, end, cell_base, base);
+                emit_spaces(out, pad - lp, cell_base, base);
+            } else {
+                emit_spaces(out, w[c], cell_base, base);
+            }
+            emit_styled(out, " ", 1, cell_base, base);
+        }
+        if (draw) {
+            emit_styled(out, "\xe2\x94\x82", 3, border, base);
+            end_row(out, base);
+        }
+        idx++;
+    }
+    return idx;
+}
+
+/* Total FRAME rows: 3 borders (top, after-header, bottom) + the sum of
+ * the row heights + an inner separator between each pair of body rows
+ * + the trailing blank's own row. Unconditional — the full grid. */
+static int table_total_rows(const Table *t, const int *heights)
+{
+    int sum = 0;
+    for (int r = 0; r < t->nrows; r++)
+        sum += heights[r];
+    int inner = t->nrows > 2 ? t->nrows - 2 : 0;
+    return 3 + sum + inner + (t->trailing_blank ? 1 : 0);
 }
 
 /* One empty row under `base` — the separator a block carried. */
@@ -1066,35 +1334,55 @@ static void emit_empty_row(NmRowOut *out, TuiAttr base)
     end_row(out, base);
 }
 
-/* Render the table, optionally emitting only the last `rows_cap` rows
- * (render_live). `rows_cap <= 0` means all rows. A block that carries
- * the blank line that ended it renders that blank as its own row, so
- * the separator the model wrote survives into the transcript. */
+/* Render the table, optionally windowing to the last `rows_cap` FRAME
+ * rows (render_live). `rows_cap <= 0` means all rows. The skip is
+ * LINE-granular: the tail may start mid-logical-row, and the settled box
+ * carries everything. Both call sites share this one geometry pass, so
+ * live == settled. A block that carries the blank line that ended it
+ * renders that blank as its own row. */
 static void table_render(const Table *t, int width, int rows_cap,
-                         NmRowOut *out, TuiAttr base,
-                         NmColorDepth depth)
+                         NmRowOut *out, TuiAttr base, NmColorDepth depth)
 {
     if (t->nrows <= 0 || t->ncols <= 0)
         return;
-    int w[MAX_COLS];
-    table_widths(t, w, width);
+    int w[NM_TABLE_MAX_COLS];
+    table_widths(t, w, width, depth);
 
-    /* row index: 0 top, 1 header, 2 sep, 3.. body, last bottom */
-    int total = table_total_rows(t);
+    /* geometry pass: each row's height is its tallest wrapped cell */
+    int heights[256];
+    for (int r = 0; r < t->nrows; r++) {
+        const TableRow *row = &t->rows[r];
+        int h = 1;
+        for (int c = 0; c < row->ncols && c < t->ncols; c++) {
+            CellPrep p;
+            cell_prep(row->cells[c], row->clens[c], depth, &p);
+            Cell cv = cell_view(&p, row->cells[c], row->clens[c]);
+            int n = cell_line_count(&cv, w[c]);
+            if (n > h)
+                h = n;
+        }
+        heights[r] = h;
+    }
+
+    int total = table_total_rows(t, heights);
     int skip = (rows_cap > 0 && rows_cap < total) ? total - rows_cap : 0;
     int idx = 0;
 
     if (idx++ >= skip)
         emit_border(out, t, w, "\xe2\x94\x8c", "\xe2\x94\xac",
                     "\xe2\x94\x90", base, depth); /* ┌ ┬ ┐ */
-    if (idx++ >= skip)
-        emit_table_row(out, t, w, &t->rows[0], 1, base, depth); /* header */
+    idx = emit_table_row(out, t, w, &t->rows[0], heights[0], 1, base, depth,
+                         idx, skip); /* header */
     if (idx++ >= skip)
         emit_border(out, t, w, "\xe2\x94\x9c", "\xe2\x94\xbc",
                     "\xe2\x94\xa4", base, depth); /* ├ ┼ ┤ */
-    for (int r = 1; r < t->nrows; r++, idx++) {
-        if (idx >= skip)
-            emit_table_row(out, t, w, &t->rows[r], 0, base, depth);
+    for (int r = 1; r < t->nrows; r++) {
+        /* the full grid: a separator between every pair of body rows */
+        if (r >= 2 && idx++ >= skip)
+            emit_border(out, t, w, "\xe2\x94\x9c", "\xe2\x94\xbc",
+                        "\xe2\x94\xa4", base, depth);
+        idx = emit_table_row(out, t, w, &t->rows[r], heights[r], 0, base,
+                             depth, idx, skip);
     }
     if (idx++ >= skip)
         emit_border(out, t, w, "\xe2\x94\x94", "\xe2\x94\xb4",

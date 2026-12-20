@@ -11,8 +11,6 @@
 
 #include <string.h>
 
-#define MAX_CELLS 32
-
 /* ---------------------------------------------------------------- */
 /* Character-level helpers                                          */
 /* ---------------------------------------------------------------- */
@@ -76,7 +74,7 @@ static int split_cells(const char *s, size_t len, const char **cells,
             /* Drop an empty trailing segment left by an outer pipe. */
             if (i == len && cl == 0 && n > 0)
                 break;
-            if (n < MAX_CELLS) {
+            if (n < NM_TABLE_MAX_COLS) {
                 cells[n] = cs;
                 clens[n] = cl;
             }
@@ -87,7 +85,7 @@ static int split_cells(const char *s, size_t len, const char **cells,
         }
     }
     *has_pipe = pipe;
-    return n;
+    return n < NM_TABLE_MAX_COLS ? n : NM_TABLE_MAX_COLS;
 }
 
 /* `:?-+:?` (trimmed). */
@@ -236,13 +234,13 @@ static void md_reset(void *state)
 static int is_delimiter_row(const char *s, size_t len, int header_cells,
                             int *matched)
 {
-    const char *cells[MAX_CELLS];
-    size_t clens[MAX_CELLS];
+    const char *cells[NM_TABLE_MAX_COLS];
+    size_t clens[NM_TABLE_MAX_COLS];
     int has_pipe = 0;
     int n = split_cells(s, len, cells, clens, &has_pipe);
     if (n <= 0)
         return 0;
-    for (int i = 0; i < (n < MAX_CELLS ? n : MAX_CELLS); i++) {
+    for (int i = 0; i < (n < NM_TABLE_MAX_COLS ? n : NM_TABLE_MAX_COLS); i++) {
         if (!is_delim_cell(cells[i], clens[i]))
             return 0; /* not delimiter-shaped at all */
     }
@@ -317,8 +315,8 @@ static TuiLineClass md_classify(void *state, const char *line, size_t len,
      * header). A `|` must appear in either row or it is a setext
      * underline, not a table. */
     if (m->header_valid && !prev_blank) {
-        const char *hcells[MAX_CELLS];
-        size_t hclens[MAX_CELLS];
+        const char *hcells[NM_TABLE_MAX_COLS];
+        size_t hclens[NM_TABLE_MAX_COLS];
         int header_pipe = 0;
         int hcells_n = split_cells(prev, prev_len, hcells, hclens,
                                    &header_pipe);
@@ -420,8 +418,8 @@ static TuiLineClass md_classify(void *state, const char *line, size_t len,
     /* Plain text: continues a pending paragraph, else starts one.
      * Remember it as a table-header candidate for the next line. */
     {
-        const char *cells[MAX_CELLS];
-        size_t clens[MAX_CELLS];
+        const char *cells[NM_TABLE_MAX_COLS];
+        size_t clens[NM_TABLE_MAX_COLS];
         int has_pipe = 0;
         int n = split_cells(line, len, cells, clens, &has_pipe);
         m->header_cells = n;

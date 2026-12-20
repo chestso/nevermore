@@ -8,7 +8,8 @@
  * Emission granularity is nacre's, keyed by block kind: paragraphs,
  * headings, list items, quotes and labeled-fence lines arrive one line
  * per render_block call; tables arrive as the whole block (block mode;
- * render_live gets the provisional table, clipped to rows_cap).
+ * render_live gets the provisional table, windowed to the last rows_cap
+ * frame rows).
  * Byte-granular kinds (system stream, unlabeled fences) never reach
  * these functions — nacre streams them verbatim.
  *
@@ -166,8 +167,8 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
                               size_t len, int width, TuiRowSink *sink,
                               void *user_data);
 
-/* Provisional block-granular content (tables), clipped to `rows_cap`
- * tail rows. Must be idempotent. */
+/* Provisional block-granular content (tables), windowed to the last
+ * `rows_cap` frame rows. Must be idempotent. */
 void nm_markdown_render_live(const TuiBlock *live, const char *text,
                              size_t len, int width, int rows_cap,
                              TuiRowSink *sink, void *user_data);
