@@ -68,18 +68,15 @@ typedef struct NmContext NmContext;
  * the active model's catalog flag (1 accepts image content parts, 0
  * is text-only, -1 unknown): 1 puts the image-capability clause in the
  * assembled prompt, so the model never has to infer its own vision
- * from the session. The reminder clause (reminder.h: how to read
- * a `&lt;system-reminder>` tag, and what an escaped one means) and the
- * image-transport clause (how an image arrives — pasted inside the
- * user's message, or attached by read_file — never a capability claim)
- * are UNCONDITIONAL — the tag-escape boundary and the image transport
- * both run whether or not the harness injects nudges. Never fails
+ * from the session. The image-transport clause (how an image arrives —
+ * pasted inside the user's message, or attached by read_file — never a
+ * capability claim) is UNCONDITIONAL. Never fails
  * hard — an unreadable or absent AGENTS.md yields the base prompt
  * alone. Returns NULL only on allocation failure. */
 NmContext *nm_context_new(const char *dir, int vision);
 void nm_context_free(NmContext *c);
 
-/* The assembled system prompt: base text + the reminder clause + the
+/* The assembled system prompt: base text + the
  * image-transport clause + the image-capability clause
  * (vision == 1) + the <env> block + optional <project_context> block.
  * Borrowed; stable for the context's lifetime — which is what keeps the

@@ -183,9 +183,8 @@ static char *read_file_bytes(const char *path, size_t *len_out)
     /* A short read with the error flag set is NOT a short file: a
      * DIRECTORY opens fine and the read goes wrong (glibc fails the
      * fseek; a host that lets that through returns zero bytes with
-     * EISDIR), so the old read reported a directory as an empty file —
-     * and once the empty-file reminder existed, as "the file exists and
-     * is empty". The read has to fail. */
+     * EISDIR), so the old read reported a directory as an empty file.
+     * The read has to fail. */
     int failed = ferror(f) != 0;
     int e = errno; /* fread's, before fclose can touch it */
     fclose(f);
@@ -995,7 +994,8 @@ static int read_file_image_branch(const char *path, NmToolResult *out)
  * resolution (Linux's st_mtim, macOS's st_mtimespec); seconds x 1e9
  * elsewhere (Windows' struct stat). The ledger uses it only as the
  * staleness HEURISTIC — the byte hash is what proves a read unchanged
- * — so a coarse stamp costs a missed nudge, never a wrong skip. */
+ * — so a coarse stamp can miss a change, never turn a read into a wrong
+ * skip. */
 static long long stat_mtime_ns(const struct stat *st)
 {
 #if defined(__APPLE__)
@@ -1159,12 +1159,8 @@ static NmToolResult read_file_exec(const NmTool *tool, const char *args_json,
         free(text);
         free(path);
         nm_json_free(args);
-        /* The fact behind the message: the file is SHORTER than the
-         * offset, not missing and not unreadable (reminder.h's
-         * offset-past-eof). The message is the refusal's status line. */
         NmToolResult r = nm_tool_result_error(msg);
         free(msg); /* the constructor copies the text */
-        r.read_state = NM_READ_STATE_PAST_EOF;
         return r;
     }
 
@@ -1205,7 +1201,6 @@ static NmToolResult read_file_exec(const NmTool *tool, const char *args_json,
             "conversation above, and it is still in context. The content is "
             "not repeated here: use that result.\n",
             0);
-        r.file_state = NM_FILE_VERDICT_REPEAT;
         return r;
     }
 
@@ -1287,23 +1282,11 @@ static NmToolResult read_file_exec(const NmTool *tool, const char *args_json,
                      ? nm_truncate_tail(body, NM_TOOL_MAX_OUTPUT, marker)
                      : strdup(body);
     NmToolResult r = nm_tool_format_result((full && full[0]) ? full : NULL, 0);
-    /* A windowed read is a PARTIAL VIEW (2), not a clamped render (1):
-     * the rest of the file exists on disk and is not in context, which
-     * is the fact the model has to act on (reminder.h's read-partial
-     * rule). The window is the stronger statement, so it wins. */
-    if (marker_len)
-        r.truncated = 2;
     /* An empty file is COMPLETE — nothing was withheld — but it is
      * worth saying: the model asked for content and got none, and the
-     * body's "(empty)" reads like a failed or wrong-path read
-     * (reminder.h's empty-file). A DIRECTORY never reaches here: the
-     * read fails now instead of reporting zero bytes. */
-    if (len == 0)
-        r.read_state = NM_READ_STATE_EMPTY;
-    /* The ledger's verdict about the file itself (NONE, or CHANGED when
-     * this path is not what the session last read — the fact behind the
-     * `file-changed` reminder). REPEAT returned above. */
-    r.file_state = verdict;
+     * body's "(empty)" reads like a failed or wrong-path read. A
+     * DIRECTORY never reaches here: the read fails now instead of
+     * reporting zero bytes. */
     free(full);
     free(body);
     free(text);
@@ -1813,8 +1796,6 @@ static NmToolResult list_dir_exec(const NmTool *tool, const char *args_json,
         shaped = strdup(body);
     }
     NmToolResult r = nm_tool_format_result(shaped, 0);
-    if (truncated)
-        r.truncated = 1; /* the walk stopped at the budget */
     free(shaped);
     free(body);
     return r;
@@ -2059,8 +2040,6 @@ static NmToolResult search_dir_exec(const NmTool *tool, const char *args_json,
         shaped = strdup(body);
     }
     NmToolResult r = nm_tool_format_result(shaped, 0);
-    if (truncated)
-        r.truncated = 1; /* the walk stopped at the budget */
     free(shaped);
     free(body);
     return r;

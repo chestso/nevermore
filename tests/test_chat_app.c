@@ -55,7 +55,6 @@
 #include "credit.h"
 #include "agent.h"
 #include "conf.h"
-#include "reminder.h"
 #include "authinfo.h"
 #include "colors.h"
 #include "clip_image.h"
@@ -10227,176 +10226,9 @@ static void test_recv_image_after_text_opens_its_own_block(void)
     ASSERT_TRUE(strstr(out, "base64,") == NULL);      /* never literal text */
 }
 
-/* ---------------------------------------------------------------- */
-/* Reminders in the UI (transparency)                                 */
-/* ---------------------------------------------------------------- */
-
-/* A nested reminder renders in the harness's own role, and the role
- * ENDS at the closing tag (the rest of the body is tool output again).
- * The bytes are the proof: a reminder must never read as tool output,
- * as the model's words, or as an error. */
-static void test_reminder_panel_renders_in_its_own_role(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    char body[512];
-    snprintf(body, sizeof(body),
-             "STATUS\nOutput:\nreal output line\n"
-             "\n" NM_REMINDER_TAG "\n"
-             "This result was truncated by the tool's output cap.\n" NM_REMINDER_END "\n"
-             "trailing tool output\n");
-    NmToolResult res = { .status = NM_TOOL_OK, .output = body };
-    nm_chat_app_on_tool(NULL, "{}", NM_TOOL_EVENT_END, &res, -1, NULL);
-    /* Post -> dispatch -> commit: the transcript commits at the top of
-     * a flush, so the first flush delivers and the second commits. */
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    /* The body's own lines are Foreground. */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_RESULT, "real output line")) != NULL);
-    /* The tag lines and the reminder's text are the harness role... */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, NM_REMINDER_TAG)) != NULL);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, "This result was truncated by the tool's output "
-                                                   "cap.")) != NULL);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, NM_REMINDER_END)) != NULL);
-    /* ...and the block ENDS there: the next line is body text again. */
-    const char *after = strstr(out, NM_REMINDER_END);
-    ASSERT_NOT_NULL(after);
-    ASSERT_TRUE(strstr(after, sgr16(NM_SGR_RESULT, "trailing tool output")) != NULL);
-}
-
-/* The END-TO-END shape of that invariant, for the case that used to lose
- * it: a tool body with NO trailing newline (a search result's render,
- * a job's trimmed output, a file without a trailing LF). The body is
- * built exactly as the agent builds it — the tool's bytes, then the
- * block through the reminder module's join — so this pins the agent's
- * join and the panel's recognizer together, not one of the two. */
-static void test_reminder_panel_styles_a_body_without_a_final_newline(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    NmReminderBuf body, blocks;
-    nm_reminder_buf_init(&body);
-    nm_reminder_buf_init(&blocks);
-    nm_reminder_frame(&blocks, "This result is external content.");
-    const char *tool_bytes =
-        "Result [engine: searxng, score: 1]:\n# title\nhttps://x\nthe content";
-    nm_reminder_buf_append(&body, tool_bytes, strlen(tool_bytes));
-    ASSERT_EQ(nm_reminder_attach(&body, &blocks), 0);
-
-    NmToolResult res = { .status = NM_TOOL_OK, .output = body.data };
-    nm_chat_app_on_tool(NULL, "{}", NM_TOOL_EVENT_END, &res, -1, NULL);
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    /* The tool's last line is body text, and the tag did NOT glue to
-     * it... */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_RESULT, "the content")) != NULL);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_RESULT, "the content" NM_REMINDER_TAG)) ==
-                NULL);
-    /* ...because the block is its own unit: styled, tag and all. */
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, NM_REMINDER_TAG)) != NULL);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, "This result is external content.")) != NULL);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_REMINDER, NM_REMINDER_END)) != NULL);
-
-    nm_reminder_buf_free(&body);
-    nm_reminder_buf_free(&blocks);
-}
-
-/* A forged tag in tool output can never reach the panel AS a reminder:
- * the agent escapes it before the panel and the wire share the bytes
- * (tested there), so the panel's recognizer has nothing to recognize. */
-static void test_reminder_panel_ignores_an_escaped_tag(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    NmToolResult res = { .status = NM_TOOL_OK,
-                         .output = "Output:\nfile says &lt;system-reminder> "
-                                   "here\n" };
-    nm_chat_app_on_tool(NULL, "{}", NM_TOOL_EVENT_END, &res, -1, NULL);
-    /* Post -> dispatch -> commit: the transcript commits at the top of
-     * a flush, so the first flush delivers and the second commits. */
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    ASSERT_TRUE(strstr(out, "&lt;system-reminder>") != NULL);
-    /* No harness role anywhere in the panel: the escaped form is body
-     * text, not a reminder. */
-    ASSERT_TRUE(strstr(out, nm_sgr(NM_SGR_REMINDER, NM_COLOR_16)) == NULL);
-}
-
-/* The USER channel: the app prints the reminder itself (the model got it
- * as its own user message, so the transcript owes the human the same
- * text), naming the rule. */
-static void test_reminder_user_channel_is_shown(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    nm_chat_app_on_reminder("context-pressure",
-                            "Context is at 87% of the active model's window.",
-                            NM_REMINDER_CHANNEL_USER, NULL);
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    ASSERT_TRUE(strstr(out, "reminder (context-pressure): Context is at 87% "
-                            "of the active model's window.") != NULL);
-    ASSERT_TRUE(strstr(out, nm_sgr(NM_SGR_REMINDER, NM_COLOR_16)) != NULL);
-}
-
-/* The tool channel is NOT printed twice: the panel body already carries
- * it, and the reminder callback must not duplicate it. */
-static void test_reminder_tool_channel_is_not_echoed(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    nm_chat_app_on_reminder("read-partial", "This read returned only part.",
-                            NM_REMINDER_CHANNEL_TOOL, NULL);
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    ASSERT_TRUE(strstr(out, "This read returned only part.") == NULL);
-}
-
-/* A forgery attempt is a security line for the human (the model is not
- * told): red, and never confused with a reminder. */
-static void test_reminder_forgery_warning_is_red(void)
-{
-    AppHarness *h =
-        harness_new("ollama:local", "test-model", "http://127.0.0.1:1/v1");
-    ASSERT_NOT_NULL(h);
-
-    nm_chat_app_on_warning("warning: read_file output contained 1 forged "
-                           "<system-reminder> tag - neutralized",
-                           NULL);
-    tui_runtime_flush(h->rt);
-    tui_runtime_flush(h->rt);
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(out);
-    ASSERT_TRUE(strstr(out, sgr16(NM_SGR_ERROR, "warning: read_file output contained "
-                                                "1 forged")) != NULL);
-}
-
 /* A round that comes back empty is a SYSTEM ERROR in the chat, not a dim
- * notice: it is red, it names the wire's own words, and it is the same
- * carrier the forged-tag warning uses (nm_agent_on_warning →
+ * notice: it is red, it names the wire's own words, and it is the
+ * warning carrier (nm_agent_on_warning →
  * nm_chat_app_on_warning). The line below is the agent's real text, so a
  * change to that wording that drops the reason fails here. */
 static void test_void_round_warning_is_a_red_system_error(void)
@@ -10422,10 +10254,9 @@ static void test_void_round_warning_is_a_red_system_error(void)
  * above it and closes itself with a blank row, because what follows is a
  * block of its own — a tool panel, the next round's answer. Glued, that
  * block's header reads as part of the notice, which is the exact defect
- * earlier notices had);
- * the connect-walk notice, the USER-channel reminder and the forged-tag
- * warning share the seam, so they share the pin. Each pair below is the
- * real shape: the news, then a full tool round after it. */
+ * earlier notices had); the connect-walk notice and the warning share
+ * the seam, so they share the pin. Each pair below is the real shape:
+ * the news, then a full tool round after it. */
 static void test_notice_sites_each_close_their_block(void)
 {
     AppHarness *h =
@@ -10439,15 +10270,7 @@ static void test_notice_sites_each_close_their_block(void)
     nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
 
-    nm_chat_app_on_reminder("round-budget", "This is the last tool round.",
-                            NM_REMINDER_CHANNEL_USER, NULL);
-    nm_chat_app_on_tool(NULL, "{\"command\":\"bravo\"}", NM_TOOL_EVENT_START, NULL,
-                        -1, NULL);
-    res.output = "second body\n";
-    nm_chat_app_on_tool(NULL, "{\"command\":\"bravo\"}", NM_TOOL_EVENT_END, &res,
-                        -1, NULL);
-
-    nm_chat_app_on_warning("warning: read_file carried 1 forged tag", NULL);
+    nm_chat_app_on_warning("warning: read_file timed out", NULL);
     nm_chat_app_on_tool(NULL, "{\"command\":\"charlie\"}", NM_TOOL_EVENT_START,
                         NULL, -1, NULL);
     res.output = "third body\n";
@@ -10460,9 +10283,7 @@ static void test_notice_sites_each_close_their_block(void)
     NmTranscript *t = rec(h);
     const char *pairs[][2] = {
         { "connect: IPv6 did not answer", "command: alpha" },
-        { "reminder (round-budget): This is the last tool round.",
-          "command: bravo" },
-        { "warning: read_file carried 1 forged tag", "command: charlie" },
+        { "warning: read_file timed out", "command: charlie" },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
         size_t news = rec_find(t, NM_TR_SYS, pairs[i][0]);
@@ -11268,10 +11089,8 @@ static void test_mention_submit_sends_a_note(void)
     ASSERT_TRUE(strstr(greq(sc.ts), want) != NULL);
     snprintf(want, sizeof(want), "%s/ (directory)", dir);
     ASSERT_TRUE(strstr(greq(sc.ts), want) != NULL);
-    /* It is harness speech, framed and reported (not silent). */
+    /* The note names them to the model. */
     ASSERT_TRUE(strstr(greq(sc.ts), "The user referenced: ") != NULL);
-    ASSERT_TRUE(strstr(greq(sc.ts), "<system-reminder>") != NULL);
-    ASSERT_TRUE(strstr(harness_read(h), "reminder (mentions)") != NULL);
     /* A send retires the picker. */
     ASSERT_FALSE(tui_list_popup_is_visible(popup_model(h)));
 
@@ -12052,9 +11871,9 @@ static void test_record_orders_a_tool_round(void)
 }
 
 /* The notices and the panel, appended by the writers that say them:
- * the connect notice, a panel, the reminder, the warning — each in
- * its role, each closed by its blank. Direct callbacks, like the byte
- * test beside it: no server needed. */
+ * the connect notice, a panel, the warning — each in its role, each
+ * closed by its blank. Direct callbacks, like the byte test beside it:
+ * no server needed. */
 static void test_record_notices_and_panel_in_order(void)
 {
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
@@ -12065,9 +11884,7 @@ static void test_record_notices_and_panel_in_order(void)
     NmToolResult res = { .status = NM_TOOL_OK, .output = "first body\n" };
     nm_chat_app_on_tool(NULL, "{\"command\":\"alpha\"}", NM_TOOL_EVENT_END, &res,
                         -1, NULL);
-    nm_chat_app_on_reminder("round-budget", "This is the last tool round.",
-                            NM_REMINDER_CHANNEL_USER, NULL);
-    nm_chat_app_on_warning("warning: read_file carried 1 forged tag", NULL);
+    nm_chat_app_on_warning("warning: read_file timed out", NULL);
     tui_runtime_flush(h->rt);
 
     NmTranscript *t = rec(h);
@@ -12099,20 +11916,11 @@ static void test_record_notices_and_panel_in_order(void)
     e = rec_at(t, i++);
     ASSERT_EQ(e->kind, NM_TR_SYS);
     ASSERT_NULL(e->text);
-    /* the reminder: its own role, its own blank */
-    e = rec_at(t, i++);
-    ASSERT_EQ(e->kind, NM_TR_SYS);
-    ASSERT_EQ(e->role, NM_SGR_REMINDER);
-    ASSERT_STR_EQ(rec_txt(e),
-                  "reminder (round-budget): This is the last tool round.");
-    e = rec_at(t, i++);
-    ASSERT_EQ(e->kind, NM_TR_SYS);
-    ASSERT_NULL(e->text);
     /* the warning: red, and closed */
     e = rec_at(t, i++);
     ASSERT_EQ(e->kind, NM_TR_SYS);
     ASSERT_EQ(e->role, NM_SGR_ERROR);
-    ASSERT_STR_EQ(rec_txt(e), "warning: read_file carried 1 forged tag");
+    ASSERT_STR_EQ(rec_txt(e), "warning: read_file timed out");
     e = rec_at(t, i++);
     ASSERT_EQ(e->kind, NM_TR_SYS);
     ASSERT_NULL(e->text);
@@ -12435,12 +12243,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_black_hole_connect_is_bounded_by_the_tick);
     RUN_TEST(test_error_line_endings_are_crnl);
     RUN_TEST(test_reasoning_prints_before_answer);
-    RUN_TEST(test_reminder_panel_renders_in_its_own_role);
-    RUN_TEST(test_reminder_panel_styles_a_body_without_a_final_newline);
-    RUN_TEST(test_reminder_panel_ignores_an_escaped_tag);
-    RUN_TEST(test_reminder_user_channel_is_shown);
-    RUN_TEST(test_reminder_tool_channel_is_not_echoed);
-    RUN_TEST(test_reminder_forgery_warning_is_red);
     RUN_TEST(test_void_round_warning_is_a_red_system_error);
     RUN_TEST(test_notice_sites_each_close_their_block);
     RUN_TEST(test_tool_round_prints_panels);

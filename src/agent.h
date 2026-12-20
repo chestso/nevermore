@@ -239,7 +239,7 @@ int nm_agent_next_timeout_ms(const NmAgent *a);
  * (presence without the bytes) and an old plain answer loses its trace
  * entirely — decided per message by `i >= turn_first`, the REAL user
  * message that started the active turn (agent.c's NmAgent.turn_first;
- * never a role scan: reminders and tool-image fan-outs are user-role
+ * never a role scan: mention notes and tool-image fan-outs are user-role
  * messages that live inside a turn).
  *
  * THE KNOB IS THE WHOLE CONTROL. There is no provider layer: a
@@ -349,8 +349,8 @@ void nm_agent_on_notice(NmAgent *a, NmAgentNoticeFn cb);
  *
  * This is a FACT FOR THE HUMAN, which is why it has its own seam: like
  * the connect notice it belongs on the terminal's system stream, but it
- * is not transport progress, not harness speech (on_reminder) and not a
- * warning (on_warning) — and one slot cannot serve two owners. `meta` is
+ * is not transport progress and not a warning (on_warning) — and one
+ * slot cannot serve two owners. `meta` is
  * borrowed, valid for the call. The store's `served_notice` key decides
  * whether a UI prints it; the capture, this callback and `/context` all
  * ignore that key, so turning the notice off loses no information that
@@ -370,42 +370,20 @@ void nm_agent_on_credit_fold(NmAgent *a, NmAgentCreditFoldFn cb);
  * All -1 when no round ever reported usage. */
 void nm_agent_last_usage(const NmAgent *a, NmUsage *out);
 
-/* A reminder the harness injected into the conversation (see
- * reminder.h). Fired for EVERY reminder, in table order, whether it
- * was nested in a tool result (NM_REMINDER_CHANNEL_TOOL — the panel
- * already shows it, since the result's bytes are the reminder's bytes)
- * or carried by its own synthetic user message
- * (NM_REMINDER_CHANNEL_USER — the UI must show it, or the transcript
- * would not hold what the model received). TRANSPARENCY: this
- * callback is not optional decoration; it is how the human sees the
- * harness's own speech (the transparency principle). `name` is the rule,
- * `text` is exactly what went on the wire; both borrowed for the call. */
-typedef void (*NmAgentReminderFn)(const char *name, const char *text,
-                                  int channel, void *userdata);
-void nm_agent_on_reminder(NmAgent *a, NmAgentReminderFn cb);
-
-/* A warning for the USER — the model is not told. Today: untrusted tool
- * output contained a forged reminder tag, which the trust boundary
- * neutralized (escaped). It has its own seam because it is a different
- * KIND of line from a transport notice (security, not progress), and
- * because one slot cannot serve two owners (the connect notice and the
- * wire tap are separate process-global slots for exactly that reason).
- * The message is borrowed for the call. */
+/* A warning for the USER — the model is not told: a void round or a
+ * refused round. It has its own seam because it is a different KIND of
+ * line from a transport notice (a problem with the round, not progress),
+ * and because one slot cannot serve two owners (the connect notice and
+ * the wire tap are separate process-global slots for exactly that
+ * reason). The message is borrowed for the call. */
 typedef void (*NmAgentWarningFn)(const char *msg, void *userdata);
 void nm_agent_on_warning(NmAgent *a, NmAgentWarningFn cb);
 
 /* The context gauge's tier: 0 = at rest, 1 = past 85 % of a KNOWN
  * window, 2 = past 95 %. The ONE threshold policy — the input row's
- * gauge colour and the `context-pressure` reminder both read it, so the
- * nudge fires exactly when the human's gauge changes colour. Unknown
- * inputs (no usage report yet, no catalog window) are tier 0. */
+ * gauge colour reads it. Unknown inputs (no usage report yet, no
+ * catalog window) are tier 0. */
 int nm_agent_context_tier(const NmAgent *a);
-
-/* Whether the harness may inject reminders (the store's `reminders`
- * key, resolved at the point of use, default on). Resolved by the agent
- * at each firing point, so /config takes effect on the next round. The
- * tag-escape trust boundary is NOT gated: it holds either way. */
-int nm_agent_reminders(const NmAgent *a);
 
 /* Run one user turn to completion: the full
  * stream -> tool-call -> execute -> stream cycle. Blocking; UI
@@ -445,16 +423,13 @@ int nm_agent_step(NmAgent *a);
 
 /* Queue a note for the NEXT nm_agent_start, consumed by it: the files
  * and directories the user pointed at with `@` in this message. It is
- * NOT a byte paste and NOT a reminder-table rule — the session the
- * model reads is untouched, so a mention costs a few tokens and the
- * model fetches what it needs with read_file (where the file ledger
- * keeps de-duplicating and staleness-checking).
+ * NOT a byte paste — the session the model reads is untouched, so a
+ * mention costs a few tokens and the model fetches what it needs with
+ * read_file (where the file ledger keeps de-duplicating and
+ * staleness-checking).
  *
  * The note is appended as ONE synthetic user message right after the
- * user's own, framed by nm_reminder_frame (so it cannot be forged) and
- * reported through on_reminder as `mentions` (channel USER), which is
- * how the human sees exactly what the model was told. The note is
- * bounded by the number of refs, not by the rule table's text cap.
+ * user's own. The note is bounded by the number of refs.
  *
  * Passing n == 0 clears any queued note. 0 on success, -1 on OOM. */
 int nm_agent_note_mentions(NmAgent *a, const NmMentionRef *refs, size_t n);
@@ -501,10 +476,9 @@ const NmSession *nm_agent_session(const NmAgent *a);
  * final by construction and re-deriving the prompt would change the
  * prefix the loaded chat already paid for (the /model switch re-arms
  * the clause on its own cold-prefix argument, which stands). The swap
- * resets what a fresh agent starts empty (the usage ledger, the
- * reminder edge latches, the output-cut count, the last error, the
- * echo latches) — the file ledger is process memory, not session
- * bytes, and is untouched. */
+ * resets what a fresh agent starts empty (the usage ledger, the last
+ * error, the echo latches) — the file ledger is process memory, not
+ * session bytes, and is untouched. */
 int nm_agent_adopt_session(NmAgent *a, NmSession *s);
 
 /* The system prompt this agent stamps into every session it mints fresh:

@@ -41,7 +41,6 @@
 #include "chat_app.h"
 #include "conf.h"
 #include "args.h"
-#include "reminder.h"
 #include "sysout.h"
 
 #include "config.h" /* HAVE_* — from configure */
@@ -283,30 +282,12 @@ static void ask_on_notice(const char *msg, void *userdata)
     nm_sysout_notice(&g_ask_out, "\033[2m%s\033[0m", msg);
 }
 
-/* A reminder the harness injected (nm_agent_on_reminder). TRANSPARENCY:
- * the human sees the harness's own speech — the rule's name and the text
- * the model received. USER channel only, exactly as the TUI gates it:
- * the TOOL-channel reminders ride the result body, and ask mode prints
- * that body verbatim under `[tool done …]`, so a second showing would be
- * its own kind of lie. */
-static void ask_on_reminder(const char *name, const char *text, int channel,
-                            void *userdata)
-{
-    (void)userdata;
-    if (!text || !*text)
-        return;
-    if (channel != NM_REMINDER_CHANNEL_USER)
-        return;
-    nm_sysout_notice(&g_ask_out, "\033[2mreminder (%s): %s\033[0m",
-                     name ? name : "?", text);
-}
-
 /* A warning for the USER — the model is not told (nm_agent_on_warning):
- * untrusted tool output tried to forge a reminder tag and the trust
- * boundary neutralized it. Its message already opens with "warning:", so
- * the line needs no decoration to read as what it is; the TUI's red is
- * the same information carried a different way (and ask mode's stderr
- * keeps to dim + plain, so a truecolor SGR does not ride a pipe). */
+ * a void round or a refused round. Its message already opens with
+ * "warning:", so the line needs no decoration to read as what it is;
+ * the TUI's red is the same information carried a different way (and
+ * ask mode's stderr keeps to dim + plain, so a truecolor SGR does not
+ * ride a pipe). */
 static void ask_on_warning(const char *msg, void *userdata)
 {
     (void)userdata;
@@ -451,9 +432,9 @@ static int run_interactive(const char *provider_name, const char *model,
     nm_chat_app_set_runtime(app, rt);
 
     /* Warm the active provider's model catalog in the background, now
-     * that the endpoint is resolved: the gauge's denominator, the tier,
-     * the `context-pressure` reminder and the first round's capability
-     * claims all read the provider's CACHED catalog, and the /model
+     * that the endpoint is resolved: the gauge's denominator, the tier
+     * and the first round's capability claims all read the provider's
+     * CACHED catalog, and the /model
      * picker is not always visited (the model id is persisted). The
      * fetch is the picker's own async seam, so nothing blocks here and
      * a failure just leaves the cold-cache degradation. */
@@ -663,7 +644,6 @@ int main(int argc, char *argv[])
         nm_agent_on_state(agent, ask_on_state);
         nm_agent_on_notice(agent, ask_on_notice);
         nm_agent_on_round_meta(agent, ask_on_round_meta);
-        nm_agent_on_reminder(agent, ask_on_reminder);
         nm_agent_on_warning(agent, ask_on_warning);
         nm_agent_set_endpoint(agent, base_url, api_key);
         /* The round cap, the reasoning echo, the stream-inactivity

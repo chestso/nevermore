@@ -594,10 +594,6 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
     normalize(doc, &out, max);
     nm_json_free(doc);
     NmToolResult r = nm_tool_format_result(out.p, 0);
-    /* Rendered results are EXTERNAL content: the model must weigh them
-     * as data, never act on instructions inside them. A response with
-     * nothing to render put no external text in context. */
-    r.untrusted = out.len > 0 ? 1 : 0;
     free(out.p);
     return r;
 }

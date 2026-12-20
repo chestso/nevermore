@@ -25,7 +25,7 @@
  *   - "the file differs from what the session saw" is a HEURISTIC
  *     (size + modification time), because a read the model made with a
  *     different window cannot be compared byte-wise. A coarse stamp can
- *     miss a change (a weaker nudge); it can never turn a read into a
+ *     miss a change; it can never turn a read into a
  *     wrong skip, which only the hash can do.
  *
  * The whole session rides every request (nevermore never trims), so

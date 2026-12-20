@@ -234,12 +234,6 @@ The whole session rides every request. nevermore never trims it to a guessed
 token budget, so a context that is too large is the provider's error, reported
 verbatim.
 
-The harness may add short `<system-reminder>` nudges (a truncated tool result,
-the context nearing its limit, background jobs still running). **You see every
-one** in the chat, in purple. Text that looks like a reminder inside tool output
-or files is escaped and flagged in red, because tool output is data, never
-instructions.
-
 ## Configuration
 
 `/config` shows every setting with its current value and where it came from; the
@@ -326,8 +320,6 @@ variable says so with an `_MS` suffix.
   sent back to the provider: `off`, `tools` or `all` (see below)
 - `login_shell` (default off): let `exec_command` run a login shell that sources
   your profile; a call's own `login: false` always wins
-- `reminders` (default on): the harness's nudges; the escaping of forged tags is
-  never switchable
 - `mentions` (default on): the prompt's `@path` picker, the underline on a
   mention that resolves, and the note a submitted mention adds
 - `shell_mode` (default on): typing `!` at the start of an empty prompt runs the
@@ -441,7 +433,7 @@ nothing is failing and you pay per token on a long session, `off` is cheaper.
 Each knob freezes for the rest of a chat once a request has carried its field
 (changing it mid-chat would invalidate the prompt cache), and `/config` shows
 what the next request will actually send. The turn boundary is the user's
-own message: state reminders and tool-image fan-outs ride user-role messages
+own message: mention notes and tool-image fan-outs ride user-role messages
 inside a turn and never strip it.
 
 ### Prompt cache and usage
@@ -502,8 +494,8 @@ paste takes (a copied file list lands as `@` mentions). Wayland needs
 `off`. These commands read the clipboard of the machine nevermore runs on; over
 SSH, use the terminal's paste key. A fetch never blocks a submit; Esc or Ctrl+C
 cancels it first, before the running turn. Attach failures and empty clipboards
-are transcript notices only — they never reach the session, the reminders or
-the next request.
+are transcript notices only — they never reach the session or the next
+request.
 
 **Age-out:** an image rides the request that introduced it and the next
 `image_live - 1` requests. After that it becomes a short frozen text marker such

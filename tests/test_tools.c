@@ -679,65 +679,6 @@ static void test_read_file_line_numbers_and_window(void)
     nm_toolset_free(ts);
 }
 
-/* The truncation FACT (NmToolResult.truncated), separate from the
- * marker text in the body: the reminder framework acts on it
- * (reminder.h), so it must say WHICH kind of gap this is — a clamped
- * output (1) or a partial view of the source (2) — and 0 when the
- * result is complete. */
-static void test_truncated_fact_is_reported(void)
-{
-    /* A windowed read is a partial view of the FILE (2), even though
-     * the rendered body is tiny. */
-    char *path = scratch_path("trunc-window.txt");
-    FILE *f = fopen(path, "wb");
-    for (int i = 0; i < 50; i++)
-        fprintf(f, "line %d\n", i);
-    fclose(f);
-
-    NmToolset *ts = nm_toolset_new_defaults();
-    NmJson *jargs = nm_json_new_object();
-    nm_json_set(jargs, "path", nm_json_new_string(path));
-    nm_json_set(jargs, "limit", nm_json_new_number(2));
-    char *args = nm_json_dump(jargs);
-    nm_json_free(jargs);
-    NmToolResult r = nm_toolset_execute(ts, "read_file", args, NULL);
-    free(args);
-    ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_TRUE(strstr(r.output, "omitted") != NULL);
-    ASSERT_EQ(r.truncated, 2);
-    nm_tool_result_free(&r);
-
-    /* The whole file: nothing to say. */
-    NmJson *jall = nm_json_new_object();
-    nm_json_set(jall, "path", nm_json_new_string(path));
-    char *args2 = nm_json_dump(jall);
-    nm_json_free(jall);
-    NmToolResult r2 = nm_toolset_execute(ts, "read_file", args2, NULL);
-    free(args2);
-    ASSERT_EQ(r2.truncated, 0);
-    nm_tool_result_free(&r2);
-    nm_toolset_free(ts);
-    free(path);
-
-    /* A clamped body is 1 (the output, not the source). */
-    size_t n = (size_t)NM_TOOL_MAX_OUTPUT + 1000;
-    char *big = malloc(n + 1);
-    ASSERT_NOT_NULL(big);
-    memset(big, 'x', n);
-    big[n] = '\0';
-    NmToolResult r3 = nm_tool_format_result(big, 0);
-    free(big);
-    ASSERT_TRUE(strstr(r3.output, "bytes omitted") != NULL);
-    ASSERT_EQ(r3.truncated, 1);
-    nm_tool_result_free(&r3);
-
-    /* Under budget: the zero value, so a tool that cannot truncate
-     * needs no code at all. */
-    NmToolResult r4 = nm_tool_format_result("small", 0);
-    ASSERT_EQ(r4.truncated, 0);
-    nm_tool_result_free(&r4);
-}
-
 static void test_read_file_missing(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
@@ -776,14 +717,12 @@ static void test_read_file_ledger_skips_a_repeat(void)
     NmToolResult r = nm_toolset_execute(ts, "read_file", args, &ctx);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_TRUE(strstr(r.output, "alpha") != NULL);
-    ASSERT_EQ(r.file_state, NM_FILE_VERDICT_NONE);
     nm_tool_result_free(&r);
 
     /* The identical read again: the bytes are already in the
      * conversation, so the body points at them. */
     NmToolResult r2 = nm_toolset_execute(ts, "read_file", args, &ctx);
     ASSERT_EQ(r2.status, NM_TOOL_OK);
-    ASSERT_EQ(r2.file_state, NM_FILE_VERDICT_REPEAT);
     ASSERT_TRUE(strstr(r2.output, "alpha") == NULL);
     ASSERT_TRUE(strstr(r2.output, "unchanged") != NULL);
     ASSERT_TRUE(strstr(r2.output, "not repeated here") != NULL);
@@ -797,19 +736,16 @@ static void test_read_file_ledger_skips_a_repeat(void)
     nm_json_free(jw);
     NmToolResult r3 = nm_toolset_execute(ts, "read_file", wargs, &ctx);
     ASSERT_EQ(r3.status, NM_TOOL_OK);
-    ASSERT_EQ(r3.file_state, NM_FILE_VERDICT_NONE);
     ASSERT_TRUE(strstr(r3.output, "alpha") != NULL);
     nm_tool_result_free(&r3);
     free(wargs);
 
-    /* The file changes on disk: the read returns the current content
-     * and reports the session's view as stale. */
+    /* The file changes on disk: the read returns the current content. */
     f = fopen(path, "wb");
     ASSERT_NOT_NULL(f);
     fputs("alpha\nbeta\ngamma\n", f);
     fclose(f);
     NmToolResult r4 = nm_toolset_execute(ts, "read_file", args, &ctx);
-    ASSERT_EQ(r4.file_state, NM_FILE_VERDICT_CHANGED);
     ASSERT_TRUE(strstr(r4.output, "gamma") != NULL);
     nm_tool_result_free(&r4);
 
@@ -826,7 +762,6 @@ static void test_read_file_ledger_skips_a_repeat(void)
     nm_tool_result_free(&re);
     free(eargs);
     NmToolResult r5 = nm_toolset_execute(ts, "read_file", args, &ctx);
-    ASSERT_EQ(r5.file_state, NM_FILE_VERDICT_NONE);
     ASSERT_TRUE(strstr(r5.output, "delta") != NULL);
     nm_tool_result_free(&r5);
 
@@ -841,7 +776,6 @@ static void test_read_file_ledger_skips_a_repeat(void)
     nm_tool_result_free(&rw);
     free(wargs2);
     NmToolResult r6 = nm_toolset_execute(ts, "read_file", args, &ctx);
-    ASSERT_EQ(r6.file_state, NM_FILE_VERDICT_NONE);
     ASSERT_TRUE(strstr(r6.output, "epsilon") != NULL);
     nm_tool_result_free(&r6);
 
@@ -857,7 +791,6 @@ static void test_read_file_ledger_skips_a_repeat(void)
     for (int i = 0; i < 2; i++) {
         NmToolResult rb = nm_toolset_execute(ts, "read_file", badargs, &ctx);
         ASSERT_EQ(rb.status, NM_TOOL_ERR);
-        ASSERT_EQ(rb.file_state, NM_FILE_VERDICT_NONE);
         ASSERT_TRUE(strstr(rb.output, "past the last line") != NULL);
         nm_tool_result_free(&rb);
     }
@@ -874,8 +807,6 @@ static void test_read_file_ledger_skips_a_repeat(void)
     for (int i = 0; i < 2; i++) {
         NmToolResult re2 = nm_toolset_execute(ts, "read_file", eargs2, &ctx);
         ASSERT_EQ(re2.status, NM_TOOL_OK);
-        ASSERT_EQ(re2.file_state, NM_FILE_VERDICT_NONE);
-        ASSERT_EQ(re2.read_state, NM_READ_STATE_EMPTY);
         nm_tool_result_free(&re2);
     }
     free(eargs2);
@@ -884,7 +815,6 @@ static void test_read_file_ledger_skips_a_repeat(void)
     /* Without a ledger (a direct caller, a test) every read is a fresh
      * read: the zero verdict, the content, no skip. */
     NmToolResult r7 = nm_toolset_execute(ts, "read_file", args, NULL);
-    ASSERT_EQ(r7.file_state, NM_FILE_VERDICT_NONE);
     ASSERT_TRUE(strstr(r7.output, "epsilon") != NULL);
     nm_tool_result_free(&r7);
 
@@ -1463,22 +1393,19 @@ static void test_read_file_resume_marker_counts_omitted_lines(void)
     ASSERT_TRUE(strstr(r.output, "offset 6 is past the last line (5)") !=
                 NULL);
     /* The finding behind the message: the file is SHORTER than the
-     * offset (reminder.h's offset-past-eof), and it is not a
-     * truncation — nothing of the file was withheld. */
-    ASSERT_EQ(r.read_state, NM_READ_STATE_PAST_EOF);
-    ASSERT_EQ(r.truncated, 0);
+     * offset, and it is not a truncation — nothing of the file was
+     * withheld. */
     nm_tool_result_free(&r);
 
     free(path);
     nm_toolset_free(ts);
 }
 
-/* An empty file is COMPLETE (the empty-file reminder's fact, distinct
- * from any truncation), and a path that is not a readable file must
- * FAIL the read. The directory case is the reason the read is checked
- * for its error flag: a directory opens fine and yields zero bytes with
- * EISDIR on glibc, so it used to read as an empty file — and with the
- * empty-file rule, as "the file exists and is empty". */
+/* An empty file is COMPLETE (distinct from any truncation), and a path
+ * that is not a readable file must FAIL the read. The directory case is
+ * the reason the read is checked for its error flag: a directory opens
+ * fine and yields zero bytes with EISDIR on glibc, so it used to read as
+ * an empty file. */
 static void test_read_file_empty_and_directory(void)
 {
     char *path = scratch_path("read_empty.txt");
@@ -1497,8 +1424,6 @@ static void test_read_file_empty_and_directory(void)
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     ASSERT_TRUE(strstr(r.output, "(empty)") != NULL);
-    ASSERT_EQ(r.truncated, 0);
-    ASSERT_EQ(r.read_state, NM_READ_STATE_EMPTY);
     nm_tool_result_free(&r);
 
     /* A directory is not an empty file: it is named as one, so the
@@ -1514,7 +1439,6 @@ static void test_read_file_empty_and_directory(void)
     ASSERT_TRUE(strstr(r.output, "it is a directory") != NULL);
     ASSERT_TRUE(strstr(r.output, "list_dir") != NULL);
     ASSERT_TRUE(strstr(r.output, "(empty)") == NULL);
-    ASSERT_EQ(r.read_state, NM_READ_STATE_NONE);
     nm_tool_result_free(&r);
 
     nm_toolset_free(ts);
@@ -2805,7 +2729,6 @@ static void test_tool_runner_streams_and_assembles(void)
     ASSERT_EQ(runner_drive(e, &r, 2000), NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     ASSERT_STR_EQ(r.output, "onetwo");
-    ASSERT_EQ(r.truncated, 0);
     nm_tool_process_end(e);
     nm_tool_result_free(&r);
 }
@@ -2955,26 +2878,20 @@ static void test_clamp_output_head_only(void)
     memcpy(big + n - 8, "ENDMARK!", 8);
     big[n] = '\0';
 
-    size_t omitted = 0;
-    char *out = nm_clamp_output(big, &omitted);
+    char *out = nm_clamp_output(big);
     free(big);
     ASSERT_NOT_NULL(out);
     ASSERT_EQ(out[0], 'A');
     ASSERT_TRUE(strstr(out, "bytes omitted") != NULL);
-    /* The dropped byte count is the FACT the reminder framework reads
-     * (the marker in the body is text a reader has to interpret). */
-    ASSERT_TRUE(omitted > 0);
     /* The tail is gone — the old 70/30 split kept the last 30%. */
     ASSERT_TRUE(strstr(out, "ENDMARK") == NULL);
     ASSERT_TRUE(strlen(out) <= (size_t)NM_TOOL_MAX_OUTPUT);
     free(out);
 
     /* Under budget: a plain copy. */
-    omitted = 123;
-    char *small = nm_clamp_output("hello", &omitted);
+    char *small = nm_clamp_output("hello");
     ASSERT_NOT_NULL(small);
     ASSERT_STR_EQ(small, "hello");
-    ASSERT_EQ(omitted, (size_t)0); /* nothing dropped: the fact is 0 */
     free(small);
 }
 
@@ -4636,21 +4553,19 @@ static void test_exec_command_output_clamped_head_and_tail(void)
  * blank body through as real output. */
 static void test_clamp_job_output_trims_and_marks_empty(void)
 {
-    size_t omitted = 0;
-    char *s = nm_clamp_job_output("line\n\n\n   \n", &omitted);
+    char *s = nm_clamp_job_output("line\n\n\n   \n");
     ASSERT_NOT_NULL(s);
     ASSERT_STR_EQ(s, "line");
-    ASSERT_EQ(omitted, (size_t)0);
     free(s);
 
-    s = nm_clamp_job_output("   \n\t\n", NULL);
+    s = nm_clamp_job_output("   \n\t\n");
     ASSERT_NULL(s);
 
-    s = nm_clamp_job_output(NULL, NULL);
+    s = nm_clamp_job_output(NULL);
     ASSERT_NULL(s);
 
     /* Leading whitespace (indented output: trees, diffs) is preserved. */
-    s = nm_clamp_job_output("    indented\n", &omitted);
+    s = nm_clamp_job_output("    indented\n");
     ASSERT_NOT_NULL(s);
     ASSERT_STR_EQ(s, "    indented");
     free(s);
@@ -5728,7 +5643,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_tool_emoji_presentation_only);
     RUN_TEST(test_read_file_byte_exact);
     RUN_TEST(test_read_file_line_numbers_and_window);
-    RUN_TEST(test_truncated_fact_is_reported);
     RUN_TEST(test_read_file_missing);
     RUN_TEST(test_read_file_ledger_skips_a_repeat);
     RUN_TEST(test_read_file_image_branch);

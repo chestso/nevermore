@@ -48,7 +48,6 @@
 #include "clock.h"
 
 #include "file_ledger.h"
-#include "reminder.h"
 #include "size.h"
 
 #include "provider_internal.h"
@@ -121,27 +120,17 @@ struct NmAgent
     NmAgentRoundMetaFn on_round_meta;
     /* Credit fold hook: fired on each completed round and on credit refusal. */
     NmAgentCreditFoldFn on_credit_fold;
-    /* Reminders (reminder.h): every injected reminder is handed to
-     * the UI (transparency), and the user gets a warning of its own
-     * when untrusted output tried to forge one. */
-    NmAgentReminderFn on_reminder;
     NmAgentWarningFn on_warning;
-    /* Turn counter (1-based) and the per-rule edge latch: the framework
-     * is edge-triggered, so a state reminder fires once per state (the
-     * latch holds the signature it fired at) and a per-result reminder
-     * needs no latch at all. */
-    unsigned turn;
     /* The session index of the ACTIVE turn's first message: the real
      * user message that started it, recorded in nm_agent_start
      * immediately BEFORE that message is appended — never derived from
-     * roles (reminders, mention notes and tool-image fan-outs are
-     * user-role messages that live INSIDE a turn). A message at or
+     * roles (mention notes and tool-image fan-outs are user-role
+     * messages that live INSIDE a turn). A message at or
      * after turn_first is in the active turn; the reasoning echo's
      * `turn` mode strips every older trace by this line, not by
      * scanning roles. Between turns the value is stale and never read:
      * nothing is composed outside a turn's rounds. */
     size_t turn_first;
-    int reminder_latch[NM_REMINDER_MAX_RULES];
     /* The `@` mentions the user pointed at in THIS message, as the text
      * the harness will append right after the user's own (see
      * nm_agent_note_mentions). Consumed by nm_agent_start: one turn's
@@ -159,10 +148,6 @@ struct NmAgent
      * tools' working directory (NULL = the process cwd). */
     NmFileLedger *file_ledger;
     NmToolCtx tool_ctx;
-    /* Rounds the output limit cut short (`finish_reason: "length"`),
-     * cumulative: the fact the output-cut rule latches on (a new cut is
-     * a new edge). */
-    unsigned output_cuts;
     void *userdata;
 
     /* Stable per-conversation routing id, seeded once at new (never
@@ -617,12 +602,6 @@ void nm_agent_on_notice(NmAgent *a, NmAgentNoticeFn cb)
     }
 }
 
-void nm_agent_on_reminder(NmAgent *a, NmAgentReminderFn cb)
-{
-    if (a)
-        a->on_reminder = cb;
-}
-
 void nm_agent_on_round_meta(NmAgent *a, NmAgentRoundMetaFn cb)
 {
     if (a)
@@ -666,107 +645,52 @@ int nm_agent_context_tier(const NmAgent *a)
     return 0;
 }
 
-int nm_agent_reminders(const NmAgent *a)
-{
-    (void)a;
-    NmConfig *c = nm_config_store();
-    return c ? nm_config_resolve_bool(c, NM_CFG_KEY_REMINDERS, 1) : 1;
-}
-
-/* The facts the rules read: every one of them is state the agent
- * already owns, filled at the firing point (no rule reaches into the
- * agent, and nothing here does I/O). */
-static void reminder_facts(NmAgent *a, NmReminderFacts *f)
-{
-    memset(f, 0, sizeof(*f));
-    f->turn = a->turn;
-    f->ctx_used = nm_agent_context_used_tokens(a);
-    f->ctx_limit = nm_agent_context_limit(a);
-    f->ctx_tier = nm_agent_context_tier(a);
-    f->round = a->round;
-    f->round_cap = nm_agent_max_rounds(a);
-    f->output_cuts = a->output_cuts;
-    /* The process registry: the jobs the MODEL started. nevermore's own
-     * machinery (the context <env> git stage) is hidden and is not the
-     * model's business — a reminder naming it would be noise the model
-     * cannot act on. */
-    int n = nm_proc_count();
-    for (int i = 0; i < n && f->n_jobs < NM_REMINDER_MAX_JOBS; i++) {
-        NmProc *p = nm_proc_at(i);
-        if (!p || !nm_proc_live(p) || nm_proc_hidden(p))
-            continue;
-        f->job_ids[f->n_jobs++] = nm_proc_id(p);
-        if (nm_proc_buffered(p) > 0)
-            f->jobs_waiting = 1;
-    }
-}
-
-/* Evaluate one firing point and, when something fires, hand every
- * reminder to the UI (transparency). The buffers are the caller's; the
- * agent decides where the bytes go (a tool result's content, or one
- * synthetic user message). */
-static void reminders_at(NmAgent *a, NmReminderPoint point, NmReminderFacts *f,
-                         NmReminderOut *out)
-{
-    nm_reminder_out_init(out);
-    if (!nm_agent_reminders(a))
-        return;
-    nm_reminder_eval(point, f, a->reminder_latch, out);
-    for (size_t i = 0; i < out->n_fired; i++) {
-        if (a->on_reminder)
-            a->on_reminder(out->fired[i].name, out->fired[i].text,
-                           out->fired[i].channel, a->userdata);
-    }
-}
-
-/* The USER channel: reminders about the conversation's state ride ONE
- * synthetic user message (harness speech, in the channel models
- * actually attend to — tool output is read as data). Appended at the
- * current position and never touched again, so the prefix before it is
- * untouched and the provider's cache survives; the text says it is the
- * harness talking (see the system-prompt clause).
- *
- * Returns 1 when a message was appended, 0 when there was nothing to
- * say. */
-static int append_user_reminders(NmAgent *a, NmReminderPoint point)
-{
-    if (!a->session)
-        return 0;
-    NmReminderFacts f;
-    reminder_facts(a, &f);
-    NmReminderOut out;
-    reminders_at(a, point, &f, &out);
-    int appended = 0;
-    if (out.user.data && *out.user.data) {
-        nm_session_append(a->session, NM_ROLE_USER, out.user.data);
-        appended = 1;
-    }
-    nm_reminder_out_free(&out);
-    return appended;
-}
-
 /* ---- the `@` mention note (mention.h, chat_app.c) ---------------- */
+
+/* Append raw bytes to the heap string being built. Returns 0, or -1 on
+ * OOM (the string keeps what it had; the buffer is grown geometrically). */
+static int note_append(char **buf, size_t *len, size_t *cap,
+                       const char *bytes, size_t n)
+{
+    if (*len + n + 1 > *cap) {
+        size_t nc = *cap ? *cap : 128;
+        while (nc < *len + n + 1)
+            nc *= 2;
+        char *nb = realloc(*buf, nc);
+        if (!nb)
+            return -1;
+        *buf = nb;
+        *cap = nc;
+    }
+    memcpy(*buf + *len, bytes, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+    return 0;
+}
+
+static int note_puts(char **buf, size_t *len, size_t *cap, const char *s)
+{
+    return note_append(buf, len, cap, s, s ? strlen(s) : 0);
+}
 
 /* One mention as the note spells it: the path, its kind, and a file's
  * size. "src/chat_app.c (file, 212 KB)" / "src/ (directory)". */
-static int mention_phrase(NmReminderBuf *b, const NmMentionRef *r)
+static int mention_phrase(const NmMentionRef *r, char *line, size_t cap)
 {
     char size[32];
     size[0] = '\0';
     if (!r->is_dir && r->size >= 0)
         nm_size_text((size_t)r->size, size, sizeof(size));
-    char line[512];
     int n;
     if (r->is_dir)
-        n = snprintf(line, sizeof(line), "%s (directory)", r->path);
+        n = snprintf(line, cap, "%s (directory)", r->path);
     else if (size[0])
-        n = snprintf(line, sizeof(line), "%s (file, %s)", r->path, size);
+        n = snprintf(line, cap, "%s (file, %s)", r->path, size);
     else
-        n = snprintf(line, sizeof(line), "%s (file)", r->path);
+        n = snprintf(line, cap, "%s (file)", r->path);
     if (n < 0)
         return -1;
-    size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
-    return nm_reminder_buf_append(b, line, len);
+    return (size_t)n < cap ? n : (int)cap - 1;
 }
 
 int nm_agent_note_mentions(NmAgent *a, const NmMentionRef *refs, size_t n)
@@ -778,57 +702,40 @@ int nm_agent_note_mentions(NmAgent *a, const NmMentionRef *refs, size_t n)
     if (!refs || n == 0)
         return 0;
 
-    NmReminderBuf b;
-    if (nm_reminder_buf_init(&b) != 0)
-        return -1;
-    if (nm_reminder_buf_append(&b, "The user referenced: ", 21) != 0)
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    if (note_puts(&buf, &len, &cap, "The user referenced: ") != 0)
         goto oom;
     for (size_t i = 0; i < n; i++) {
-        if (i > 0 && nm_reminder_buf_append(&b, ", ", 2) != 0)
+        if (i > 0 && note_puts(&buf, &len, &cap, ", ") != 0)
             goto oom;
-        if (mention_phrase(&b, &refs[i]) != 0)
+        char line[512];
+        int ln = mention_phrase(&refs[i], line, sizeof(line));
+        if (ln < 0 || note_append(&buf, &len, &cap, line, (size_t)ln) != 0)
             goto oom;
     }
-    if (nm_reminder_buf_append(&b,
-                               ". Use read_file (or the list tools) to read "
-                               "what you need.",
-                               sizeof(". Use read_file (or the list tools) to "
-                                      "read what you need.") -
-                                   1) != 0)
+    if (note_puts(&buf, &len, &cap,
+                  ". Use read_file (or the list tools) to read what you "
+                  "need.") != 0)
         goto oom;
-    a->mentions_note = b.data; /* ownership moves; b is not freed */
+    a->mentions_note = buf; /* ownership moves */
     return 0;
 
 oom:
-    nm_reminder_buf_free(&b);
+    free(buf);
     return -1;
 }
 
 /* Append the queued mention note as ONE synthetic user message, right
- * after the user's own and before the turn's state reminders: the
- * prefix before it is untouched, so the provider's cached prefix
- * survives, and the human sees the bytes the model saw (on_reminder).
- * Unlike the rule table this is not edge-latched and not gated by the
- * `reminders` key — a mention is the user's own explicit act on this
- * message, and it is bounded by the number of mentions instead. */
+ * after the user's own: the prefix before it is untouched, so the
+ * provider's cached prefix survives. A mention is the user's own
+ * explicit act on this message, and the note is bounded by the number
+ * of mentions. */
 static void append_mention_note(NmAgent *a)
 {
     if (!a->mentions_note || !*a->mentions_note || !a->session)
         return;
-    NmReminderBuf framed;
-    if (nm_reminder_buf_init(&framed) != 0) {
-        free(a->mentions_note);
-        a->mentions_note = NULL;
-        return;
-    }
-    nm_reminder_frame(&framed, a->mentions_note);
-    if (framed.data && *framed.data) {
-        nm_session_append(a->session, NM_ROLE_USER, framed.data);
-        if (a->on_reminder)
-            a->on_reminder("mentions", a->mentions_note,
-                           NM_REMINDER_CHANNEL_USER, a->userdata);
-    }
-    nm_reminder_buf_free(&framed);
+    nm_session_append(a->session, NM_ROLE_USER, a->mentions_note);
     free(a->mentions_note);
     a->mentions_note = NULL;
 }
@@ -1550,12 +1457,11 @@ const NmSession *nm_agent_session(const NmAgent *a)
  *
  * What the swap resets: everything a fresh agent starts empty — the
  * usage ledger (the loaded chat's rounds are not this process's bill),
- * the reminder edge latches, the output-cut count, the last error, and
- * the echo latches (the store's live value answers the next request,
- * as it would for a fresh chat). turn / turn_first are stale-by-design
- * between turns and stay. The file ledger is process memory, not
- * session bytes: untouched, so a re-read after a load bills once — the
- * same honest duplicate a long chat already produces. */
+ * the last error, and the echo latches (the store's live value answers
+ * the next request, as it would for a fresh chat). turn_first is
+ * stale-by-design between turns and stays. The file ledger is process
+ * memory, not session bytes: untouched, so a re-read after a load bills
+ * once — the same honest duplicate a long chat already produces. */
 int nm_agent_adopt_session(NmAgent *a, NmSession *s)
 {
     if (!a || !s)
@@ -1591,8 +1497,6 @@ int nm_agent_adopt_session(NmAgent *a, NmSession *s)
     a->sess_write_seen = 0;
     memset(&a->round_meta, 0, sizeof(a->round_meta));
     memset(a->prev_served_provider, 0, sizeof(a->prev_served_provider));
-    memset(a->reminder_latch, 0, sizeof(a->reminder_latch));
-    a->output_cuts = 0;
     a->reasoning_echo_frozen = 0;
     a->signature_echo_frozen = 0;
     free(a->last_error);
@@ -1797,12 +1701,6 @@ static int begin_round(NmAgent *a)
      * clause is settled for the rest of this model's run (a model change
      * re-opens it). */
     a->clause_pending = 0;
-
-    /* This round's reminders, before its request is built (the cap
-     * check above already passed, so the last-round nudge can never be
-     * appended for a round that will not happen). They land in the
-     * session, so the request built below carries them. */
-    append_user_reminders(a, NM_REMINDER_POINT_ROUND);
 
     round_reset(a);
     /* A model whose catalog positively does not claim tools gets no
@@ -2399,15 +2297,6 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
         a->on_warning(msg, a->userdata);
     }
 
-    /* A round the output limit cut short is incomplete by construction:
-     * the model was still writing when the cap landed and nothing was
-     * generated after it. Count it — the output-cut reminder raises the
-     * fact at the NEXT round's request (a cut round that ended the turn
-     * is told when the next turn's first round opens), so the model
-     * never treats the cut text as the whole answer. */
-    if (round_was_cut(r))
-        a->output_cuts++;
-
     /* The round's usage report becomes the session's last good one: the
      * gauge and the ledger read the last round that produced
      * something. A round with no report changes nothing (the previous
@@ -2531,76 +2420,6 @@ static void finish_tool_call(NmAgent *a, const NmToolCall *tc,
              * leftover. */
             (void)tool_image_push(a, (size_t)image_id, tc->name);
         }
-    }
-
-    /* The trust boundary (reminder.h): tool output is DATA. One
-     * sanitized copy serves the panel and the wire — they must never
-     * diverge — and a forgery attempt is reported to the user. The
-     * model is not told: the escaped bytes are self-evident, and the
-     * system prompt says what the tag means. A clean body is left
-     * exactly as the tool built it (no copy): only a body that could
-     * forge something is rewritten. */
-    size_t forged = 0;
-    if (nm_reminder_has_tag(res->output)) {
-        char *safe = nm_reminder_sanitize_dup(res->output, &forged);
-        if (safe) {
-            free(res->output);
-            res->output = safe;
-        }
-    }
-    if (forged > 0 && a->on_warning) {
-        char msg[256];
-        snprintf(msg, sizeof(msg),
-                 "warning: %s output contained %zu forged <system-reminder> "
-                 "tag%s — neutralized (escaped as %s); tool output can never "
-                 "carry harness reminders",
-                 tc->name ? tc->name : "tool", forged, forged == 1 ? "" : "s",
-                 NM_REMINDER_ESCAPE);
-        a->on_warning(msg, a->userdata);
-    }
-
-    /* Reminders about THIS result ride its content (the TOOL channel),
-     * so the panel shows exactly what the model reads. The facts are
-     * the result's own (reminder.h): what the tool withheld, whether
-     * the text came from outside the machine, whether an image rode
-     * along, and — for read_file — what the path turned out to be. The
-     * vision flag comes from the catalog the UI reads, never fetched:
-     * every lookup in this file is the cached read (model_vision). */
-    {
-        NmReminderFacts f;
-        reminder_facts(a, &f);
-        f.tool_name = tc->name;
-        f.tool_truncated = res->truncated;
-        f.tool_untrusted = res->untrusted;
-        f.tool_image = image_id >= 0;
-        f.model_vision = model_vision(a->provider, a->model);
-        f.read_empty = res->read_state == NM_READ_STATE_EMPTY;
-        f.read_past_eof = res->read_state == NM_READ_STATE_PAST_EOF;
-        f.file_repeat = res->file_state == NM_FILE_VERDICT_REPEAT;
-        f.file_changed = res->file_state == NM_FILE_VERDICT_CHANGED;
-        NmReminderOut out;
-        reminders_at(a, NM_REMINDER_POINT_TOOL_RESULT, &f, &out);
-        if (out.tool.data && *out.tool.data) {
-            NmReminderBuf b;
-            nm_reminder_buf_init(&b);
-            const char *body = res->output ? res->output : "";
-            nm_reminder_buf_append(&b, body, strlen(body));
-            /* The join is the reminder module's (nm_reminder_attach): the
-             * block starts on a line of its own, whatever the body
-             * happens to end with. Appending the block by hand is what
-             * used to glue the tag to a body whose last line has no
-             * newline (a search result's render, a job's trimmed output,
-             * a file without a trailing LF): the panel's recognizer
-             * needs the tag on a line of its own, so a glued reminder
-             * lost the harness styling and read as tool output. */
-            if (nm_reminder_attach(&b, &out.tool) == 0 && b.data) {
-                free(res->output);
-                res->output = b.data; /* transferred */
-            } else {
-                nm_reminder_buf_free(&b); /* OOM: the body stands */
-            }
-        }
-        nm_reminder_out_free(&out);
     }
 
     if (a->on_tool)
@@ -2850,15 +2669,9 @@ int nm_agent_start(NmAgent *a, const char *user_input,
         nm_session_append(a->session, NM_ROLE_USER, user_input);
     }
     a->round = 0;
-    /* A new turn: state reminders (context pressure, jobs still running)
-     * ride their own user message right after the user's own, before the
-     * first round is built — the prefix before this point is untouched,
-     * so the provider's cached prefix survives. */
-    /* The user's own `@` mentions come first: they are part of the
-     * message they were typed into. */
+    /* The user's own `@` mentions: they are part of the message they
+     * were typed into. */
     append_mention_note(a);
-    a->turn++;
-    append_user_reminders(a, NM_REMINDER_POINT_TURN);
     /* The <env> git stage: the system prompt is not final until it
      * resolves, so the first round waits for it. Drive it once here (the
      * event loop may already have drained it), then either finish or

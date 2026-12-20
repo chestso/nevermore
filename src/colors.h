@@ -165,10 +165,6 @@ typedef enum
  *   ACTIVITY Yellow     a RUNNING job in /ps (an exited one is TOOL)
  *   ELBOW    Cyan       the `╰─` connector tying a result to its panel
  *   ERROR    Red        `nevermore: …`
- *   REMINDER Purple     the harness's own speech — its own role on
- *                       purpose: a reminder must never read as tool
- *                       output, as the model's words, or as an error
- *                       (the transparency principle)
  */
 typedef enum
 {
@@ -177,7 +173,6 @@ typedef enum
     NM_SGR_ACTIVITY,
     NM_SGR_TOOL_ELBOW,
     NM_SGR_ERROR,
-    NM_SGR_REMINDER,
     NM_SGR_ROLE_COUNT
 } NmSgrRole;
 

@@ -55,7 +55,6 @@ static const char *const rgb_sgr[NM_SGR_ROLE_COUNT] = {
     "\033[38;2;241;250;140m", /* ACTIVITY Yellow     #F1FA8C */
     "\033[38;2;139;233;253m", /* ELBOW    Cyan       #8BE9FD */
     "\033[38;2;255;85;85m",   /* ERROR    Red        #FF5555 */
-    "\033[38;2;189;147;249m", /* REMINDER Purple     #BD93F9 */
 };
 
 /* The slot each role asks its terminal's palette for. Every one of these
@@ -69,7 +68,6 @@ static const int role_slot[NM_SGR_ROLE_COUNT] = {
     NM_DRACULA_ANSI_YELLOW,       /* ACTIVITY Yellow     */
     NM_DRACULA_ANSI_CYAN,         /* ELBOW    Cyan       */
     NM_DRACULA_ANSI_RED,          /* ERROR    Red        */
-    NM_DRACULA_ANSI_BLUE,         /* REMINDER Purple     */
 };
 
 /* Built once, on the first 16-color answer. The write is idempotent, so

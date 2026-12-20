@@ -63,7 +63,6 @@
 #include "chat_app.h"
 #include "conf.h"
 #include "history.h"
-#include "reminder.h"
 #include "colors.h"
 #include "columns.h"
 #include "markdown.h"
@@ -852,37 +851,22 @@ static void sys_tool_result(NmChatApp *app, const char *output,
 
     const char *p = output ? output : "";
     int first = 1;
-    /* A nested reminder (the harness's own speech, injected into the
-     * result) is rendered in its own role — the tag lines and the text
-     * between them — so the panel never lets a reminder read as tool
-     * output. The sanitizer guarantees the ONLY tags in this body are
-     * the harness's (a forged one is escaped), so this scan cannot be
-     * fooled by file content. */
-    int in_reminder = 0;
     while (*p || first) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         if (len && p[len - 1] == '\r')
             len--; /* drop a CR before the LF */
-        int is_open = len == strlen(NM_REMINDER_TAG) &&
-                      strncmp(p, NM_REMINDER_TAG, len) == 0;
-        int is_close = len == strlen(NM_REMINDER_END) &&
-                       strncmp(p, NM_REMINDER_END, len) == 0;
-        if (is_open)
-            in_reminder = 1;
         /* The row's declaration, recorded as it is composed (the append
          * rule: this whole panel is one post, so the rows append here,
          * in order, on our side of it). The declared text is the row's
          * own; the elbow and the "error: " lead are flags, so a
          * declaration survives a palette change and serializes. */
         nm_transcript_tool_row(
-            app->record, in_reminder ? NM_SGR_REMINDER : NM_SGR_RESULT,
+            app->record, NM_SGR_RESULT,
             (first ? NM_TRF_FIRST : 0u) |
                 (first && status != NM_TOOL_OK ? NM_TRF_FAILED : 0u),
             p, len);
-        const char *role = nm_sgr(in_reminder ? NM_SGR_REMINDER
-                                              : NM_SGR_RESULT,
-                                  color_depth(app));
+        const char *role = nm_sgr(NM_SGR_RESULT, color_depth(app));
         /* "  ╰─ " and "     " are both 5 display columns. */
         if (first) {
             /* Two appends: a function call is not a string literal, so
@@ -897,8 +881,6 @@ static void sys_tool_result(NmChatApp *app, const char *output,
             dynamic_buffer_append_str(b, "error: ");
         dynamic_buffer_append(b, p, len);
         dynamic_buffer_append_str(b, NM_SGR_RESET "\r\n");
-        if (is_close)
-            in_reminder = 0;
         first = 0;
         if (!nl)
             break;
@@ -1861,7 +1843,6 @@ static int build_agent(NmChatApp *app, const NmProvider *p)
     nm_agent_on_notice(a, nm_chat_app_on_notice);
     nm_agent_on_round_meta(a, nm_chat_app_on_round_meta);
     nm_agent_on_credit_fold(a, nm_chat_app_on_credit_fold);
-    nm_agent_on_reminder(a, nm_chat_app_on_reminder);
     nm_agent_on_warning(a, nm_chat_app_on_warning);
     nm_agent_set_endpoint(a, app->base_url, endpoint_key(app, p));
     /* The tool-round cap, the reasoning echo, the stream-inactivity
@@ -2517,39 +2498,10 @@ void nm_chat_app_on_round_meta(const NmRoundMeta *meta, void *userdata)
     }
 }
 
-/* A reminder the harness injected (reminder.h). TRANSPARENCY: the
- * human sees the harness's own speech — the rule's name and the exact
- * text the model received. The TOOL channel is already on screen (it
- * rides the result's body, styled by sys_tool_result), so only the
- * USER channel needs a line of its own; printing it twice would be its
- * own kind of lie. A line of its OWN in the block sense too: it fires
- * while the next round's request is being built, so the next thing on
- * screen is that round's answer (or a tool panel) — glued, the harness's
- * speech reads as the first line of what it introduces. */
-void nm_chat_app_on_reminder(const char *name, const char *text, int channel,
-                             void *userdata)
-{
-    (void)userdata;
-    NmChatApp *app = s_app;
-    if (!app || !text || !*text)
-        return;
-    if (channel != NM_REMINDER_CHANNEL_USER)
-        return;
-    /* One spelling for the carrier and the record: the harness's own
-     * speech is declared exactly as it is shown. */
-    char body[SYS_LINE_BUF];
-    snprintf(body, sizeof(body), "reminder (%s): %s", name ? name : "?",
-             text);
-    sys_notice(app, NM_SGR_REMINDER, body);
-}
-
-/* A warning for the USER (the model is not told): today, untrusted
- * output tried to forge a reminder tag and the trust boundary
- * neutralized it. Red, and its OWN block — this is not progress news,
- * and it is not a panel row either: it fires between a tool's plan rows
- * and its result body (agent.c sanitizes before on_tool's END), so with
- * no closing row it reads as one more argument line of the very output
- * it is warning about. The body keeps its elbow. */
+/* A warning for the USER (the model is not told): a void round or a
+ * refused round. Red, and its OWN block — it is not progress news, and
+ * it fires between blocks, so with no closing row it would read as part
+ * of the round it is warning about. */
 void nm_chat_app_on_warning(const char *msg, void *userdata)
 {
     (void)userdata;
@@ -3890,9 +3842,9 @@ static void open_models_popup(NmChatApp *app, const ModelQuery *q)
  * never opened it — the common case, since the model id is persisted
  * in the config shadow — read the catalog COLD all session: a
  * wire-catalog model outside the provider's static fallback showed
- * `11k/-` in the status row for the whole chat (and the tier, the
- * `context-pressure` reminder and the first round's tool-use claim
- * resolved cold with it). Every one of those readers resolves at the
+ * `11k/-` in the status row for the whole chat (and the tier and the
+ * first round's tool-use claim resolved cold with it). Every one of
+ * those readers resolves at the
  * point of use from `models_cached` (agent.c's model_entry), so the
  * fix is a warm, not a push.
  *
@@ -5482,8 +5434,7 @@ static void session_load(NmChatApp *app, const char *arg)
 
 /* /new — the fresh chat on the SAME provider and model: the shared
  * boundary (chat_boundary) over a freshly minted empty session in
- * place of the file. This is the way out reminder.c's hot tier already
- * promises ("a new chat (/new) is needed to continue").
+ * place of the file.
  *
  * What STANDS where a /provider switch would drop it: the provider, the
  * model, the catalog state and the credits store — they are facts about
@@ -6728,8 +6679,7 @@ static void compose_gauge(const NmChatApp *app, NmGaugeFields *f)
 
 /* The gauge's tier (nm_agent_context_tier): Comment at rest, Orange
  * past ~85 % of a KNOWN limit, Red past ~95 %. The thresholds live in
- * the agent — the SAME tier the `context-pressure` reminder fires on,
- * so the nudge and the colour change together. */
+ * the agent, so the colour is one policy. */
 static TuiColor gauge_color(const NmChatApp *app)
 {
     NmColorDepth depth = color_depth(app);

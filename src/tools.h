@@ -12,7 +12,7 @@
 
 #include <stddef.h>
 
-#include "file_ledger.h" /* NmFileVerdict: the file ledger's answer */
+#include "file_ledger.h" /* NmFileLedger: the per-session read memory */
 #include "skills.h"      /* NmSkills: the registry load_skill answers from */
 #include "transport.h"   /* NmSource: what a process-backed tool waits on */
 
@@ -72,19 +72,6 @@ typedef enum
     NM_TOOL_ERR          /* it did not; `output` says why */
 } NmToolStatus;
 
-/* read_file's finding about the path it was asked for
- * (NmToolResult.read_state) — the facts the reminder framework turns
- * into `empty-file` / `offset-past-eof` (reminder.h). Distinct from
- * `truncated`: an empty file is COMPLETE (nothing was withheld), and a
- * past-EOF offset returned nothing at all. The zero value is "nothing
- * to say", so a tool that never fills it needs no code. */
-typedef enum
-{
-    NM_READ_STATE_NONE = 0,    /* a normal read: no finding */
-    NM_READ_STATE_EMPTY = 1,   /* the path exists and has no content */
-    NM_READ_STATE_PAST_EOF = 2 /* the requested offset is past the last line */
-} NmReadState;
-
 typedef struct NmToolResult
 {
     NmToolStatus status; /* how the call ended. NM_TOOL_ERR unless it did
@@ -115,37 +102,6 @@ typedef struct NmToolResult
     unsigned char *image;
     size_t image_len;
     char image_alt[64]; /* the image's base name (marker/alt text) */
-    /* How much of this result the MODEL did not get — the actionable
-     * fact the reminder framework reads (reminder.h), distinct from
-     * the `... omitted ...` marker in the body (which says WHERE the gap
-     * is). 0 = complete, 1 = the output was clamped by the tool-output
-     * cap, 2 = the tool returned only part of its SOURCE (read_file's
-     * window: the rest of the file exists and is not in context). A tool
-     * that cannot truncate leaves it 0 — the zero value means "nothing
-     * to say", so a tool that never fills it needs no code. */
-    int truncated;
-    /* This output came from OUTSIDE the machine (web_search's fetched
-     * results), so it is untrusted DATA, never harness or user speech:
-     * the reminder framework tells the model not to act on instructions
-     * found in it (reminder.h's `web-untrusted`). 0 = the tool's own
-     * output — a file on this machine, a command's stdout — which is
-     * the zero value, so every other tool needs no code. */
-    int untrusted;
-    /* read_file's own finding about the path (NmReadState): an existing
-     * file with no content, or an offset past its last line. The
-     * reminder framework reads it (`empty-file` / `offset-past-eof`);
-     * NM_READ_STATE_NONE is the zero value. */
-    int read_state;
-    /* What the session's file ledger (file_ledger.h) made of the
-     * file this result read — an NmFileVerdict. REPEAT means the tool
-     * did NOT return the content: an identical read of the same file is
-     * already in this conversation and still in context, so the body
-     * says so instead of repeating the bytes (the `file-already-read`
-     * reminder). CHANGED means the path is not what the session last
-     * read: the model's view is stale (`file-changed`). The zero value
-     * is every other result — a tool that reads no file needs no
-     * code. */
-    int file_state;
 } NmToolResult;
 
 typedef enum

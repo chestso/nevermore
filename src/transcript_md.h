@@ -12,7 +12,7 @@
  *   SUBMIT    a blockquote line, `> **❯** <first line>` — the user's own
  *             words, never re-interpreted as markdown
  *   RUN       the model's text VERBATIM (it is markdown already)
- *   SYS       a line as written; an error or a reminder gets a bold
+ *   SYS       a line as written; an error gets a bold
  *             label, a role-less line is plain, tool plumbing is plain
  *   TOOL_ROW  a blockquote row: the elbow on the FIRST row, its width as
  *             the indent after, `error:` on a failed call's lead

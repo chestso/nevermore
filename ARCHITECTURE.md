@@ -26,7 +26,7 @@ at its root (refactor the types and seams), not by patching around it.
 - [Wire client and transport](#wire-client-and-transport)
 - [Agent loop](#agent-loop)
 - [Conversation state](#conversation-state): session, context, skills,
-  reminders, file ledger
+  file ledger
 - [Tools](#tools)
 - [Images](#images)
 - [Chat UI](#chat-ui)
@@ -53,18 +53,15 @@ at its root (refactor the types and seams), not by patching around it.
   a sliding window or a guessed token budget would change the request prefix the
   provider's prompt cache keys on. Anything that would alter earlier bytes
   mid-chat (the system prompt, the reasoning echo fields, an image's text
-  marker, a reminder) is either frozen once, resolved while the prefix is cold,
-  appended at the end of the session, or edge-triggered. The cache is now
+  marker) is either frozen once, resolved while the prefix is cold, or
+  appended at the end of the session. The cache is now
   REQUESTED on the Anthropic family (docs/OPENROUTER-API.md §10), so the
   guarantee is load-bearing on the bill and not only on the wire: a byte that
   drifts is a paid-for cache miss.
 - **Transparency.** Everything the model received is in the transcript.
-  Anything the harness injects (a `<system-reminder>`, the escaped form of a
-  forged tag, a synthetic user message, an image the provider will strip) is
-  shown at the point it was injected, in a role that says who is talking (the
-  harness's speech is `NM_SGR_REMINDER`, warnings are red). A hidden injection
-  is a bug. The corollary is the **trust boundary**: text that arrives from a
-  tool is data, and the harness marks its own speech unmistakably.
+  Anything the harness injects (a synthetic user message, an image the
+  provider will strip) is shown at the point it was injected, in a role that
+  says who is talking (warnings are red). A hidden injection is a bug.
 - **Never invent a number.** Context and usage figures are provider-reported or
   catalog metadata, never estimates. An unknown fact reads as unknown (`-`, or
   absent), and a reported `0` is not the same as unreported.
@@ -91,7 +88,7 @@ docs/               wire specs and platform notes
 - `transport*.c`, `addr_cache.c`, TLS backends: connect walk, TLS handshake
   phase, HTTP framing
 - `agent.c`: agent loop state machine
-- `session.c`, `context.c`, `skills.c`, `reminder.c`, `file_ledger.c`:
+- `session.c`, `context.c`, `skills.c`, `file_ledger.c`:
   conversation state
 - `tools*.c`, `proc*.c`: tools and the process-job registry
 - `chat_app.c`, `markdown*.c`, `colors.c`, `spinner.c`, `image*.c`, `sysout.c`,
@@ -226,8 +223,7 @@ Rules that follow from where the seam runs:
   with nothing left to resume it.
 - **The context window, vision claim and tool claim are resolved at the point of
   use** through one lookup (`agent.c`'s `model_entry`), so a catalog warming
-  mid-chat moves the gauge, the tier color and the `context-pressure` reminder
-  with no push.
+  mid-chat moves the gauge and the tier color with no push.
 - **The vision clause lives in the system prompt**, so it is resolved only while
   the active model's prefix is cold: at the chat's first request and at every
   model change. `apply_vision_clause` inserts or removes it in place through
@@ -626,8 +622,8 @@ Rules:
   `off` = nothing; `tools` = only assistant messages carrying `tool_calls`;
   `turn` = the active turn's messages, decided by `i >= turn_first` — the
   REAL user message that started the turn, recorded in `nm_agent_start`
-  before it is appended (never a role scan: the round-budget nudge, the state
-  reminders and the tool-image fan-out are user-role messages inside a turn);
+  before it is appended (never a role scan: mention notes and the tool-image
+  fan-out are user-role messages inside a turn);
   `all` = every assistant message with one, every turn. At the boundary
   `turn` strips once and never re-attaches: an old tool-call message keeps
   `"reasoning_content":""` (presence without the bytes), an old plain answer
@@ -779,8 +775,7 @@ base prompt, the `<env>` block, the `<project_context>` block, then the
   conventions. Discovery is a walk from the repo root (nearest ancestor with
   `.git`) down to the cwd, nearest last so it wins by recency, plus
   `~/.config/AGENTS.md` first. The block is capped at 32 KiB with an in-band
-  truncation notice, and every context body is sanitized on the way in, so only
-  the harness writes a tag anywhere in the prompt.
+  truncation notice.
 - **The `<env>` git section** (branch, `status --short` capped at 20 lines,
   three recent commits) must not run on the UI thread (`git status` hangs on a
   monorepo). The context exposes the stage as data (`nm_context_env_git_pending`
@@ -793,12 +788,10 @@ base prompt, the `<env>` block, the `<project_context>` block, then the
   exists yet). A section added mid-chat would invalidate the cache, which is why
   the wait exists instead of a late splice. A non-git cwd starts nothing; a
   failed or hung stage degrades to the gitless prompt.
-- **Two clauses are unconditional** and sit right after the identity. The
-  **reminder clause** (`reminder.h`) says how to read a `<system-reminder>` and
-  what an escaped one means; the escape runs whether or not nudges do. The
-  **image-transport clause** says an image arrives as an image content part
-  inside a message, never as text bytes to decode, and one on disk is attached
-  by reading it with `read_file`. **Both transports must be named**: a clause
+- **The image-transport clause is unconditional** and sits right after the
+  identity: it says an image arrives as an image content part inside a
+  message, never as text bytes to decode, and one on disk is attached by
+  reading it with `read_file`. **Both transports must be named**: a clause
   that spoke only of the pasted image left a model holding an image path with
   nothing telling it to read the file (it answered "I cannot see images" over a
   PNG it was handed). The same fact is repeated in `read_file`'s description
@@ -842,50 +835,6 @@ hides. Project overrides user, and the nearest directory wins a clash (the
   entries or the key off means no menu **and no tool**
   (`nm_toolset_add_skills`).
 
-### Reminders (`src/reminder.{h,c}`)
-
-The harness's own speech in the conversation. **One module, one tag vocabulary,
-one trust boundary, one policy table.** `nm_reminder_frame` is the only writer
-of the tag, and `nm_reminder_sanitize` escapes every occurrence (either
-spelling, any case, any position) in untrusted text, so a forgery is countable.
-The rules are a table (name, firing point, channel, signature, text), and the
-module is **pure C**: the agent fills `NmReminderFacts` and `nm_reminder_eval`
-turns facts into text, so policy is testable without a provider or terminal.
-
-- **Two channels, per rule.** `NM_REMINDER_CHANNEL_TOOL` nests the block in that
-  tool result's content (a fact about the call; panel and wire share the bytes).
-  `NM_REMINDER_CHANNEL_USER` rides one synthetic user message at the current
-  position (conversation-spanning state, and the channel models attend to, since
-  tool output reads as data).
-- **A block's tag always starts a line.** `nm_reminder_attach` is the one join
-  for the TOOL channel (directly under the body's last line, adding a line break
-  only if the body lacks one), and `nm_reminder_frame` separates blocks in one
-  buffer. The panel's recognizer styles a tag only at line start, so a
-  hand-appended block would glue to the body and read as tool output, which is
-  exactly the confusion the trust boundary prevents.
-- **Edge-triggered.** The agent keeps one latch per rule and a state rule fires
-  only when its signature changes (tier crossing, job-set hash, turn id). Firing
-  every round would change the prefix every round. A per-result rule needs no
-  latch, since the result is the event.
-- **The rules.** Per-result on the TOOL channel: `tool-output-truncated`;
-  `read-partial`, `empty-file`, `offset-past-eof` (read_file's own
-  `NmToolResult.read_state`, deliberately not `truncated`, since an empty file
-  is complete); `image-not-seen` (the result carries an image and the catalog
-  says the active model is text-only; an unknown catalog never fires);
-  `web-untrusted` (`NmToolResult.untrusted`, set when web_search rendered
-  results); `file-already-read` and `file-changed` (the file ledger). On the
-  USER channel: `context-pressure`, `background-jobs`, `round-budget`,
-  `output-cut` (rounds cut by the output limit, from
-  `NmChatResult.finish_reason`, noted on the next request and latched).
-- Per-result facts are the tool's own plus the active model's vision flag, read
-  through `models_cached`, never the blocking drive, because the tool-result
-  path runs on the UI thread.
-- The `reminders` key gates the nudges; **the escape is not gated** (a security
-  invariant). The agent fires `nm_agent_on_reminder` for every reminder (the UI
-  shows user-channel ones itself, and tool-channel ones are already in the
-  panel, styled by `NM_SGR_REMINDER`) and `nm_agent_on_warning` when untrusted
-  output tried to forge a tag.
-
 ### File ledger (`src/file_ledger.{h,c}`, one per session)
 
 What this conversation has already read and whether the file is still what it
@@ -895,14 +844,15 @@ the ledger answers. It lives and dies with the agent.
 - **Two proofs, deliberately different.** "These bytes are already in the
   conversation" is a **content hash** (FNV-1a-64 of what the tool just read;
   free and — at 64 bits — cannot lie in practice). "The file is not what the session read" is a **size + mtime
-  heuristic**, where a coarse stamp costs a missed nudge, never a wrong skip. A
+  heuristic**, where a coarse stamp can miss a change, never turn a read
+  into a wrong skip.
   record lasts for the session, since the whole session rides every request.
 - On a repeat read, `read_file` answers with a **pointer body** instead of the
   bytes. This is a hard rule (like `edit_file`'s exact-match refusal), not a
-  nudge: the content is provably above, and re-sending bills it twice.
-  `file-already-read` and `file-changed` are the softer halves. Write tools
-  report their own writes (`nm_file_ledger_note_write`), so a read after the
-  model's own edit is never flagged as someone else's change.
+  suggestion: the content is provably above, and re-sending bills it twice.
+  Write tools report their own writes (`nm_file_ledger_note_write`), so a read
+  after the model's own edit re-learns the file instead of being treated as an
+  external change.
 - Not covered: image reads (the image store attaches bytes once) and a pre-write
   staleness check.
 
@@ -1147,8 +1097,8 @@ Two halves, one sniffer.
   (plain Ctrl+Shift+V stays nacre's), an empty bracketed paste (image-only) and
   `/image paste` (image-only). A running fetch is not part of `app_busy`; Esc
   and Ctrl+C cancel it first, before the shell or the turn. Every non-attach
-  outcome is a transcript notice only — no session, reminder, ledger or gauge
-  write — and a text fallback is only an input edit. The status row's `+N img `
+  outcome is a transcript notice only — no session, ledger or gauge write —
+  and a text fallback is only an input edit. The status row's `+N img `
   segment is the armed state.
 - **The terminal clipboard path.** On a terminal that answers nacre's DECRQM
   probe for paste events (`CSI ? 5522`), the view declares
@@ -1354,10 +1304,9 @@ directory, and a completed mention is plain text the user can backspace into.
   path that is not there.
 - **Submit** sends the line verbatim and, for the mentions that resolve, queues
   one note (`nm_agent_note_mentions`) that `nm_agent_start` appends as a
-  synthetic user message right after the user's own — framed by
-  `nm_reminder_frame`, reported through `on_reminder` as `mentions`, bounded by
-  the number of refs rather than the rule table's cap. Bytes are never inlined:
-  the model reads with `read_file`, and the file ledger keeps de-duplicating.
+  synthetic user message right after the user's own, bounded by the number of
+  refs. Bytes are never inlined: the model reads with `read_file`, and the
+  file ledger keeps de-duplicating.
 - **`/`-lines are never scanned** (a command keeps its own grammar), and the
   `mentions` key turns the whole feature off. `/model`'s capability claim moved
   from `@vision` to `cap:vision` when `@` became the prompt's sigil; the old
@@ -1420,8 +1369,8 @@ stop it.
 - **Transcript, never the wire (D9/R2).** Every event is written through the one
   transcript seam — the echo, each output row, the exit status, the omitted-bytes
   count, the interrupt marker, the refusal, the closing blank row — and nothing
-  derived from a command reaches the session: no note, no reminder, no file
-  ledger entry, no gauge change, so the next request is byte-identical to the one
+  derived from a command reaches the session: no note, no file ledger entry,
+  no gauge change, so the next request is byte-identical to the one
   the same turns would have made without it. That is enforced structurally, not
   by discipline: the module's link set has no session or agent in it
   (`tests/test_shell_ui` is the guard binary, and it links `shell_ui.c` and
@@ -1483,7 +1432,7 @@ The record **serializes on demand** (`/transcript save [path]`,
 `transcript_md.c`) and is never a background journal: markdown by kind and
 role, never a replay of SGR. The user's line is quoted (its markdown can never
 become the transcript's structure), the agent's text is written verbatim (it is
-markdown already), errors and reminders carry a bold label, the tool panel
+markdown already), errors carry a bold label, the tool panel
 spells the elbow from its `FIRST`/`FAILED` flags, `!` output rides a fence
 verbatim (SGR included), and an image is DECLARED — alt, format, dims, size,
 the chat-scoped id and the `/image save <id>` that writes the bytes — never
@@ -1511,8 +1460,8 @@ still commits our rows.
   stderr is a sink of the same shape, so the composition cap, empty-line rule
   and notice ordering (close the run, print, close the block with a blank row)
   are one implementation for both entry paths. Unsolicited news (connect-walk
-  notice, USER-channel reminder, forged-tag warning, served line) is a notice on
-  both carriers; `report_family_skips` deliberately is not (it runs after every
+  notice, warning, served line) is a notice on both carriers;
+  `report_family_skips` deliberately is not (it runs after every
   step and would split a streaming answer).
 - **When it prints.** The commit pass runs at the top of every
   `tui_runtime_flush` and coalesces all units finalized since the last flush

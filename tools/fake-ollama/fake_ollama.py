@@ -87,13 +87,12 @@ IMAGEGEN_URL = "data:image/png;base64," + base64.b64encode(make_png()).decode()
 
 # ---- the tool-loop scenario -------------------------------------------
 # A scripted TOOL-using turn, so the tool-channel paths can be smoked
-# with no model in the loop: the file ledger's pointer body
-# (`file-already-read`), a file changed behind the model's back
-# (`file-changed`), the model's own write (silent), and the untrusted
-# boundary (`web-untrusted`, a real search against the local SearXNG).
-# The step is chosen by counting the `tool` messages in the request, so
-# it is deterministic and needs no server-side state between requests —
-# except the fixture file, which the server owns and rewrites itself.
+# with no model in the loop: the file ledger's pointer body, a file
+# changed behind the model's back, the model's own write, and a real
+# search against the local SearXNG. The step is chosen by counting the
+# `tool` messages in the request, so it is deterministic and needs no
+# server-side state between requests — except the fixture file, which
+# the server owns and rewrites itself.
 SMOKE_DIR = "/tmp/nevermore-smoke"
 SMOKE_FILE = SMOKE_DIR + "/sample.txt"
 SMOKE_V1 = "alpha\nbravo\ncharlie\n"
@@ -141,17 +140,17 @@ def tool_loop_steps():
         (
             "read_file",
             {"path": SMOKE_FILE},
-            "read_file: the content lands (no note expected)",
+            "read_file: the content lands",
         ),
         (
             "read_file",
             {"path": SMOKE_FILE},
-            "read_file again: expect the POINTER body + file-already-read",
+            "read_file again: expect the POINTER body",
         ),
         (
             "read_file",
             {"path": SMOKE_FILE},
-            "read_file after an EXTERNAL change: expect file-changed",
+            "read_file after an EXTERNAL change: expect the CURRENT content",
         ),
         (
             "edit_file",
@@ -165,12 +164,12 @@ def tool_loop_steps():
         (
             "read_file",
             {"path": SMOKE_FILE},
-            "read_file after the model's OWN write: expect NO note",
+            "read_file after the model's OWN write: expect the content",
         ),
         (
             "web_search",
             {"query": SMOKE_QUERY, "max_results": 3},
-            "web_search: expect the web-untrusted block in the result",
+            "web_search: expect real results in the result",
         ),
     ]
 

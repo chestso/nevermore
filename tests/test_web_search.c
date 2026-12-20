@@ -204,17 +204,14 @@ static void test_web_search_happy_path(void)
         strstr(r.output, "Result [engine: duckduckgo, wikipedia, score: 0.4]:"));
     ASSERT_NOT_NULL(strstr(r.output, "Info: Example"));
     ASSERT_NOT_NULL(strstr(r.output, "Suggestions: hello, world"));
-    /* Rendered results are EXTERNAL content: the fact the reminder
-     * framework turns into the web-untrusted boundary (reminder.h). */
-    ASSERT_EQ(r.untrusted, 1);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
 }
 
-/* A response with nothing to render put no external text in context, so
- * there is no boundary to state: the fact stays 0 (the zero value). */
-static void test_web_search_no_results_is_not_untrusted(void)
+/* A response with nothing to render yields the structural empty
+ * marker. */
+static void test_web_search_no_results_is_empty(void)
 {
     char resp[512];
     set_response(resp, sizeof(resp), 200, "OK", "{\"results\":[]}");
@@ -232,7 +229,6 @@ static void test_web_search_no_results_is_not_untrusted(void)
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     ASSERT_TRUE(strstr(r.output, "(empty)") != NULL);
-    ASSERT_EQ(r.untrusted, 0);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -331,9 +327,8 @@ static void test_web_search_http_error_does_not_latch(void)
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(strstr(r.output, "HTTP 403"));
     /* 403 is the one status whose fix is a config line: the message
-     * names it. Nothing was fetched into context, so no untrusted fact. */
+     * names it. */
     ASSERT_NOT_NULL(strstr(r.output, "search.formats"));
-    ASSERT_EQ(r.untrusted, 0);
     nm_tool_result_free(&r);
 
     /* The instance answered, so it is reachable: the health latch is
@@ -649,7 +644,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_keepalive_pin_is_set);
     RUN_TEST(test_web_search_is_process_backed);
     RUN_TEST(test_web_search_happy_path);
-    RUN_TEST(test_web_search_no_results_is_not_untrusted);
+    RUN_TEST(test_web_search_no_results_is_empty);
     RUN_TEST(test_web_search_dedup_and_cap);
     RUN_TEST(test_web_search_extra_params);
     RUN_TEST(test_web_search_http_error_does_not_latch);

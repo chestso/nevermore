@@ -109,8 +109,6 @@ static const struct
     { NM_CFG_KEY_SKIP_FAMILIES, "NEVERMORE_CONNECT_SKIP_FAMILIES",
       "none", "which families family_skip skips",
       "none, or ipv4[+ipv6]" },
-    { NM_CFG_KEY_REMINDERS, "NEVERMORE_REMINDERS", "on",
-      "re-send the reminder lines each request", "on|off" },
     { NM_CFG_KEY_SEARXNG, "NEVERMORE_SEARXNG_URL",
       NM_WEBSEARCH_DEFAULT_URL,
       "the SearXNG instance web search queries", "a URL, verbatim" },
@@ -1174,7 +1172,6 @@ static int normalize_value(const char *key, const char *raw, char *out,
                strcmp(out, "off") != 0;
     } else if (strcmp(key, NM_CFG_KEY_FAMILY_SKIP) == 0 ||
                strcmp(key, NM_CFG_KEY_SEARXNG_ENABLED) == 0 ||
-               strcmp(key, NM_CFG_KEY_REMINDERS) == 0 ||
                strcmp(key, NM_CFG_KEY_MENTIONS) == 0 ||
                strcmp(key, NM_CFG_KEY_SHELL_MODE) == 0 ||
                strcmp(key, NM_CFG_KEY_SERVED_NOTICE) == 0 ||

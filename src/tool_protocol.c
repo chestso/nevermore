@@ -135,10 +135,6 @@ char *nm_tool_meta_encode(const NmToolResult *r, const char *ledger_json,
     if (!o)
         return NULL;
     nm_json_set(o, "status", nm_json_new_number((double)r->status));
-    nm_json_set(o, "truncated", nm_json_new_number((double)r->truncated));
-    nm_json_set(o, "untrusted", nm_json_new_number((double)r->untrusted));
-    nm_json_set(o, "read_state", nm_json_new_number((double)r->read_state));
-    nm_json_set(o, "file_state", nm_json_new_number((double)r->file_state));
     if (ledger_json && *ledger_json) {
         NmJson *s = nm_json_new_string(ledger_json);
         if (!s) {
@@ -188,14 +184,6 @@ int nm_tool_meta_decode(const char *json, NmToolResult *r,
     int rc = meta_int(o, "status", &status);
     if (rc == 0 && status != NM_TOOL_OK && status != NM_TOOL_ERR)
         rc = -1;
-    if (rc == 0)
-        rc = meta_int(o, "truncated", &r->truncated);
-    if (rc == 0)
-        rc = meta_int(o, "untrusted", &r->untrusted);
-    if (rc == 0)
-        rc = meta_int(o, "read_state", &r->read_state);
-    if (rc == 0)
-        rc = meta_int(o, "file_state", &r->file_state);
     const char *ledger = nm_json_str(nm_json_get(o, "ledger"));
     if (rc == 0 && ledger && *ledger && ledger_json_out) {
         *ledger_json_out = strdup(ledger);

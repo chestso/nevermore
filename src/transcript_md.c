@@ -104,8 +104,6 @@ int nm_transcript_write_markdown(const NmTranscript *t, const char *path,
             }
             if (e->role == (int)NM_SGR_ERROR)
                 fputs("> **error:** ", f);
-            else if (e->role == (int)NM_SGR_REMINDER)
-                fputs("> **reminder:** ", f);
             put_line(f, text);
             break;
         case NM_TR_TOOL_ROW:

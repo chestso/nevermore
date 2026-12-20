@@ -33,7 +33,6 @@ check_PROGRAMS = \
     test_highlight \
     test_image \
     test_image_codec \
-    test_reminder \
     test_file_ledger \
     test_mention \
     test_drop \
@@ -323,7 +322,7 @@ test_session_CFLAGS = $(TEST_CFLAGS)
 
 # Context: AGENTS.md discovery + system-prompt assembly (pure C,
 # links context.c only — no network, no nacre).
-test_context_SOURCES = test_context.c ../src/context.c ../src/reminder.c \
+test_context_SOURCES = test_context.c ../src/context.c \
     ../src/skills.c ../src/conf.c ../src/json.c
 test_context_CFLAGS = $(TEST_CFLAGS)
 
@@ -405,7 +404,7 @@ test_helpers_CFLAGS = $(TEST_CFLAGS)
 # loopback SSE server (the openai vtable with a test endpoint).
 test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../src/conversation_id.c ../src/session.c \
     ../src/image_bytes.c ../src/size.c \
-    ../src/context.c ../src/reminder.c \
+    ../src/context.c \
     ../src/skills.c \
     ../src/file_ledger.c \
     ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
@@ -471,13 +470,8 @@ test_image_codec_SOURCES = test_image_codec.c ../src/image_codec.c \
     ../src/image_bytes.c ../src/size.c
 test_image_codec_CFLAGS = $(TEST_CFLAGS)
 
-# Reminders: the tag framing, the trust boundary (sanitizer) and the
-# rule table — pure C (no nacre, no I/O, no config store).
-test_reminder_SOURCES = test_reminder.c ../src/reminder.c
-test_reminder_CFLAGS = $(TEST_CFLAGS)
-
-# File ledger: the per-session read memory behind `file-already-read` /
-# `file-changed` — pure C (no I/O, no nacre, no config store: the tool
+# File ledger: the per-session read memory behind a repeated read's
+# pointer body — pure C (no I/O, no nacre, no config store: the tool
 # hands the facts in).
 test_file_ledger_SOURCES = test_file_ledger.c ../src/file_ledger.c ../src/json.c
 test_file_ledger_CFLAGS = $(TEST_CFLAGS)
@@ -585,7 +579,7 @@ test_shell_ui_LDADD = $(NACRE_LIBS) -lpthread
 test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_app.c ../src/conf.c \
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
-    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/reminder.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
     ../src/transcript.c ../src/transcript_md.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \

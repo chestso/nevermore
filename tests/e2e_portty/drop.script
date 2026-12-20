@@ -56,7 +56,7 @@ send "\e[200~@Q@@SANDBOX@/dropfx/z.txt@Q@ @Q@@SANDBOX@/dropfx/adir@Q@\e[201~"
 wait-for "@@SANDBOX@/dropfx/z.txt @@SANDBOX@/dropfx/adir/" 5
 
 # Nothing was submitted: no mention note reached the transcript.
-assert-not-contains "reminder (mentions)"
+assert-not-contains "The user referenced:"
 
 # Quit: Ctrl+C aborts the armed edit, then /quit — nothing is in
 # flight, so Enter submits at once.

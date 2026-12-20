@@ -87,9 +87,9 @@ void nm_chat_app_set_endpoint(NmChatApp *app, const char *base_url,
 
 /* Warm the ACTIVE provider's model catalog in the BACKGROUND: one async
  * fetch over the provider's catalog seam, no popup and no line. The
- * gauge's denominator, the gauge tier, the `context-pressure` reminder
- * and the first round's capability claims all resolve at their point of
- * use from the provider's CACHED catalog (agent.c's model_entry), so
+ * gauge's denominator, the gauge tier and the first round's capability
+ * claims all resolve at their point of use from the provider's CACHED
+ * catalog (agent.c's model_entry), so
  * something has to fill that cache — and the /model picker cannot be
  * the only thing that does: the model id is persisted (the config
  * shadow), so a session that never opens the picker reads the catalog
@@ -170,12 +170,7 @@ void nm_chat_app_on_tool(const NmTool *tool, const char *args_json,
                          long image_id, void *userdata);
 void nm_chat_app_on_state(NmAgentState state, void *userdata);
 void nm_chat_app_on_notice(const char *msg, void *userdata);
-/* The harness's own speech (reminder.h): every injected reminder is
- * shown (transparency — everything the model received is in the
- * transcript), and a forged-tag attempt in untrusted output is
- * warned about in red. */
-void nm_chat_app_on_reminder(const char *name, const char *text, int channel,
-                             void *userdata);
+/* A warning for the user (the model is not told), shown in red. */
 void nm_chat_app_on_warning(const char *msg, void *userdata);
 /* A round whose provider reported response metadata
  * (nm_agent_on_round_meta): the terminal-only notice the
