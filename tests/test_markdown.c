@@ -949,6 +949,33 @@ static void test_table_reaches_transcript_aligned(void)
     h_free(h);
 }
 
+/* A border's run of rules is one styled span, not one SGR pair per cell:
+ * a wide table's borders were most of its bytes, and a frame that large
+ * crosses the PTY as many reads. */
+static void test_table_border_rules_share_one_span(void)
+{
+    H *h = h_new_render();
+    ASSERT_NOT_NULL(h);
+
+    const char *table =
+        "| Region | 2025 |\n"
+        "| ------ | ---: |\n"
+        "| North  | 1234 |\n"
+        "\n";
+    h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
+    h_send(h, tui_msg_stream_end(0));
+    h_flush(h);
+    ASSERT_EQ(tui_transcript_commit_count(h->t), 1u);
+
+    /* The header column is 6 wide plus a space either side: eight
+     * adjacent rules, with nothing between them. */
+    const char *out = h_read(h);
+    ASSERT_TRUE(strstr(out, "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                            "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80") != NULL);
+
+    h_free(h);
+}
+
 /* The IMAGE block's own blank line is a row too: with no measure
  * callback installed the block degrades to its marker, and the marker
  * row is followed by the empty row the block carried. */
@@ -2251,6 +2278,7 @@ int main(void)
     RUN_TEST(test_once_lookahead_never_reparses_committed);
     RUN_TEST(test_reasoning_stream_is_independent);
     RUN_TEST(test_table_reaches_transcript_aligned);
+    RUN_TEST(test_table_border_rules_share_one_span);
     RUN_TEST(test_render_block_emits_content_not_framing);
     RUN_TEST(test_image_marker_carries_its_blank_row);
     RUN_TEST(test_image_then_text_keeps_the_line);

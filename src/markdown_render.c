@@ -1205,6 +1205,22 @@ static void emit_spaces(NmRowOut *out, int n, TuiAttr cell, TuiAttr base)
     }
 }
 
+/* Emit `n` horizontal rules (U+2500) as styled spans: one SGR pair per
+ * span, not per cell. */
+static void emit_rule(NmRowOut *out, int n, TuiAttr border, TuiAttr base)
+{
+    static const char rule[] = "────────────────────────────────";
+    enum
+    {
+        RULE_CELLS = (int)(sizeof(rule) - 1) / 3
+    };
+    while (n > 0) {
+        int chunk = n > RULE_CELLS ? RULE_CELLS : n;
+        emit_styled(out, rule, (size_t)chunk * 3, border, base);
+        n -= chunk;
+    }
+}
+
 /* A border row: left corner/tee, then `─`*(w+2) and a joint. Comment
  * (composed with the row's base attr, i.e. dim on reasoning). */
 static void emit_border(NmRowOut *out, const Table *t, const int *w,
@@ -1215,8 +1231,7 @@ static void emit_border(NmRowOut *out, const Table *t, const int *w,
     begin_row(out, base);
     emit_styled(out, left, strlen(left), border, base);
     for (int c = 0; c < t->ncols; c++) {
-        for (int k = 0; k < w[c] + 2; k++)
-            emit_styled(out, "\xe2\x94\x80", 3, border, base); /* U+2500 */
+        emit_rule(out, w[c] + 2, border, base);
         emit_styled(out, c == t->ncols - 1 ? right : mid,
                     strlen(c == t->ncols - 1 ? right : mid), border, base);
     }
