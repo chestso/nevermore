@@ -218,7 +218,12 @@ jobs:
           # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
           # read requests, TuiClipboardMsg, the view field and the read
           # command) this tree now uses.
-          ref: v0.17.0
+          # v0.17.1 defers the live frame's row wrap: a row that fills
+          # exactly to the width stays open until tui_row_end, so a
+          # full-width app-rendered row is ONE row, not a row plus a
+          # phantom blank. A streaming wide table lands on that boundary
+          # on every row, so the floor moves with it.
+          ref: v0.17.1
           path: nacre
           fetch-depth: 0
 
