@@ -144,6 +144,15 @@ int nm_ts_requests(const NmTsServer *s); /* completed requests */
  * is - the evidence buffers are capped, not the wire. */
 const char *nm_ts_request(const NmTsServer *s, int round);
 
+/* Failure evidence, one line: the pump's state at the instant of the
+ * call — the accept/request counters and, crucially, whether the armed
+ * reply has fully left the server (`reply=flushed`) or still has bytes
+ * pending (`reply=armed off/len`). A drive that breaks on "the request
+ * landed" reads this to say whether the answer had actually been written
+ * yet, which is the fact a buffered-reply deadline flake turns on. Writes
+ * a NUL-terminated line into out (truncated to cap); never allocates. */
+void nm_ts_diag(const NmTsServer *s, char *out, size_t cap);
+
 /* Held sockets a NM_TS_HOLD round parked: capped, because parking is a
  * SHAPE a script asks for (a held GET beside a served chat), not a
  * client class - a script that parks more than this just gets the

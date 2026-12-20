@@ -33,6 +33,12 @@
 
 #include "fake_clock.h" /* nm_test_clock_advance_ms (virtual deadlines) */
 #include "tools_internal.h"
+/* A failed assert returns before its cleanup and can leave a spawned job
+ * registered. Name the leaker and sweep it after every case so one flake
+ * does not cascade into the next (the leaked `sleep 30` that reddened
+ * test_exec_job_lifecycle's nm_proc_count assertion downstream). */
+static void tools_after_each(void);
+#define TEST_AFTER_EACH() tools_after_each()
 #include "test_helpers.h"
 #include "test_keepalive_pin.h"
 
@@ -360,6 +366,48 @@ static NmToolResult exec_virtual_done(const char *name, const char *args_json)
     }
     nm_toolset_free(ts);
     return r;
+}
+
+/* ---------------------------------------------------------------- */
+/* Job-registry failure evidence                                     */
+/* ---------------------------------------------------------------- */
+
+/* One line per registered job: the facts that say WHY a count is not what
+ * a case expected (a leaked job from an earlier failed assert, a child
+ * that exited early, a handle already retired). nm_proc_live/exit reap a
+ * child the OS reports as done — an observation, not a perturbation of a
+ * running one. */
+static void tools_dump_jobs(const char *tag)
+{
+    int n = nm_proc_count();
+    fprintf(stderr, "  [%s] %d registered job(s):\n", tag, n);
+    for (int i = 0; i < n; i++) {
+        NmProc *p = nm_proc_at(i);
+        if (!p)
+            continue;
+        intptr_t h = nm_proc_handle(p);
+        fprintf(stderr,
+                "      job=%d live=%d exit=%d handle=%lld buffered=%zu "
+                "total_out=%zu cmd=\"%s\"\n",
+                nm_proc_id(p), nm_proc_live(p), nm_proc_exit(p),
+                (long long)h, nm_proc_buffered(p), nm_proc_total_output(p),
+                nm_proc_command(p) ? nm_proc_command(p) : "");
+    }
+}
+
+/* TEST_AFTER_EACH: a failed assert returns before its cleanup, so a job it
+ * spawned stays registered and reddens a LATER case's count assertion with
+ * no clue. Name the leaker here, at the point of leaking, then sweep so the
+ * next case starts clean. */
+static void tools_after_each(void)
+{
+    if (nm_proc_count() == 0)
+        return;
+    tools_dump_jobs("job_leak");
+    fprintf(stderr,
+            "      sweeping so the next case starts clean (a failed "
+            "assert returns before its cleanup).\n");
+    nm_proc_close_all();
 }
 
 /* ---------------------------------------------------------------- */
@@ -4810,6 +4858,70 @@ static void test_write_stdin_interest_includes_write(void)
     nm_toolset_free(ts);
 }
 
+/* Is the master readable right now (a zero-timeout select, no bytes
+ * consumed)? The wait-timeout dump reads it to say whether bytes are
+ * sitting in the queue at the moment the budget ran out. */
+static int tools_fd_readable(intptr_t h)
+{
+    if (h < 0)
+        return -1;
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET((int)h, &r);
+    struct timeval tv = { 0, 0 };
+    int rc = select((int)h + 1, &r, NULL, NULL, &tv);
+    if (rc < 0)
+        return -1;
+    return rc > 0 ? 1 : 0;
+}
+
+/* The failure dump for the kill-job wait. The flake this answers: the
+ * master never went readable within the budget. Two causes, told apart by
+ * the exec's own report and the child's lifetime bytes:
+ *   - the exec drive already consumed 'after' (its yield window stayed
+ *     open past the child's 0.1 s pause on a loaded runner), so nothing
+ *     was left for wait_readable; the report contains 'after'.
+ *   - the child is alive but has not printed 'after' yet (a slow spawn or
+ *     schedule); the report lacks 'after' and total_out is still 'before'.
+ * A third, rarer shape: the child exited early. */
+static void kill_job_wait_dump(NmProc *p, intptr_t h, const char *report,
+                               long long waited_ms)
+{
+    fprintf(stderr,
+            "  [kill_job_wait] the job's master never went readable in "
+            "%lld ms (budget 3000):\n",
+            waited_ms);
+    fprintf(stderr, "      handle=%lld readable_now=%d\n", (long long)h,
+            tools_fd_readable(h));
+    fprintf(stderr, "      exec report: \"%s\"\n", report);
+    /* Gather whatever is pending and reveal it: separates a child that
+     * has not spoken yet from bytes the exec drive already consumed. The
+     * case is already failing, so consuming the delta here is harmless. */
+    nm_proc_drain(p);
+    size_t buffered = nm_proc_buffered(p);
+    size_t total = nm_proc_total_output(p);
+    int live = nm_proc_live(p);
+    int exitc = nm_proc_exit(p);
+    const char *pending = nm_proc_take_output(p);
+    fprintf(stderr, "      live=%d exit=%d total_out=%zu buffered=%zu\n",
+            live, exitc, total, buffered);
+    fprintf(stderr, "      pending since the exec report: \"%s\"\n",
+            pending ? pending : "");
+    if (strstr(report, "after"))
+        fprintf(stderr,
+                "      verdict: the exec drive ALREADY consumed 'after' "
+                "(its yield window stayed open past the child's 0.1 s "
+                "pause); nothing was left for wait_readable.\n");
+    else if (live)
+        fprintf(stderr,
+                "      verdict: the child is alive but has not printed "
+                "'after' within the budget (slow spawn/schedule on a "
+                "loaded runner).\n");
+    else
+        fprintf(stderr,
+                "      verdict: the child exited early (exit=%d).\n", exitc);
+}
+
 /* kill_job stops the job (its whole group) and reports what it
  * printed since the last report — a kill is exactly when the tail of a
  * wedged process matters, and the delta is never re-echoed. */
@@ -4824,6 +4936,10 @@ static void test_kill_job_stops_and_reports(void)
     int sid = reported_job_id(r.output);
     ASSERT_TRUE(sid > 0);
     ASSERT_NOT_NULL(strstr(r.output, "before"));
+    /* Keep the exec's take as failure evidence (a stack copy: no malloc
+     * to leak on an early assert return). */
+    char report[2048];
+    snprintf(report, sizeof(report), "%s", r.output ? r.output : "");
     nm_tool_result_free(&r);
     ASSERT_EQ(nm_proc_count(), 1);
 
@@ -4837,7 +4953,11 @@ static void test_kill_job_stops_and_reports(void)
     ASSERT_NOT_NULL(p);
     intptr_t h = nm_proc_handle(p);
     ASSERT_TRUE(h >= 0);
-    ASSERT_EQ(wait_readable((int)h, 3000), 0);
+    long long wt0 = wall_ms();
+    int wr = wait_readable((int)h, 3000);
+    if (wr != 0)
+        kill_job_wait_dump(p, h, report, wall_ms() - wt0);
+    ASSERT_EQ(wr, 0);
     nm_proc_drain(p);
 
     NmJson *j = nm_json_new_object();
@@ -4908,6 +5028,11 @@ static void test_exec_job_lifecycle(void)
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     nm_tool_result_free(&r);
+    /* A nonzero count here is a leftover job: name it (id, command, live)
+     * instead of a bare (1 != 0). TEST_AFTER_EACH sweeps a prior case's
+     * leak, so this now points only at something THIS case left. */
+    if (nm_proc_count() != 0)
+        tools_dump_jobs("exec_job_lifecycle");
     ASSERT_EQ(nm_proc_count(), 0);
     nm_toolset_free(ts);
 }

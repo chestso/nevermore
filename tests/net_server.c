@@ -200,6 +200,29 @@ const char *nm_ts_request(const NmTsServer *s, int round)
     return s->reqs[round % NM_TS_REQS];
 }
 
+void nm_ts_diag(const NmTsServer *s, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (!s) {
+        snprintf(out, cap, "server=(null)");
+        return;
+    }
+    /* `reply=flushed` means the armed bytes all went out (out == NULL);
+     * `reply=armed off/len` means the flush still owes len-off bytes. */
+    char reply[64];
+    if (s->out)
+        snprintf(reply, sizeof(reply), "armed %zu/%zu", s->out_off,
+                 s->out_len);
+    else
+        snprintf(reply, sizeof(reply), "flushed");
+    snprintf(out, cap,
+             "port=%d lfd=%d cfd=%d accepts=%d requests=%d reply=%s "
+             "head_sent=%d whole=%d paced=%d close_after=%d parked=%d",
+             s->port, s->lfd, s->cfd, s->accepts, s->requests, reply,
+             s->head_sent, s->whole, s->paced, s->close_after, s->n_parked);
+}
+
 void nm_ts_reply_override(NmTsServer *s, const char *reply)
 {
     /* Before the action armed its bytes; anything else is the test

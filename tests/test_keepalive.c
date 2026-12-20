@@ -30,6 +30,11 @@
 #include "transport.h"
 #include "transport_internal.h"
 #include "wire_recorder.h"
+/* A failed assert returns early, so a recorder armed mid-test would leak
+ * into the next case (the tap is process-global). Release it after every
+ * test, pass or fail — the shape test_chat_app uses for its pins. */
+static void ka_recorder_release(void);
+#define TEST_AFTER_EACH() ka_recorder_release()
 #include "test_helpers.h"
 #include "test_keepalive_pin.h"
 #include "test_net_helpers.h"
@@ -37,6 +42,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <winsock2.h> /* WSAPoll: the buffered-reply readability probe */
+#else
+#include <poll.h>
+#endif
 
 static NmConfig *g_cfg;
 
@@ -76,6 +86,8 @@ static void ka_stop(NmTsServer *s)
 
 static char g_rec_path[640];
 static char g_log[16384];
+static int g_rec_armed; /* TEST_AFTER_EACH releases a recorder a failed
+                         * assert left armed (the tap is process-global). */
 
 static void recorder_arm(void)
 {
@@ -88,9 +100,10 @@ static void recorder_arm(void)
     setenv("NEVERMORE_DEBUG_WIRE", g_rec_path, 1);
 #endif
     ASSERT_EQ(nm_wire_recorder_init(NULL, NULL), 1);
+    g_rec_armed = 1;
 }
 
-static void recorder_take(void)
+static int recorder_disarm(void)
 {
     nm_wire_recorder_shutdown();
 #ifdef _WIN32
@@ -99,7 +112,14 @@ static void recorder_take(void)
     setenv("NEVERMORE_DEBUG_WIRE", "", 1);
 #endif
     /* Off again: later tests run as they always did. */
-    ASSERT_EQ(nm_wire_recorder_init(NULL, NULL), 0);
+    int rc = nm_wire_recorder_init(NULL, NULL);
+    g_rec_armed = 0;
+    return rc;
+}
+
+static void recorder_take(void)
+{
+    ASSERT_EQ(recorder_disarm(), 0);
     FILE *f = fopen(g_rec_path, "rb");
     ASSERT_NOT_NULL(f);
     size_t got = fread(g_log, 1, sizeof(g_log) - 1, f);
@@ -110,6 +130,40 @@ static void recorder_take(void)
 #else
     unlink(g_rec_path);
 #endif
+}
+
+/* TEST_AFTER_EACH: a failed assert returns before recorder_take, so the
+ * armed tap would ride into the next case. Drop it (and its file) here. */
+static void ka_recorder_release(void)
+{
+    if (!g_rec_armed)
+        return;
+    recorder_disarm();
+#ifdef _WIN32
+    _unlink(g_rec_path);
+#else
+    unlink(g_rec_path);
+#endif
+}
+
+/* Is the client's socket readable RIGHT NOW (a zero-timeout poll, no
+ * bytes consumed)? The buffered-reply deadline case reads this at the
+ * instant it steps: 0 means the reply had not arrived yet (the flake),
+ * 1 means it was buffered and the step should have read it. */
+static int ka_fd_readable(intptr_t fd)
+{
+    if (fd < 0)
+        return -1;
+#ifdef _WIN32
+    WSAPOLLFD p = { (SOCKET)fd, POLLIN, 0 };
+    int r = WSAPoll(&p, 1, 0);
+#else
+    struct pollfd p = { (int)fd, POLLIN, 0 };
+    int r = poll(&p, 1, 0);
+#endif
+    if (r < 0)
+        return -1;
+    return (p.revents & POLLIN) ? 1 : 0;
 }
 
 static int count_of(const char *hay, const char *needle)
@@ -729,6 +783,66 @@ static void test_fetch_consumes_a_gzipped_body(void)
     ka_stop(s);
 }
 
+/* One drive iteration of the buffered-reply case, kept for the failure
+ * dump: the wall instant, the step's status, the interest the fetch
+ * declared, the server's request count and the wait's answer. */
+struct ka_spin
+{
+    long long ms;
+    int st, flags, req, wait;
+};
+
+/* The failure dump for the buffered-reply deadline case. The flake this
+ * answers: the step after the clock moved past the idle window returned
+ * ERR instead of OK. The discriminating fact is whether the reply was
+ * ALREADY in the client's socket at the instant of that step:
+ *   readable_before=0 + server reply=flushed  -> the answer had left the
+ *     server but had not been delivered to the client yet (loopback
+ *     delivery lagged the step on a loaded runner); the empty read then
+ *     legitimately spent the budget.
+ *   readable_before=1                        -> the bytes were buffered
+ *     and the step should have read them: a real deadline-logic bug.
+ * The wire log names which error path fired (the budget-expiry anchor). */
+static void ka_deadline_dump(NmTsServer *s, intptr_t client_fd,
+                             int readable_before, int wait_left_ms,
+                             const struct ka_spin *hist, int nh,
+                             long long total_ms)
+{
+    char diag[256];
+    nm_ts_diag(s, diag, sizeof(diag));
+    fprintf(stderr,
+            "  [ka_deadline] the buffered-reply step failed after the idle "
+            "window:\n"
+            "      drive: %d recorded iterations over %lld ms\n",
+            nh, total_ms);
+    for (int i = 0; i < nh; i++)
+        fprintf(stderr,
+                "      t=+%lldms st=%d flags=%d requests=%d wait=%d\n",
+                hist[i].ms, hist[i].st, hist[i].flags, hist[i].req,
+                hist[i].wait);
+    fprintf(stderr, "      server: %s\n", diag);
+    fprintf(stderr,
+            "      client fd=%lld readable_before_step=%d "
+            "fetch_wait_left_ms=%d\n",
+            (long long)client_fd, readable_before, wait_left_ms);
+    /* The wire log, best-effort (the recorder is still armed; the fetch
+     * is terminal so nothing more is written). Read it without asserting
+     * so the dump survives a missing file. */
+    FILE *wf = fopen(g_rec_path, "rb");
+    if (wf) {
+        size_t got = fread(g_log, 1, sizeof(g_log) - 1, wf);
+        fclose(wf);
+        g_log[got] = '\0';
+        fprintf(stderr, "      wire log:\n%s\n", g_log);
+    } else {
+        fprintf(stderr, "      wire log: (no file at %s)\n", g_rec_path);
+    }
+    fprintf(stderr,
+            "      read: readable_before=0 with reply=flushed means the "
+            "reply was still in flight; readable_before=1 means it was "
+            "buffered and the step should have read it.\n");
+}
+
 /* The deadline is checked ONLY when a read finds nothing: a step that wakes
  * after the idle window with the response already sitting in the socket must
  * deliver it, not fail with the budget expired. The fake clock moves past the
@@ -744,24 +858,45 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
 
+    recorder_arm(); /* the wire log is the failure evidence */
+
     NmFetchStream *f = nm_fetch_begin(base, "GET", "/models", NULL, NULL, NULL,
                                       0, NULL);
     ASSERT_NOT_NULL(f);
 
     /* Drive until the request has landed and the whole reply is flushed,
-     * WITHOUT reading it into the fetch: the bytes wait in the socket. */
+     * WITHOUT reading it into the fetch: the bytes wait in the socket.
+     * Keep a timeline and the client fd for the failure dump. */
+    enum
+    {
+        HIST = 24
+    };
+    struct ka_spin hist[HIST];
+    int nh = 0;
+    long long t0 = test_wall_ms();
+    intptr_t client_fd = -1;
     NmCatalogStatus st = NM_CATALOG_PENDING;
     for (int spins = 0; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
         st = nm_fetch_step(f);
         if (st != NM_CATALOG_PENDING)
             break;
         NmSource src = nm_fetch_source(f);
+        int ready = -2; /* -2 = no wait this pass (pumped only) */
         if (!(src.handle >= 0 && src.flags)) {
             nm_ts_pump(s);
-            continue;
+        } else {
+            client_fd = src.handle;
+            ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+            ASSERT_TRUE(ready > 0);
         }
-        int ready = nm_ts_wait(s, src.handle, src.flags, 2000);
-        ASSERT_TRUE(ready > 0);
+        if (nh < HIST) {
+            hist[nh].ms = test_wall_ms() - t0;
+            hist[nh].st = (int)st;
+            hist[nh].flags = (int)src.flags;
+            hist[nh].req = nm_ts_requests(s);
+            hist[nh].wait = ready;
+            nh++;
+        }
         if (nm_ts_requests(s) >= 1)
             break; /* the reply was flushed in that pump */
     }
@@ -771,13 +906,22 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
     /* The idle window passes while the reply waits unread. */
     nm_test_clock_advance_ms(6000);
 
+    /* The fact the flake turns on: is the reply already in the client's
+     * socket at the instant we step? Probe before the step (the failed
+     * step releases the connection, so the fd is gone afterwards). */
+    int readable_before = ka_fd_readable(client_fd);
+    int wait_left = nm_fetch_wait_ms(f);
     st = nm_fetch_step(f);
+    if (st != NM_CATALOG_OK)
+        ka_deadline_dump(s, client_fd, readable_before, wait_left, hist, nh,
+                         test_wall_ms() - t0);
     ASSERT_EQ(st, NM_CATALOG_OK);
 
     NmJson *doc = nm_fetch_take(f);
     ASSERT_NOT_NULL(doc);
     nm_json_free(doc);
     nm_fetch_end(f);
+    recorder_take();
     nm_test_clock_reset();
     ka_stop(s);
 }
