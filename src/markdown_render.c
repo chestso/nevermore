@@ -341,52 +341,37 @@ static size_t find_closer(const char *s, size_t len, size_t from, char c,
     return 0;
 }
 
-static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
-                             TuiAttr base, NmColorDepth depth);
-
-/* Emit a span's content under `composed`. Non-verbatim spans recurse
- * (nested spans compose onto one SGR run — never nested SGR); a code
- * span is verbatim (CommonMark: its content is never re-scanned, so
- * `*foo*` inside backticks stays literal).
- *
- * The recursion assumes its base is already the active attr (the
- * emit_styled contract), so `composed` is applied before the call and
- * `base` restored after. */
-static void emit_span_content(NmRowOut *out, const char *s, size_t len,
-                              TuiAttr composed, TuiAttr base, int verbatim,
-                              NmColorDepth depth)
+/* One inline span the walker found: its whole source range (delimiters
+ * included), the content range inside it, the span's OWN attr (the
+ * emitter composes it onto the row base), and — for a link — the url
+ * tail that renders after the text. `verbatim` marks a code span, whose
+ * content is never re-scanned. Pure description: no emission here, so
+ * prose and cell prep walk the same grammar. */
+typedef struct
 {
-    if (len == 0)
-        return;
-    if (verbatim) {
-        emit_styled(out, s, len, composed, base);
-        return;
-    }
-    int pushed = !attr_is_plain(composed) && !attr_eq(composed, base);
-    if (pushed)
-        row_attr(out, composed);
-    emit_inline_runs(out, s, len, composed, depth);
-    if (pushed) {
-        if (attr_is_plain(base))
-            row_attr_reset(out);
-        else
-            row_attr(out, base);
-    }
-}
+    size_t start, len; /* whole span, delimiters included */
+    size_t content_at, content_len;
+    TuiAttr attr; /* uncomposed; the emitter ORs it onto the base */
+    int verbatim;
+    size_t url_at, url_len; /* link `(url)` tail, parens included; 0 else */
+    TuiAttr url_attr;
+} InlineSpan;
 
-/* Emit one line's text with inline spans styled. `base` is the row's
- * base attr (heading/list/quote); a span reset restores it. */
-static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
-                             TuiAttr base, NmColorDepth depth)
+/* The run WALKER: find the next inline span at or after `from`. Returns
+ * 1 and fills `sp` (sp.start >= from), or 0 when none remains. Scanning
+ * only — the delimiter grammar, the exact-length closer rule, the
+ * underscore flanking rule and the link shape live here, shared by the
+ * prose emitter and (later) cell prep. An intraword underscore run is
+ * skipped literally, exactly as the prose scanner always did. */
+static int next_span(const char *s, size_t len, size_t from,
+                     NmColorDepth depth, InlineSpan *sp)
 {
-    size_t i = 0;
-    size_t plain = 0; /* start of the current unstyled run */
-
+    size_t i = from;
     while (i < len) {
         char c = s[i];
         size_t span_start = 0, span_len = 0, content_at = 0;
         size_t content_len = 0;
-        int verbatim = 0; /* code spans are verbatim (not rescanned) */
+        int verbatim = 0;
         TuiAttr span = nm_attr_plain();
 
         if (c == '`' && run_len(s, len, i, '`') == 1) {
@@ -459,36 +444,95 @@ static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
                     }
                 }
                 if (paren_end) {
-                    /* text run (spans compose inside it), then the
-                     * `(url)` dim */
-                    if (plain < i)
-                        emit_styled(out, s + plain, i - plain, base, base);
-                    TuiAttr link = attr_or(base, nm_attr_code(depth));
-                    link.underline = 1;
-                    emit_span_content(out, s + i + 1, close - (i + 1), link,
-                                      base, 0, depth);
-                    TuiAttr url = attr_or(base, nm_attr_link_url());
-                    /* include the closing `)`: from `(` to `)` end */
-                    emit_styled(out, s + close + 1, paren_end - close,
-                                url, base);
-                    i = paren_end + 1;
-                    plain = i;
-                    continue;
+                    sp->start = i;
+                    sp->len = paren_end + 1 - i;
+                    sp->content_at = i + 1;
+                    sp->content_len = close - (i + 1);
+                    sp->attr = nm_attr_code(depth);
+                    sp->attr.underline = 1;
+                    sp->verbatim = 0;
+                    /* the `(url)` tail, closing paren included */
+                    sp->url_at = close + 1;
+                    sp->url_len = paren_end - close;
+                    sp->url_attr = nm_attr_link_url();
+                    return 1;
                 }
             }
         }
 
         if (span_len) {
-            if (plain < span_start)
-                emit_styled(out, s + plain, span_start - plain, base, base);
-            TuiAttr composed = attr_or(base, span);
-            emit_span_content(out, s + content_at, content_len, composed,
-                              base, verbatim, depth);
-            i = span_start + span_len;
-            plain = i;
-            continue;
+            sp->start = span_start;
+            sp->len = span_len;
+            sp->content_at = content_at;
+            sp->content_len = content_len;
+            sp->attr = span;
+            sp->verbatim = verbatim;
+            sp->url_at = 0;
+            sp->url_len = 0;
+            sp->url_attr = nm_attr_plain();
+            return 1;
         }
         i++;
+    }
+    return 0;
+}
+
+static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
+                             TuiAttr base, NmColorDepth depth);
+
+/* Emit a span's content under `composed`. Non-verbatim spans recurse
+ * (nested spans compose onto one SGR run — never nested SGR); a code
+ * span is verbatim (CommonMark: its content is never re-scanned, so
+ * `*foo*` inside backticks stays literal).
+ *
+ * The recursion assumes its base is already the active attr (the
+ * emit_styled contract), so `composed` is applied before the call and
+ * `base` restored after. */
+static void emit_span_content(NmRowOut *out, const char *s, size_t len,
+                              TuiAttr composed, TuiAttr base, int verbatim,
+                              NmColorDepth depth)
+{
+    if (len == 0)
+        return;
+    if (verbatim) {
+        emit_styled(out, s, len, composed, base);
+        return;
+    }
+    int pushed = !attr_is_plain(composed) && !attr_eq(composed, base);
+    if (pushed)
+        row_attr(out, composed);
+    emit_inline_runs(out, s, len, composed, depth);
+    if (pushed) {
+        if (attr_is_plain(base))
+            row_attr_reset(out);
+        else
+            row_attr(out, base);
+    }
+}
+
+/* Emit one line's text with inline spans styled. `base` is the row's
+ * base attr (heading/list/quote); a span reset restores it. The EMITTER:
+ * it drives the walker (next_span) and paints each span's content under
+ * the composed attr, restoring the base after — the same call sequence
+ * the fused scanner always produced. */
+static void emit_inline_runs(NmRowOut *out, const char *s, size_t len,
+                             TuiAttr base, NmColorDepth depth)
+{
+    size_t i = 0;
+    size_t plain = 0; /* start of the current unstyled run */
+    InlineSpan sp;
+
+    while (next_span(s, len, i, depth, &sp)) {
+        if (plain < sp.start)
+            emit_styled(out, s + plain, sp.start - plain, base, base);
+        TuiAttr composed = attr_or(base, sp.attr);
+        emit_span_content(out, s + sp.content_at, sp.content_len, composed,
+                          base, sp.verbatim, depth);
+        if (sp.url_len)
+            emit_styled(out, s + sp.url_at, sp.url_len,
+                        attr_or(base, sp.url_attr), base);
+        i = sp.start + sp.len;
+        plain = i;
     }
     if (plain < len)
         emit_styled(out, s + plain, len - plain, base, base);
