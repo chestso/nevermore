@@ -747,7 +747,7 @@ static void test_unexecutable_shell_names_the_reason(void)
 #endif /* !_WIN32 */
 
 /* ---------------------------------------------------------------- */
-/* The loop's job set (nm_proc_interest)                            */
+/* The loop's job set (nm_proc_sources)                            */
 /* ---------------------------------------------------------------- */
 
 /* ONE answer to "which jobs must this loop drain": a READ source per
@@ -766,7 +766,7 @@ static void test_interest_enumeration(void)
     ASSERT_NOT_NULL(b);
 
     NmSource out[4];
-    size_t n = nm_proc_interest(out, 4, -1);
+    size_t n = nm_proc_sources(out, 4, -1);
     ASSERT_EQ(n, 2);
     ASSERT_EQ(out[0].kind, nm_proc_source_kind());
     ASSERT_TRUE((out[0].flags & NM_INTEREST_READ) != 0);
@@ -776,27 +776,27 @@ static void test_interest_enumeration(void)
 
     /* The cap truncates: a small one degrades to "jobs drain a cycle
      * later", never to an overflow. */
-    ASSERT_EQ(nm_proc_interest(out, 1, -1), 1);
+    ASSERT_EQ(nm_proc_sources(out, 1, -1), 1);
 
     /* `skip` is the caller's own source handle — for an active
      * exec_command that IS its job's handle. */
-    n = nm_proc_interest(out, 4, nm_proc_handle(a));
+    n = nm_proc_sources(out, 4, nm_proc_handle(a));
     ASSERT_EQ(n, 1);
     ASSERT_EQ(out[0].handle, nm_proc_handle(b));
 
     /* Degenerate calls answer 0, never a bogus entry. */
-    ASSERT_EQ(nm_proc_interest(out, 0, -1), 0);
-    ASSERT_EQ(nm_proc_interest(NULL, 4, -1), 0);
+    ASSERT_EQ(nm_proc_sources(out, 0, -1), 0);
+    ASSERT_EQ(nm_proc_sources(NULL, 4, -1), 0);
 
     /* An exhausted handle drops out: a reaped job is not a wait
      * target. */
     nm_proc_close(a);
-    n = nm_proc_interest(out, 4, -1);
+    n = nm_proc_sources(out, 4, -1);
     ASSERT_EQ(n, 1);
     ASSERT_EQ(out[0].handle, nm_proc_handle(b));
 
     nm_proc_close(b);
-    ASSERT_EQ(nm_proc_interest(out, 4, -1), 0);
+    ASSERT_EQ(nm_proc_sources(out, 4, -1), 0);
 }
 
 /* ---------------------------------------------------------------- */
@@ -996,7 +996,7 @@ static void test_opts_hidden_at_birth(void)
     ASSERT_EQ(nm_proc_hidden(p), 1);
     ASSERT_EQ(nm_proc_count(), 1);
     NmSource out[4];
-    ASSERT_EQ(nm_proc_interest(out, 4, -1), 1);
+    ASSERT_EQ(nm_proc_sources(out, 4, -1), 1);
     nm_proc_close(p);
     nm_proc_reset();
 }

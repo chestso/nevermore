@@ -575,7 +575,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
 NmSource nm_ollama_models_source(const NmProvider *p)
 {
     OllamaFetch *o = &ollama_fetches[ollama_catalog_slot(p)];
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     return o->f ? nm_fetch_source(o->f) : none;
 }
 
@@ -650,10 +650,9 @@ const struct NmProvider nm_ollama_provider = {
     "ollama.com",
     nm_openaicompat_chat_begin,
     nm_openai_chat_step,
-    nm_openai_stream_fd,
-    nm_openai_stream_interest,
-    nm_openai_stream_wait_ms,
-    nm_openai_stream_finishing,
+    nm_openai_chat_source,
+    nm_openai_chat_wait_ms,
+    nm_openai_chat_finishing,
     nm_openai_chat_end,
     nm_ollama_models,
     nm_ollama_models_cached,

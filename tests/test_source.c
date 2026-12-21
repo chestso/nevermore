@@ -22,7 +22,7 @@ static void test_registry_source_lists_all_providers(void)
 
     ASSERT_TRUE(nm_source_fetch_begin(s, NULL) == 0);
     ASSERT_TRUE(nm_source_step(s) == NM_FETCH_OK);
-    ASSERT_EQ(nm_source_fd(s).handle, (intptr_t)-1); /* sync: nothing to poll */
+    ASSERT_EQ(nm_source_io(s).handle, (intptr_t)-1); /* sync: nothing to poll */
 
     size_t n = 0;
     const NmEntry *items = nm_source_items(s, &n);
@@ -154,7 +154,7 @@ static void test_null_safety(void)
     nm_source_free(NULL);
 
     NmListSource *s = nm_source_registry_create();
-    ASSERT_EQ(nm_source_fd(s).handle, (intptr_t)-1);
+    ASSERT_EQ(nm_source_io(s).handle, (intptr_t)-1);
     size_t n = 1;
     ASSERT_TRUE(nm_source_items(s, &n) == NULL); /* never fetched */
     ASSERT_EQ(n, 0);

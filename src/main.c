@@ -354,7 +354,7 @@ static size_t chat_fill_io_sources(TuiIoSource *out, size_t cap,
     if (cap > TUI_IO_SOURCE_MAX)
         cap = TUI_IO_SOURCE_MAX;
     NmSource entries[TUI_IO_SOURCE_MAX];
-    size_t n = nm_chat_app_interest(userdata, entries, cap);
+    size_t n = nm_chat_app_sources(userdata, entries, cap);
     for (size_t i = 0; i < n; i++) {
         out[i].handle = entries[i].handle;
         out[i].flags = entries[i].flags; /* same bit values (above) */

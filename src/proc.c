@@ -472,7 +472,7 @@ NmProc *nm_proc_at(int i)
     return NULL;
 }
 
-size_t nm_proc_interest(NmSource *out, size_t cap, intptr_t skip)
+size_t nm_proc_sources(NmSource *out, size_t cap, intptr_t skip)
 {
     if (!out || cap == 0)
         return 0;

@@ -147,11 +147,10 @@ static void test_web_search_is_process_backed(void)
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, "web_search");
     ASSERT_NOT_NULL(t);
-    ASSERT_NOT_NULL(t->execute);
     ASSERT_NOT_NULL(t->begin);
     ASSERT_NOT_NULL(t->step);
     ASSERT_NOT_NULL(t->source);
-    ASSERT_NOT_NULL(t->deadline_ms);
+    ASSERT_NOT_NULL(t->wait_ms);
     ASSERT_NOT_NULL(t->end);
     nm_toolset_free(ts);
 }
@@ -492,6 +491,36 @@ static void test_web_search_timeout(void)
     nm_ts_stop(s);
 }
 
+/* The worker's own pump is bounded by searxng_timeout: with the parent's
+ * fake clock frozen (this binary owns it; the worker has the real one),
+ * the parent never kills the worker, so the deadline that ends the
+ * request is the worker's own — and its result still carries the
+ * reachability latch through the runtime frame. */
+static void test_web_search_worker_self_bounds_the_request(void)
+{
+    static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
+    NmTsServer *s = ws_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+
+    ws_reset_health();
+    char base[64];
+    ws_set_url(base_for(nm_ts_port(s), base, sizeof(base)));
+
+    ws_set_timeout(200); /* real milliseconds, in the worker */
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = ws_run(s, ts, "{\"query\":\"x\"}");
+    ws_clear_timeout();
+
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "timed out"));
+    /* The worker latched reachability; the runtime frame applied it. */
+    ASSERT_FALSE(nm_config_resolve_bool(g_cfg, NM_CFG_KEY_SEARXNG_ENABLED, 1));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 /* The per-request budget resolves from the store's `searxng_timeout`
  * key at the point of use — the built-in default with no key, the
  * store's value once set (the tool keeps no copy, so /config, the
@@ -563,10 +592,10 @@ static void test_web_search_worker_step_seam(void)
 
 /* The parent's deadline seam: the worker's response pipe is only readable
  * when the worker writes, and a stalled HTTP read makes it silent forever.
- * deadline_ms reports the remaining per-request budget, and 0 once it has
+ * wait_ms reports the remaining per-request budget, and 0 once it has
  * elapsed - the budget is VIRTUAL here, so the test moves the clock to the
  * deadline instead of sleeping past it; the worker is then killed. */
-static void test_web_search_deadline_ms_seam(void)
+static void test_web_search_wait_ms_seam(void)
 {
     static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
     NmTsServer *s = ws_start(rs, 1);
@@ -582,7 +611,7 @@ static void test_web_search_deadline_ms_seam(void)
     NmToolExec *e = t->begin(t, "{\"query\":\"x\"}", NULL);
     ASSERT_NOT_NULL(e);
 
-    int ms = t->deadline_ms(e);
+    int ms = t->wait_ms(e);
     ASSERT_TRUE(ms > 0 && ms <= 200); /* the budget is reported */
 
     /* Let the dial and the request land (one readiness slice), then
@@ -592,7 +621,7 @@ static void test_web_search_deadline_ms_seam(void)
     if (t->source(e, &src) && src.handle >= 0 && src.flags)
         nm_ts_wait(s, src.handle, src.flags, 20);
     nm_test_clock_advance_ms(250);
-    ASSERT_EQ(t->deadline_ms(e), 0);
+    ASSERT_EQ(t->wait_ms(e), 0);
     NmToolResult out = { 0 };
     ASSERT_EQ((int)t->step(e, &out), (int)NM_TOOL_ERR);
     ASSERT_EQ(out.status, NM_TOOL_ERR);
@@ -652,9 +681,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_search_malformed_json);
     RUN_TEST(test_web_search_refused_then_cached);
     RUN_TEST(test_web_search_timeout);
+    RUN_TEST(test_web_search_worker_self_bounds_the_request);
     RUN_TEST(test_web_search_timeout_resolves_from_store);
     RUN_TEST(test_web_search_args_validation);
     RUN_TEST(test_web_search_worker_step_seam);
-    RUN_TEST(test_web_search_deadline_ms_seam);
+    RUN_TEST(test_web_search_wait_ms_seam);
     TEST_SUMMARY();
 }

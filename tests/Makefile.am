@@ -702,7 +702,8 @@ TESTS_ENVIRONMENT = NM_NO_UNBIDDEN_FETCH=1 \
     NM_E2E_NEVERMORE='$(abs_top_builddir)/src/nevermore$(EXEEXT)' \
     NM_E2E_TOOLS='$(abs_top_srcdir)/tools'
 
-EXTRA_DIST = test_helpers.h test_net_helpers.h test_keepalive_pin.h fake_clock.h \
+EXTRA_DIST = test_helpers.h test_net_helpers.h test_keepalive_pin.h \
+    test_conn_sync.h fake_clock.h \
     test_inflate_fixtures.h \
     net_server.h jobs.mk \
     tls/test-cert.pem tls/test-key.pem \

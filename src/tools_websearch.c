@@ -9,12 +9,12 @@
  * scans.
  *
  * Process-backed (the event-driven principle): the query runs in the
- * hidden tool worker (tool_worker.c), where a plain blocking
- * nm_connect/nm_request/read loop may take as long as it needs. The
- * parent only polls the worker's response pipe; the per-request budget
- * is the parent's total deadline (`searxng_timeout`), and its timeout
- * hook applies the reachability latch. No async phase machine lives in
- * the parent.
+ * hidden tool worker (tool_worker.c), where the request is a synchronous
+ * nm_drive_run pump over the transport's async step machine, bounded by
+ * the same per-request budget (`searxng_timeout`) end to end. The parent
+ * only polls the worker's response pipe; its total deadline kills the
+ * worker as the backstop and its timeout hook applies the reachability
+ * latch. No async phase machine lives in the parent.
  *
  * Reachability gating: the first request is the probe. An
  * unreachable instance or a timeout sets the store's `searxng_enabled`
@@ -63,6 +63,8 @@
 #include "tools.h"
 #include "tools_internal.h"
 #include "transport.h"
+#include "clock.h" /* the request budget's deadline */
+#include "drive.h" /* nm_drive_run (the worker-side bounded pump) */
 
 #define NM_WEBSEARCH_DEFAULT_URL         "http://127.0.0.1:8888"
 #define NM_WEBSEARCH_DEFAULT_MAX_RESULTS 8
@@ -429,6 +431,110 @@ static void ws_on_timeout(void)
 }
 
 /* ---------------------------------------------------------------- */
+/* The worker-side bounded drive over the transport step machine     */
+/* ---------------------------------------------------------------- */
+
+/* ws_run's request is the async phase machine driven synchronously by
+ * nm_drive_run, with searxng_timeout as the TOTAL deadline (the same
+ * budget the parent arms around the worker): connect, handshake, send,
+ * response head and body all end at it. The worker may block in this
+ * pump, but no single wait inside it is unbounded. */
+typedef struct
+{
+    NmConnection *conn;
+    Buf *body;
+    double deadline;
+    int sent; /* request on the wire (phase READING) */
+    int failed;
+    NmToolResult early;
+} WsDrive;
+
+static void ws_drive_fail(WsDrive *d, const char *msg)
+{
+    nm_tool_result_free(&d->early);
+    d->early = nm_tool_result_error(msg);
+    d->failed = 1;
+}
+
+static int ws_drive_step(void *vp)
+{
+    WsDrive *d = vp;
+    for (;;) {
+        if (nm_monotonic_seconds() >= d->deadline) {
+            ws_drive_fail(d, "web_search: SearXNG request timed out");
+            ws_mark_unreachable();
+            return 0;
+        }
+        if (!d->sent) {
+            NmTransportStatus ts = nm_connection_step(d->conn);
+            if (ts == NM_TRANSPORT_PENDING)
+                return 1;
+            if (ts != NM_TRANSPORT_OK) {
+                const char *err = nm_connection_last_error(d->conn);
+                char msg[256];
+                snprintf(msg, sizeof(msg),
+                         "web_search: SearXNG unreachable: %s",
+                         err && *err ? err : "request failed");
+                ws_drive_fail(d, msg);
+                ws_mark_unreachable();
+                return 0;
+            }
+            d->sent = 1;
+        }
+        if (d->body->len >= NM_WEBSEARCH_BODY_MAX) {
+            ws_drive_fail(
+                d, "web_search: SearXNG response exceeded the size cap");
+            ws_mark_unreachable();
+            return 0;
+        }
+        if (buf_grow(d->body, 4096) != 0) {
+            ws_drive_fail(d, "web_search: out of memory");
+            return 0;
+        }
+        long n = nm_read_body(d->conn, d->body->p + d->body->len,
+                              d->body->cap - d->body->len - 1);
+        if (n == NM_READ_WOULD_BLOCK)
+            return 1;
+        if (n < 0) {
+            const char *err = nm_connection_last_error(d->conn);
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "web_search: SearXNG unreachable: %s",
+                     err && *err ? err : "read failed");
+            ws_drive_fail(d, msg);
+            ws_mark_unreachable();
+            return 0;
+        }
+        if (n == 0)
+            return 0; /* body complete */
+        d->body->len += (size_t)n;
+        d->body->p[d->body->len] = '\0';
+    }
+}
+
+static size_t ws_drive_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const WsDrive *d = vp;
+    if (!cap)
+        return 0;
+    NmSource src = nm_connection_source(d->conn);
+    if (src.handle < 0 || !src.flags)
+        return 0;
+    out[0] = src;
+    return 1;
+}
+
+static int ws_drive_wait_ms(const void *vp)
+{
+    const WsDrive *d = vp;
+    int left = nm_until_ms(d->deadline);
+    if (left <= 0)
+        return 0;
+    int cw = nm_connection_wait_ms(d->conn);
+    return cw >= 0 && cw < left ? cw : left;
+}
+
+/* ---------------------------------------------------------------- */
 /* The synchronous tool body (worker side)                           */
 /* ---------------------------------------------------------------- */
 
@@ -494,7 +600,7 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
     NmConnectInfo ci;
     ci.status = NM_TRANSPORT_OK;
     ci.detail[0] = '\0';
-    NmConnection *conn = nm_connect(host, port, mode, &ci);
+    NmConnection *conn = nm_connect_async(host, port, mode, &ci);
     if (!conn) {
         char msg[256];
         snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
@@ -504,9 +610,10 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
         return nm_tool_result_error(msg);
     }
 
-    NmTransportStatus ts = nm_request(conn, "GET", path, NULL, 0, NULL, 0);
+    NmTransportStatus qs =
+        nm_request_queue(conn, "GET", path, NULL, 0, NULL, 0);
     free(url); /* the request line was serialized into the connection */
-    if (ts != NM_TRANSPORT_OK) {
+    if (qs != NM_TRANSPORT_OK && qs != NM_TRANSPORT_PENDING) {
         const char *err = nm_connection_last_error(conn);
         char msg[256];
         snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
@@ -516,49 +623,24 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
         return nm_tool_result_error(msg);
     }
 
+    Buf body = { 0 };
+    WsDrive wd = { 0 };
+    wd.conn = conn;
+    wd.body = &body;
+    wd.deadline = nm_monotonic_seconds() +
+                  (double)nm_tool_web_search_timeout_ms() / 1000.0;
+    NmDrive drive = { &wd, ws_drive_step, ws_drive_fill, ws_drive_wait_ms,
+                      NULL };
+    nm_drive_run(&drive);
+
     /* Capture the status BEFORE the close; nm_response is borrowed from
      * the connection. */
     const NmResponse *resp = nm_response(conn);
     int status = resp ? resp->status : 0;
-
-    Buf body = { 0 };
-    NmToolResult early = { 0 };
-    int failed = 0;
-    for (;;) {
-        if (body.len >= NM_WEBSEARCH_BODY_MAX) {
-            early = nm_tool_result_error(
-                "web_search: SearXNG response exceeded the size cap");
-            ws_mark_unreachable();
-            failed = 1;
-            break;
-        }
-        if (buf_grow(&body, 4096) != 0) {
-            early = nm_tool_result_error("web_search: out of memory");
-            failed = 1;
-            break;
-        }
-        long n = nm_read_body(conn, body.p + body.len,
-                              body.cap - body.len - 1);
-        if (n < 0) {
-            const char *err = nm_connection_last_error(conn);
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                     "web_search: SearXNG unreachable: %s",
-                     err && *err ? err : "read failed");
-            early = nm_tool_result_error(msg);
-            ws_mark_unreachable();
-            failed = 1;
-            break;
-        }
-        if (n == 0)
-            break; /* body complete */
-        body.len += (size_t)n;
-        body.p[body.len] = '\0';
-    }
     nm_connection_close(conn);
-    if (failed) {
+    if (wd.failed) {
         free(body.p);
-        return early;
+        return wd.early;
     }
 
     if (status < 200 || status >= 300) {
@@ -637,12 +719,11 @@ const NmTool nm_tool_web_search = {
     .emoji = "🌐",
     .params_schema = web_search_schema,
     .render = ws_render,
-    .execute = nm_tool_process_exec,
     .run = ws_run,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
     .prepare = ws_prepare,
     .timeout_ms = nm_tool_web_search_timeout_ms,

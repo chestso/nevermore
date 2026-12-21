@@ -6,11 +6,11 @@
  * docs/OLLAMA-CLOUD-API.md (Ollama), docs/OPENROUTER-API.md
  * (OpenRouter).
  *
- * Streaming loop: pull nm_read_body chunks into the connection's
+ * Streaming step: pull nm_read_body chunks into the connection's
  * reused read buffer, feed the SSE parser, dispatch complete events.
- * The loop lives here (phase-1 blocking ask); phase 4 lifts it into
- * a nacre socket-readable callback around the same feed/dispach seam
- * (nm_openai_stream_step) without touching the parser layers.
+ * The step (nm_openai_chat_step) is the one implementation both drives
+ * run: the event loop steps it on the stream's source, and the blocking
+ * nm_openai_chat drives the same seam through nm_drive_run().
  *
  * Memory model (memory-reuse principle): one NmSseParser and one read
  * buffer per chat call; every SSE event is parsed into an arena tree
@@ -27,6 +27,7 @@
 #include "sse.h"
 #include "size.h" /* nm_size_text (the body-cap refusal's human sizes) */
 #include "transport_internal.h"
+#include "drive.h" /* the blocking pump over the step seam */
 
 /* Blocking-pump wait (nm_openai_chat): one 10ms readiness poll. */
 #ifdef _WIN32
@@ -1049,7 +1050,7 @@ static int feed_and_dispatch(NmChatStream *st, const char *data, size_t len)
  * server that computes a trailer after the marker sends it in a LATER
  * segment. Read what is buffered; if none of the tail
  * is here yet, arm the budget (once) and return PENDING — the wait
- * hook (nm_openai_stream_wait_ms) gives the loop the deadline, the fd
+ * hook (nm_openai_chat_wait_ms) gives the loop the deadline, the fd
  * gives it the bytes, and neither blocks.
  *
  * However the tail ends, the round is OK, because the answer has
@@ -1120,7 +1121,7 @@ static NmChatStatus tail_step(NmChatStream *st)
  * one exception: a stream past [DONE] owes only the framing tail, and
  * its PENDING means "waiting for the terminator or the tail budget"
  * (tail_step). The budget is the tail's own wakeup, reported through
- * nm_openai_stream_wait_ms, because a server that never terminates
+ * nm_openai_chat_wait_ms, because a server that never terminates
  * the chunk signals nothing an fd wait could ever see.
  *
  * Returns NM_CHAT_PENDING, NM_CHAT_OK (stream complete), or an error. */
@@ -1785,44 +1786,29 @@ NmChatStatus nm_openai_chat_step(NmChatStream *h, NmChatResult *result)
     return s;
 }
 
-int nm_openai_stream_fd(NmChatStream *h)
-{
-    return h && h->conn ? nm_connection_fd(h->conn) : -1;
-}
-
-unsigned nm_openai_stream_interest(NmChatStream *h)
-{
-    if (!h || !h->conn)
-        return 0;
-    NmSource i = nm_connection_interest(h->conn);
-    return i.handle >= 0 ? i.flags : 0;
-}
-
-NmSource nm_openai_stream_source(NmChatStream *h)
+NmSource nm_openai_chat_source(NmChatStream *h)
 {
     NmSource none = { -1, 0, nm_socket_source_kind() };
     if (!h || !h->conn)
         return none;
-    NmSource i = nm_connection_interest(h->conn);
-    return i;
+    return nm_connection_source(h->conn);
 }
 
-int nm_openai_stream_wait_ms(NmChatStream *h)
+int nm_openai_chat_wait_ms(NmChatStream *h)
 {
     /* The framing tail owns the wait while it is owed: the tail budget
      * is the deadline, and 0 means spent — the next step completes the
-     * round with whatever the tail delivered (see tail_step). */
-    if (h && h->in_tail) {
-        int left = (int)((h->tail_deadline - nm_monotonic_seconds()) *
-                         1000.0);
-        return left > 0 ? left : 0;
-    }
+     * round with whatever the tail delivered (see tail_step). nm_until_ms
+     * rounds up and clamps, so a sub-millisecond remainder reads 1 ms,
+     * never a 0 that would spin the tick while the budget is unspent. */
+    if (h && h->in_tail)
+        return nm_until_ms(h->tail_deadline);
     if (!h || !h->conn)
         return -1;
     return nm_connection_wait_ms(h->conn);
 }
 
-int nm_openai_stream_finishing(NmChatStream *h)
+int nm_openai_chat_finishing(NmChatStream *h)
 {
     /* Armed exactly when the tail is owed (tail_step arms it at the
      * first would-block after [DONE]); before that, the round is still
@@ -1846,6 +1832,37 @@ void nm_openai_chat_end(NmChatStream *h)
     free(h);
 }
 
+/* The blocking drive of the chat seam (nm_drive_run's callbacks). */
+typedef struct
+{
+    NmChatStream *h;
+    NmChatResult *result;
+} NmChatBlocking;
+
+static int chat_blocking_step(void *vp)
+{
+    NmChatBlocking *b = vp;
+    return nm_openai_chat_step(b->h, b->result) == NM_CHAT_PENDING;
+}
+
+static size_t chat_blocking_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const NmChatBlocking *b = vp;
+    if (!cap)
+        return 0;
+    NmSource s = nm_openai_chat_source(b->h);
+    if (s.handle < 0 || !s.flags)
+        return 0;
+    out[0] = s;
+    return 1;
+}
+
+static int chat_blocking_wait_ms(const void *vp)
+{
+    const NmChatBlocking *b = vp;
+    return nm_openai_chat_wait_ms(b->h);
+}
+
 NmChatResult nm_openai_chat(const NmOpenaiEndpoint *ep,
                             const NmChatRequest *req)
 {
@@ -1853,27 +1870,10 @@ NmChatResult nm_openai_chat(const NmOpenaiEndpoint *ep,
     NmChatStream *h = nm_openai_chat_begin(ep, req, &r);
     if (!h)
         return r;
-
-    /* Blocking pump over the step seam: keep stepping while the
-     * response head is incomplete or bytes are pending. Head reads
-     * pre-non-blocking are already inside begin; the step loop's
-     * PENDING returns would spin on a non-blocking socket, so block
-     * it back off for the pump. (A blocking pump on a non-blocking
-     * fd would busy-loop.) */
-    for (;;) {
-        NmChatStatus s = nm_openai_chat_step(h, &r);
-        if (s != NM_CHAT_PENDING)
-            break;
-        /* PENDING: wait on the CURRENT interest bits (connect/send
-         * phases wait writability, the response phase readability),
-         * then step again. nm_source_wait_any is the one readiness
-         * wait for the blocking drives; the 10ms slice keeps this
-         * simple (ask mode is a one-shot process, not a UI loop). */
-        NmSource src = nm_openai_stream_source(h);
-        if (src.handle < 0 || src.flags == 0)
-            break; /* torn down mid-step (error path) */
-        nm_source_wait_any(&src, 1, 10);
-    }
+    NmChatBlocking cb = { h, &r };
+    NmDrive drive = { &cb, chat_blocking_step, chat_blocking_fill,
+                      chat_blocking_wait_ms, NULL };
+    nm_drive_run(&drive);
     nm_openai_chat_end(h);
     return r;
 }
@@ -1884,22 +1884,21 @@ NmChatResult nm_openai_chat(const NmOpenaiEndpoint *ep,
 
 /* A catalog is a document, not a stream: one bounded body buffer. */
 #define NM_FETCH_BODY_MAX (4u * 1024u * 1024u)
-/* The blocking pump's readiness slice: short enough that a silent peer
- * is re-checked against the request's deadline promptly. */
-#define NM_FETCH_SLICE_MS 50
 /* Per-request INACTIVITY bound (the old recv timeout's role): a peer
  * that answers the connection and then goes SILENT fails this request
  * instead of stalling its caller. Per request, not per fetch — ollama's
  * catalog is one GET plus one POST per model, and each of those is
  * entitled to its own budget.
  *
- * It bounds the RESPONSE, not the connection: the clock starts when the
- * request goes on the wire (nm_fetch_step). The connect walk and the TLS
- * handshake that precede it have their own budgets (the per-address
- * `connect_timeout`, the `handshake_timeout`), and arming this constant
- * at nm_fetch_begin silently OVERRODE them: a cold connect that spent an
- * address budget on a black-holed address, or a slow handshake, failed
- * the fetch before the peer had been asked anything. The background
+ * It bounds the exchange, not the connection: the clock starts when the
+ * request goes on the wire (nm_fetch_step) and also covers a send phase
+ * that makes no progress (a peer whose window is closed). The connect
+ * walk and the TLS handshake that precede it have their own budgets
+ * (the per-address `connect_timeout`, the `handshake_timeout`), and
+ * arming this constant at nm_fetch_begin silently OVERRODE them: a cold
+ * connect that spent an address budget on a black-holed address, or a
+ * slow handshake, failed the fetch before the peer had been asked
+ * anything. The background
  * catalog warm has no retry, so that failure was permanent — the gauge's
  * denominator read `-` for the whole session.
  *
@@ -1938,6 +1937,8 @@ struct NmFetchStream
     size_t n_keep;
     NmJson *doc;     /* parsed; owned until taken or freed by end */
     double deadline; /* monotonic seconds; 0 = none */
+    int on_wire;     /* the request reached the wire (READING): the
+                      * response window started */
     int terminal;    /* 1 once the status is OK or ERR */
     int ok;
     /* The response facts, snapshotted at the terminal release: the
@@ -2122,20 +2123,39 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
         return f->ok ? NM_CATALOG_OK : NM_CATALOG_ERR;
 
     /* Connect + send phases first (idempotent, PENDING while in
-     * flight), then the resumable head/body read. These phases are the
-     * transport's to bound (the per-address connect budget, the
-     * handshake budget); the fetch's own deadline is the INACTIVITY
-     * bound and is armed here, the moment the request is on the wire. */
+     * flight), then the resumable head/body read. The connect walk and
+     * TLS handshake are the transport's budgets (connect_timeout,
+     * handshake_timeout). The fetch's own window is the INACTIVITY
+     * bound: it starts when the request reaches the wire (READING), and
+     * it ALSO bounds the send phase — a peer whose window is closed
+     * makes no progress and announces nothing, so SENDING arms the same
+     * deadline and re-arms it on each writable wake (progress, not a
+     * total). Without it, a stalled send's wait_ms was -1 forever. */
     NmTransportStatus ts = nm_connection_step(f->conn);
-    if (ts == NM_TRANSPORT_PENDING)
+    if (ts == NM_TRANSPORT_PENDING) {
+        if (nm_connection_phase(f->conn) == NM_CONN_SENDING) {
+            double now = nm_monotonic_seconds();
+            if (f->deadline > 0 && now >= f->deadline) {
+                nm_wire_tap_error(f->conn, "fetch",
+                                  "the send window expired (no progress "
+                                  "for the whole window)");
+                fetch_fail(f);
+                return NM_CATALOG_ERR;
+            }
+            f->deadline =
+                now + (double)NM_FETCH_IDLE_TIMEOUT_MS / 1000.0;
+        }
         return NM_CATALOG_PENDING;
+    }
     if (ts != NM_TRANSPORT_OK) {
         fetch_fail(f);
         return NM_CATALOG_ERR;
     }
-    if (f->deadline == 0)
+    if (!f->on_wire) {
+        f->on_wire = 1;
         f->deadline = nm_monotonic_seconds() +
                       (double)NM_FETCH_IDLE_TIMEOUT_MS / 1000.0;
+    }
 
     for (;;) {
         if (f->len >= (f->max_body ? f->max_body : NM_FETCH_BODY_MAX)) {
@@ -2226,10 +2246,10 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
 
 NmSource nm_fetch_source(NmFetchStream *f)
 {
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     if (!f || f->terminal || !f->conn)
         return none;
-    return nm_connection_interest(f->conn);
+    return nm_connection_source(f->conn);
 }
 
 int nm_fetch_wait_ms(const NmFetchStream *f)
@@ -2346,7 +2366,7 @@ NmCatalogStatus nm_catalog_fetch_step(NmCatalogFetch *cf)
 
 NmSource nm_catalog_fetch_source(const NmCatalogFetch *cf)
 {
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     return cf && cf->f ? nm_fetch_source(cf->f) : none;
 }
 
@@ -2375,22 +2395,62 @@ NmFetchStream *nm_openai_models_begin(const NmOpenaiEndpoint *ep)
                           NULL);
 }
 
+/* The blocking drive of a provider's catalog seam (nm_drive_run's
+ * callbacks). A PENDING step with neither a source nor a deadline is a
+ * stalled provider: end it and report the failure instead of polling
+ * forever. */
+typedef struct
+{
+    const NmProvider *p;
+    NmCatalogStatus result;
+} NmCatalogBlocking;
+
+static int catalog_blocking_step(void *vp)
+{
+    NmCatalogBlocking *b = vp;
+    NmCatalogStatus s = b->p->models_step(b->p);
+    if (s != NM_CATALOG_PENDING) {
+        b->result = s;
+        return 0;
+    }
+    NmSource src = nm_source_none();
+    if (b->p->models_source)
+        src = b->p->models_source(b->p);
+    int wait = b->p->models_wait_ms ? b->p->models_wait_ms(b->p) : -1;
+    if ((src.handle < 0 || !src.flags) && wait < 0) {
+        if (b->p->models_end)
+            b->p->models_end(b->p);
+        b->result = NM_CATALOG_ERR;
+        return 0;
+    }
+    return 1;
+}
+
+static size_t catalog_blocking_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const NmCatalogBlocking *b = vp;
+    if (!cap || !b->p->models_source)
+        return 0;
+    NmSource s = b->p->models_source(b->p);
+    if (s.handle < 0 || !s.flags)
+        return 0;
+    out[0] = s;
+    return 1;
+}
+
+static int catalog_blocking_wait_ms(const void *vp)
+{
+    const NmCatalogBlocking *b = vp;
+    return b->p->models_wait_ms ? b->p->models_wait_ms(b->p) : -1;
+}
+
 NmCatalogStatus nm_catalog_run(const NmProvider *p)
 {
     if (!p || !p->models_step)
         return NM_CATALOG_OK;
-    for (;;) {
-        NmCatalogStatus s = p->models_step(p);
-        if (s != NM_CATALOG_PENDING)
-            return s;
-        NmSource src = { -1, 0, NM_SRC_FD };
-        if (p->models_source)
-            src = p->models_source(p);
-        if (src.handle < 0 || src.flags == 0) {
-            if (p->models_end)
-                p->models_end(p);
-            return NM_CATALOG_ERR;
-        }
-        nm_source_wait_any(&src, 1, NM_FETCH_SLICE_MS);
-    }
+    NmCatalogBlocking cb = { p, NM_CATALOG_OK };
+    NmDrive drive = { &cb, catalog_blocking_step, catalog_blocking_fill,
+                      catalog_blocking_wait_ms, NULL };
+    nm_drive_run(&drive);
+    return cb.result;
 }

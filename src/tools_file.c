@@ -2257,13 +2257,12 @@ const NmTool nm_tool_read_file = {
                    "windowed (offset/limit)",
     .emoji = "📖",
     .params_schema = read_file_schema,
-    .execute = nm_tool_process_exec,
     .run = read_file_run,
     .ctx_flags = NM_TOOL_CTX_LEDGER,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };
 const NmTool nm_tool_load_skill = {
@@ -2275,13 +2274,12 @@ const NmTool nm_tool_load_skill = {
                    "reference resolve",
     .emoji = "📜",
     .params_schema = load_skill_schema,
-    .execute = nm_tool_process_exec,
     .run = load_skill_run,
     .ctx_flags = NM_TOOL_CTX_SKILLS,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };
 const NmTool nm_tool_edit_file = {
@@ -2291,13 +2289,12 @@ const NmTool nm_tool_edit_file = {
                    "creation or a complete rewrite, use write_file",
     .emoji = "✏️",
     .params_schema = edit_file_schema,
-    .execute = nm_tool_process_exec,
     .run = edit_file_run,
     .ctx_flags = NM_TOOL_CTX_LEDGER,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };
 const NmTool nm_tool_write_file = {
@@ -2308,13 +2305,12 @@ const NmTool nm_tool_write_file = {
                    "ambiguous",
     .emoji = "📝",
     .params_schema = write_file_schema,
-    .execute = nm_tool_process_exec,
     .run = write_file_run,
     .ctx_flags = NM_TOOL_CTX_LEDGER,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };
 const NmTool nm_tool_list_dir = {
@@ -2322,12 +2318,11 @@ const NmTool nm_tool_list_dir = {
     .description = "List directory entries (directories suffixed with /)",
     .emoji = "📂",
     .params_schema = list_dir_schema,
-    .execute = nm_tool_process_exec,
     .run = list_dir_run,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };
 const NmTool nm_tool_search_dir = {
@@ -2337,11 +2332,10 @@ const NmTool nm_tool_search_dir = {
                    "reports path:line:content",
     .emoji = "🔍",
     .params_schema = search_dir_schema,
-    .execute = nm_tool_process_exec,
     .run = search_dir_run,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
 };

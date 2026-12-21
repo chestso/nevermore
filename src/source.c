@@ -1,8 +1,7 @@
 /* source.c - listing-plane sources (see source.h for the design)
  *
- * Two sync sources today: registry (providers) and catalog (one
- * provider's models). The phase-5 wire source implements the same
- * vtable with fetch_begin/step/fd over a NmConnection.
+ * Two sources: registry (providers) and catalog (one provider's
+ * models, whose wire fetch drives the provider's async catalog seam).
  */
 
 #include "provider.h"
@@ -77,10 +76,10 @@ static NmFetchStatus registry_step(NmListSource *s)
     return NM_FETCH_OK; /* sync: the answer was ready at begin */
 }
 
-static NmSource registry_fd(const NmListSource *s)
+static NmSource registry_io(const NmListSource *s)
 {
     (void)s;
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     return none;
 }
 
@@ -116,7 +115,7 @@ NmListSource *nm_source_registry_create(void)
         return NULL;
     r->base.fetch_begin = registry_fetch_begin;
     r->base.step = registry_step;
-    r->base.fd = registry_fd;
+    r->base.io = registry_io;
     r->base.cancel = registry_cancel;
     r->base.items = registry_items;
     r->base.free = registry_free;
@@ -219,10 +218,10 @@ static NmFetchStatus catalog_step(NmListSource *s)
     return built == 0 ? NM_FETCH_OK : NM_FETCH_ERR;
 }
 
-static NmSource catalog_fd(const NmListSource *s)
+static NmSource catalog_io(const NmListSource *s)
 {
     const CatalogSource *c = (const CatalogSource *)s;
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     if (!c->in_flight || !c->provider->models_source)
         return none;
     return c->provider->models_source(c->provider);
@@ -288,7 +287,7 @@ NmListSource *nm_source_catalog_create(const NmProvider *provider,
     }
     c->base.fetch_begin = catalog_fetch_begin;
     c->base.step = catalog_step;
-    c->base.fd = catalog_fd;
+    c->base.io = catalog_io;
     c->base.wait_ms = catalog_wait_ms;
     c->base.cancel = catalog_cancel;
     c->base.items = catalog_items;
@@ -308,10 +307,10 @@ NmFetchStatus nm_source_step(NmListSource *s)
     return s && s->step ? s->step(s) : NM_FETCH_ERR;
 }
 
-NmSource nm_source_fd(const NmListSource *s)
+NmSource nm_source_io(const NmListSource *s)
 {
-    NmSource none = { -1, 0, NM_SRC_FD };
-    return s && s->fd ? s->fd(s) : none;
+    NmSource none = nm_source_none();
+    return s && s->io ? s->io(s) : none;
 }
 
 int nm_source_wait_ms(const NmListSource *s)

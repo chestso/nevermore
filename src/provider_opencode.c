@@ -750,7 +750,7 @@ NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
 NmSource nm_opencode_models_source(const NmProvider *p)
 {
     OcFetch *o = &g_oc_fetches[oc_slot(p)];
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     return o->f ? nm_fetch_source(o->f) : none;
 }
 
@@ -816,10 +816,9 @@ const struct NmProvider nm_opencode_provider = {
     "opencode.ai", /* one authinfo line covers both tiers */
     nm_openaicompat_chat_begin,
     nm_openai_chat_step,
-    nm_openai_stream_fd,
-    nm_openai_stream_interest,
-    nm_openai_stream_wait_ms,
-    nm_openai_stream_finishing,
+    nm_openai_chat_source,
+    nm_openai_chat_wait_ms,
+    nm_openai_chat_finishing,
     nm_openai_chat_end,
     nm_opencode_models,
     nm_opencode_models_cached,

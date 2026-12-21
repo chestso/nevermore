@@ -161,13 +161,13 @@ typedef struct NmOpenaiEndpoint
 NmChatResult nm_openai_chat(const NmOpenaiEndpoint *ep,
                             const NmChatRequest *req);
 
-/* Event-driven split (phase 4; see NmProvider.chat_begin in
- * provider.h for the drive contract). begin connects and sends the
- * request (blocking connect/send — documented transport.h
- * deferral), then the caller steps from its event loop:
+/* Event-driven split (see NmProvider.chat_begin in provider.h for the
+ * drive contract). begin queues the request; the step machine owns the
+ * connect, handshake and send phases, then the SSE response:
  *
- *   fd = nm_openai_stream_fd(h)      // -1 while none open
- *   readable -> nm_openai_chat_step  // -> NM_CHAT_PENDING (keep
+ *   src = nm_openai_chat_source(h)   // NmSource: handle+flags+kind
+ *   ready (per src.flags) -> nm_openai_chat_step
+ *                                     // -> NM_CHAT_PENDING (keep
  *                                     //    stepping later), OK
  *                                     //    (complete), ERR_* (fatal)
  *   nm_openai_chat_end(h)            // free; cancel any time
@@ -177,35 +177,26 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
                                    const NmChatRequest *req,
                                    NmChatResult *err);
 NmChatStatus nm_openai_chat_step(NmChatStream *h, NmChatResult *result);
-int nm_openai_stream_fd(NmChatStream *h);
 
-/* The stream's wait interest (async connect/send phases): READ
- * while the response streams, READ|WRITE while connect/send are in
- * flight, 0 when nothing is open. Mirrors transport's
- * nm_connection_interest (NM_INTEREST_*); the app forwards it into
- * nacre's fill_io_sources array. */
-unsigned nm_openai_stream_interest(NmChatStream *h);
-
-/* The stream's wait source in the ONE shape every feeder of the
- * event loop speaks (NmSource): {handle, flags, kind}, handle -1
- * when there is nothing to wait on. The blocking pump
- * (nm_openai_chat) waits through it instead of hand-rolled select —
- * nm_source_wait_any is the one readiness wait for the blocking
- * drives. */
-NmSource nm_openai_stream_source(NmChatStream *h);
+/* The stream's wait source in the ONE shape every feeder of the event
+ * loop speaks (NmSource): {handle, flags, kind}, handle -1 when there
+ * is nothing to wait on. The blocking pump (nm_openai_chat) waits
+ * through it too — nm_source_wait_any is the one readiness wait for the
+ * blocking drives. */
+NmSource nm_openai_chat_source(NmChatStream *h);
 
 /* The stream's deadline seam: milliseconds until it wants a step with
  * no fd ready (a connect attempt's per-address budget, or the
  * post-[DONE] framing tail's own budget — the stream owns the round's
  * end in both), or -1 when it is purely interest-driven. See
- * NmProvider.chat_stream_wait_ms. */
-int nm_openai_stream_wait_ms(NmChatStream *h);
+ * NmProvider.chat_wait_ms. */
+int nm_openai_chat_wait_ms(NmChatStream *h);
 
 /* Nonzero once the stream's CONTENT is complete and only the framing
  * tail remains (the chunked terminator + trailer section, on the tail
- * budget nm_openai_stream_wait_ms reports). NmProvider
- * .chat_stream_finishing. */
-int nm_openai_stream_finishing(NmChatStream *h);
+ * budget nm_openai_chat_wait_ms reports). NmProvider
+ * .chat_finishing. */
+int nm_openai_chat_finishing(NmChatStream *h);
 void nm_openai_chat_end(NmChatStream *h);
 /* Split "http(s)://host[:port]" into host/port/mode (shared with the
  * providers' catalog fetches). Writes into caller buffers. 0 on
@@ -304,8 +295,8 @@ const char *nm_fetch_header(const NmFetchStream *f, const char *name);
 /* ---------------------------------------------------------------- */
 
 /* The shared engine + the provider's parse: a provider owns ONE static
- * instance and wires its vtable's models_begin/step/source/end to
- * these. `parse` builds the provider's NmModel cache from the document
+ * instance and wires its vtable's models_begin/step/source/wait_ms/end
+ * to these. `parse` builds the provider's NmModel cache from the document
  * and returns 1 when it committed one (0 = nothing usable; the static
  * fallback stands either way). `ud` is the parse's own context (a
  * provider with two tiers passes the provider; most pass NULL). */

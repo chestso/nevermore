@@ -1827,7 +1827,7 @@ static void test_agent_turn_runs_async_command(void)
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
 
 /* Ask mode's pump waits on a SET — the stream PLUS every registered job
- * (nm_proc_interest) — so a chatty background job is drained while the
+ * (nm_proc_sources) — so a chatty background job is drained while the
  * round is still streaming, and the same drain pass is the drive's
  * ONE reap point: a child that finished and exited mid-round is not
  * still "running" at turn end, waiting for teardown. Nothing in this
@@ -1978,7 +1978,7 @@ static void test_agent_exec_command_yields_job(void)
      * for on POSIX, raised to Codex's 10 s Windows floor
      * (WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS) on Windows, where a
      * sub-10 s initial-exec request is never honored. */
-    int wait = nm_agent_next_timeout_ms(agent);
+    int wait = nm_agent_wait_ms(agent);
 #ifdef _WIN32
     ASSERT_TRUE(wait > 9000 && wait <= 10000);
 #else
@@ -4116,7 +4116,6 @@ static const NmTool hang_tool = {
     .description = "test stub: an async exec that never finishes",
     .emoji = "🧪",
     .params_schema = hang_tool_schema,
-    .execute = NULL,
     .begin = hang_begin,
     .step = hang_step,
     .source = hang_source,
@@ -4788,7 +4787,7 @@ static void test_agent_max_rounds_caps_tool_rounds(void)
 
 /* A silent peer: nothing ever becomes readable, so a readiness-driven
  * loop never re-steps the agent. The stream-inactivity deadline
- * (nm_agent_next_timeout_ms + nm_agent_step) is what must fire. */
+ * (nm_agent_wait_ms + nm_agent_step) is what must fire. */
 static void test_agent_stream_stall_times_out(void)
 {
     reset_capture();
@@ -4813,7 +4812,7 @@ static void test_agent_stream_stall_times_out(void)
     nm_agent_on_state(agent, cap_state);
 
     /* Idle: no deadline. Unset: the default budget. */
-    ASSERT_EQ(nm_agent_next_timeout_ms(agent), -1);
+    ASSERT_EQ(nm_agent_wait_ms(agent), -1);
     ASSERT_EQ(nm_agent_timeout_ms(agent), NM_AGENT_DEFAULT_TIMEOUT_MS);
 
     /* A short budget for the test, from the store (the agent resolves
@@ -4825,13 +4824,13 @@ static void test_agent_stream_stall_times_out(void)
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_STREAMING);
 
     /* Armed: a positive budget, never over the 200 ms setting. */
-    int t0 = nm_agent_next_timeout_ms(agent);
+    int t0 = nm_agent_wait_ms(agent);
     ASSERT_TRUE(t0 > 0 && t0 <= 200);
 
     /* Drive by DEADLINE, not by fd readiness (there is none). Bounded. */
-    for (int i = 0; i < 200 && nm_agent_next_timeout_ms(agent) != 0; i++)
+    for (int i = 0; i < 200 && nm_agent_wait_ms(agent) != 0; i++)
         usleep(10 * 1000);
-    ASSERT_EQ(nm_agent_next_timeout_ms(agent), 0); /* due now */
+    ASSERT_EQ(nm_agent_wait_ms(agent), 0); /* due now */
 
     ASSERT_EQ(nm_agent_step(agent), -1);
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_ERROR);
@@ -4841,7 +4840,7 @@ static void test_agent_stream_stall_times_out(void)
     ASSERT_EQ(agent_fd(agent), -1); /* the stream was torn down */
 
     /* Not busy any more: no deadline to report. */
-    ASSERT_EQ(nm_agent_next_timeout_ms(agent), -1);
+    ASSERT_EQ(nm_agent_wait_ms(agent), -1);
 
     /* `off` disables it (a purely readiness-driven stream). */
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_TIMEOUT, "off");
@@ -4870,7 +4869,7 @@ static NmToolResult stub_text(const char *text)
 }
 
 /* A stub async tool that stays live and declares its own deadline.
- * Proves the agent folds tool->deadline_ms into nm_agent_next_timeout_ms
+ * Proves the agent folds the tool's wait_ms into nm_agent_wait_ms
  * (the same seam a process job's yield window will ride). */
 static const char stub_tool_schema[] =
     "{\"type\":\"object\",\"properties\":{}}";
@@ -4900,7 +4899,7 @@ static int stub_source(NmToolExec *e, NmSource *out)
     return 0; /* deadline-driven only */
 }
 
-static int stub_deadline_ms(const NmToolExec *e)
+static int stub_wait_ms(const NmToolExec *e)
 {
     (void)e;
     g_stub_deadline_queries++;
@@ -4914,15 +4913,14 @@ static const NmTool stub_deadline_tool = {
     .description = "test stub: a live exec with its own deadline",
     .emoji = "🧪",
     .params_schema = stub_tool_schema,
-    .execute = NULL,
     .begin = stub_begin,
     .step = stub_step,
     .source = stub_source,
-    .deadline_ms = stub_deadline_ms,
+    .wait_ms = stub_wait_ms,
     .end = stub_end,
 };
 
-static void test_agent_next_timeout_ms_reports_tool_deadline(void)
+static void test_agent_wait_ms_reports_tool_wait(void)
 {
     reset_capture();
 
@@ -4971,7 +4969,7 @@ static void test_agent_next_timeout_ms_reports_tool_deadline(void)
     ASSERT_EQ(nm_agent_step(agent), 0);
     /* The live tool's own deadline is what the agent reports (not the
      * stream budget — there is no stream in the tool phase). */
-    ASSERT_EQ(nm_agent_next_timeout_ms(agent), 1234);
+    ASSERT_EQ(nm_agent_wait_ms(agent), 1234);
     ASSERT_TRUE(g_stub_deadline_queries > 0);
 
     /* Let the stub finish and the answer round complete. */
@@ -4979,7 +4977,7 @@ static void test_agent_next_timeout_ms_reports_tool_deadline(void)
     ag_take(s);
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
     ASSERT_STR_EQ(g_text, "stub ok");
-    ASSERT_EQ(nm_agent_next_timeout_ms(agent), -1); /* idle */
+    ASSERT_EQ(nm_agent_wait_ms(agent), -1); /* idle */
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
@@ -4987,9 +4985,9 @@ static void test_agent_next_timeout_ms_reports_tool_deadline(void)
 }
 
 /* A tool call that streamed no argument deltas has a NULL args_json.
- * The async begin() must still get a string (the empty object), as the
- * synchronous execute does — run_command's begin ran strlen on it and
- * the process died with SIGSEGV. */
+ * The tool's begin() must still get a string (the empty object) —
+ * run_command's begin ran strlen on it and the process died with
+ * SIGSEGV. */
 static const char *g_noargs_seen;
 static int g_noargs_begun;
 
@@ -5000,25 +4998,26 @@ static NmToolExec *noargs_begin(const NmTool *tool, const char *args_json,
     (void)ctx;
     g_noargs_begun++;
     g_noargs_seen = args_json;
-    return NULL; /* decline: the synchronous execute answers */
+    return (NmToolExec *)&g_noargs_begun; /* a non-NULL token */
 }
 
-static NmToolResult noargs_exec(const NmTool *tool, const char *args_json,
-                                const NmToolCtx *ctx)
+static NmToolStatus noargs_step(NmToolExec *e, NmToolResult *out)
 {
-    (void)tool;
-    (void)args_json;
-    (void)ctx;
-    return stub_text("noargs ok");
+    (void)e;
+    *out = stub_text("noargs ok");
+    return out->status;
 }
+
+static void noargs_end(NmToolExec *e) { (void)e; }
 
 static const NmTool noargs_tool = {
     .name = "stub_noargs",
     .description = "test stub: begin records its args_json",
     .emoji = "🧪",
     .params_schema = stub_tool_schema,
-    .execute = noargs_exec,
     .begin = noargs_begin,
+    .step = noargs_step,
+    .end = noargs_end,
 };
 
 static void test_agent_begin_gets_empty_object_for_missing_args(void)
@@ -7541,7 +7540,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_set_model_changes_wire_model);
     RUN_TEST(test_agent_max_rounds_caps_tool_rounds);
     RUN_TEST(test_agent_stream_stall_times_out);
-    RUN_TEST(test_agent_next_timeout_ms_reports_tool_deadline);
+    RUN_TEST(test_agent_wait_ms_reports_tool_wait);
     RUN_TEST(test_agent_reasoning_collected_and_echoed);
     RUN_TEST(test_agent_reasoning_not_echoed_when_off);
     RUN_TEST(test_agent_reasoning_echoed_by_default);

@@ -529,13 +529,13 @@ struct NmProvider
      * the daemon is keyless by construction). */
     const char *authinfo_machine;
 
-    /* Streaming chat completion, event-driven: begin opens a
-     * connection and puts the request on the wire, then the caller
-     * drives the stream from its event loop:
+    /* Streaming chat completion, event-driven: begin queues the request
+     * on a non-blocking connection and the caller drives the stream
+     * from its event loop (connect, handshake and send are phases of
+     * the same step machine):
      *
-     *   fd = chat_stream_fd(h)          // -1 while none open
-     *   interest = chat_stream_interest(h)  // NM_INTEREST_* bits
-     *   ready (per interest) -> chat_step(h)
+     *   src = chat_source(h)            // NmSource: handle+flags+kind
+     *   ready (per src.flags) -> chat_step(h)
      *     -> NM_CHAT_PENDING  more bytes may follow; keep stepping
      *        when the interest fd is ready
      *     -> NM_CHAT_OK       stream complete; result delivered
@@ -543,35 +543,35 @@ struct NmProvider
      *   chat_end(h)                     // frees the stream (cancel ok
      *                                    // at any point mid-stream)
      *
-     * begin is compose + queue: the connection opens via the async
-     * transport seam (non-blocking connect; the TLS handshake is
-     * the documented sub-second blocking deferral inside the first
-     * step). chat_step drives the connect/send phases first, then
-     * the SSE response; on_delta fires from inside chat_step. */
+     * begin is compose + queue: no I/O blocks — the connection opens
+     * via the async transport seam and chat_step drives the connect,
+     * handshake and send phases first, then the SSE response;
+     * on_delta fires from inside chat_step. */
     NmChatStream *(*chat_begin)(const NmProvider *p, const NmChatRequest *req,
                                 const char *base_url, const char *api_key,
                                 NmChatResult *err);
     NmChatStatus (*chat_step)(NmChatStream *h, NmChatResult *result);
-    int (*chat_stream_fd)(NmChatStream *h);
-    unsigned (*chat_stream_interest)(NmChatStream *h);
-    /* Milliseconds until the open stream wants a step with no fd ready
-     * (a connect attempt's per-address budget, or the post-[DONE]
-     * framing tail's own budget), or -1 when the stream is purely
-     * interest-driven. The transport's own nm_connection_wait_ms;
-     * folded into the loop's tick exactly as a tool's deadline_ms is,
-     * so a black-holed connect address — which signals nothing, ever —
-     * still gets its budget enforced. The tail is why the hook must
-     * stay consulted even after the content is complete: a round can
-     * be PENDING with its answer already delivered. */
-    int (*chat_stream_wait_ms)(NmChatStream *h);
+    /* The stream's wait target (handle + interest + kind): what the
+     * event loop waits on while chat_step is PENDING. */
+    NmSource (*chat_source)(NmChatStream *h);
+    /* Milliseconds until the open stream wants a step with no source
+     * ready (a connect attempt's per-address budget, the handshake's
+     * budget, or the post-[DONE] framing tail's own budget), or -1 when
+     * the stream is purely readiness-driven. Folded into the loop's
+     * tick exactly as a tool's wait_ms is, so a black-holed connect
+     * address — which signals nothing, ever — still gets its budget
+     * enforced. The tail is why the hook must stay consulted even after
+     * the content is complete: a round can be PENDING with its answer
+     * already delivered. */
+    int (*chat_wait_ms)(NmChatStream *h);
     /* Nonzero once the stream's CONTENT is complete ([DONE] or an
      * equivalent end) and only the framing tail remains — the chunked
      * terminator + trailer section, on the tail budget that
-     * chat_stream_wait_ms reports. The agent's stream-inactivity
-     * deadline stands down while this runs: a silence clock must not
-     * fail a turn whose answer has already rendered, and the tail's
-     * own bounded wait is what ends the round. */
-    int (*chat_stream_finishing)(NmChatStream *h);
+     * chat_wait_ms reports. The agent's stream-inactivity deadline
+     * stands down while this runs: a silence clock must not fail a turn
+     * whose answer has already rendered, and the tail's own bounded
+     * wait is what ends the round. */
+    int (*chat_finishing)(NmChatStream *h);
     void (*chat_end)(NmChatStream *h);
 
     /* Model catalog. Returns a NULL-terminated array of NmModel
@@ -602,12 +602,12 @@ struct NmProvider
      * the other four are NULL whenever it is.
      *
      *   ok = models_begin(p, base_url, api_key)
-     *     -> 1: a fetch is in flight (step + fd drive it)
+     *     -> 1: a fetch is in flight (step + source/wait_ms drive it)
      *     -> 0: nothing to fetch — already cached, gated off
      *           (!base_url && !nm_unbidden_fetch_enabled()), or ALREADY
      *           in flight, which is what makes models() safe to call
      *           mid-fetch (it must never start a second, blocking one)
-     *   models_source(p)   -> what to wait on (fd + interest), or -1
+     *   models_source(p)   -> what to wait on (NmSource), or handle -1
      *   models_wait_ms(p)  -> the deadline to wake at, or -1
      *   ready -> models_step(p)
      *     -> NM_CATALOG_PENDING  more to come

@@ -378,10 +378,9 @@ static NmChatResult chat_round(const NmProvider *p, NmTsServer *s,
         st = p->chat_step(h, &res);
         if (st != NM_CHAT_PENDING)
             break;
-        int fd = p->chat_stream_fd(h);
-        unsigned interest = p->chat_stream_interest(h);
-        if (fd >= 0 && interest) {
-            if (nm_ts_wait(s, fd, interest, 5000) == 0)
+        NmSource src = p->chat_source(h);
+        if (src.handle >= 0 && src.flags) {
+            if (nm_ts_wait(s, (int)src.handle, src.flags, 5000) == 0)
                 fprintf(stderr,
                         "  (chat drive stalled: neither end moved for"
                         " 5 s)\n");
@@ -693,11 +692,10 @@ static void test_openrouter_chat_begin_step(void)
         st = p->chat_step(h, &res);
         if (st != NM_CHAT_PENDING)
             break;
-        int fd = p->chat_stream_fd(h);
-        unsigned interest = p->chat_stream_interest(h);
-        ASSERT_TRUE(fd >= 0);
-        ASSERT_TRUE(interest);
-        nm_ts_wait(srv, fd, interest, 5000);
+        NmSource src = p->chat_source(h);
+        ASSERT_TRUE(src.handle >= 0);
+        ASSERT_TRUE(src.flags);
+        nm_ts_wait(srv, (int)src.handle, src.flags, 5000);
     }
     ASSERT_EQ(st, NM_CHAT_OK);
     ASSERT_STR_EQ(cap.text, "Hello, world");

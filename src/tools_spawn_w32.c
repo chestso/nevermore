@@ -27,6 +27,7 @@
 #include "tools_internal.h"
 
 #include "clock.h" /* nm_monotonic_seconds (the inactivity deadline) */
+#include "drive.h" /* nm_drive_run (the worker body's pump) */
 
 #define SPAWN_CAPTURE_MAX (256 * 1024) /* hard cap; clamped result body */
 
@@ -318,6 +319,31 @@ static int run_command_source(NmToolExec *e, NmSource *out)
     return 1;
 }
 
+/* The worker-side drive's deadline seam: the inactivity budget while the
+ * child runs, and a short poll once its job handle retired while the
+ * process lives (its exit announces on nothing). */
+static int run_command_wait_ms(const NmToolExec *e)
+{
+    if (!e || e->done || e->job_id <= 0)
+        return -1;
+    NmProc *p = nm_proc_find(e->job_id);
+    if (!p)
+        return 0; /* gone: the step reports it */
+    int best = -1;
+    if (e->budget_ms > 0) {
+        int left = nm_until_ms(e->deadline);
+        if (nm_proc_live(p))
+            best = left;
+        else
+            return 0; /* exited: hand out the result now */
+    }
+    if (nm_proc_live(p) && nm_proc_handle(p) < 0) {
+        if (best < 0 || best > NM_PROC_IDLE_POLL_MS)
+            best = NM_PROC_IDLE_POLL_MS;
+    }
+    return best;
+}
+
 /* Cancel / teardown: the job is a live child, so closing it kills the
  * group (the same discipline as the synchronous path's child stop). */
 static void run_command_end(NmToolExec *e)
@@ -357,6 +383,37 @@ static NmToolResult run_command_missing_command(const NmJson *args)
         "missing or empty command (expected argument \"command\")");
 }
 
+/* The worker body's blocking drive (nm_drive_run over this capture). */
+typedef struct
+{
+    NmToolExec *exec;
+    NmToolResult *result;
+} RunCommandDrive;
+
+static int run_drive_step(void *vp)
+{
+    RunCommandDrive *d = vp;
+    return run_command_step(d->exec, d->result) == NM_TOOL_RUNNING;
+}
+
+static size_t run_drive_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const RunCommandDrive *d = vp;
+    if (!cap)
+        return 0;
+    NmSource src = nm_source_none();
+    if (!run_command_source(d->exec, &src) || src.handle < 0 || !src.flags)
+        return 0;
+    out[0] = src;
+    return 1;
+}
+
+static int run_drive_wait_ms(const void *vp)
+{
+    const RunCommandDrive *d = vp;
+    return run_command_wait_ms(d->exec);
+}
+
 /* Worker body: drive the job's readiness synchronously. A cancel kills
  * the worker's Job Object, which owns this child too. */
 NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
@@ -379,14 +436,10 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     if (!e)
         return nm_tool_result_error("failed to start command");
     NmToolResult r = { 0 };
-    for (;;) {
-        NmToolStatus st = run_command_step(e, &r);
-        if (st != NM_TOOL_RUNNING)
-            break;
-        NmSource src = { -1, 0, NM_SRC_FD };
-        if (run_command_source(e, &src) && src.handle >= 0)
-            nm_source_wait_any(&src, 1, 100);
-    }
+    RunCommandDrive rd = { e, &r };
+    NmDrive drive = { &rd, run_drive_step, run_drive_fill, run_drive_wait_ms,
+                      NULL };
+    nm_drive_run(&drive);
     run_command_end(e);
     return r;
 }
@@ -420,12 +473,11 @@ const NmTool nm_tool_run_command = {
     .render = nm_tool_render_run_command,
     .emoji = "🚀",
     .params_schema = run_command_schema,
-    .execute = nm_tool_process_exec,
     .run = nm_tool_run_command_run,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
     .timeout_ms = run_command_parent_no_timeout,
 };

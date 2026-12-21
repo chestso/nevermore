@@ -83,7 +83,7 @@ static const char *openssl_call_errstr(SSL *ssl, int ret)
 
 /* True when an SSL_* call merely needs the fd to become ready (a
  * non-blocking record layer with no plaintext pending). The handshake
- * loop retries these on a blocking fd; the record layer maps them to
+ * step reports the direction and the record layer maps these to
  * NM_READ_WOULD_BLOCK so the event loop can re-drive on readiness —
  * this is what makes TLS streaming event-driven like a plain socket
  * (the old blocking SSL_read froze the whole TUI for the length of a

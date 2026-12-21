@@ -225,7 +225,7 @@ extern "C" {
  * decimal, default NM_WEBSEARCH_DEFAULT_TIMEOUT_MS). The tool resolves
  * it at the point of use, so it bounds a query that accepts the
  * connection and never answers — the same drive the tool's
- * NmTool.deadline_ms seam gives the agent. Env spelling:
+ * NmTool.wait_ms seam gives the agent. Env spelling:
  * NEVERMORE_SEARXNG_TIMEOUT_MS. */
 #define NM_CFG_KEY_SEARXNG_TIMEOUT "searxng_timeout"
 /* run_command's inactivity budget, in ms: a child that produces no

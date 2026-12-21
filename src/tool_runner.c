@@ -443,7 +443,7 @@ int nm_tool_process_source(NmToolExec *e, NmSource *out)
     return 1;
 }
 
-int nm_tool_process_deadline_ms(const NmToolExec *e)
+int nm_tool_process_wait_ms(const NmToolExec *e)
 {
     if (!e)
         return -1;
@@ -465,23 +465,4 @@ void nm_tool_process_end(NmToolExec *e)
     free(e->image);
     nm_tool_result_free(&e->result);
     free(e);
-}
-
-NmToolResult nm_tool_process_exec(const NmTool *tool, const char *args_json,
-                                  const NmToolCtx *ctx)
-{
-    NmToolExec *e = nm_tool_process_begin(tool, args_json, ctx);
-    if (!e)
-        return nm_tool_result_error("tool worker: out of memory");
-    for (;;) {
-        NmToolResult r = { 0 };
-        NmToolStatus st = nm_tool_process_step(e, &r);
-        if (st != NM_TOOL_RUNNING) {
-            nm_tool_process_end(e);
-            return r;
-        }
-        NmSource src = { -1, 0, NM_SRC_FD };
-        if (nm_tool_process_source(e, &src) && src.handle >= 0)
-            nm_source_wait_any(&src, 1, 1000);
-    }
 }

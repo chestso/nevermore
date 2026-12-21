@@ -126,12 +126,17 @@ typedef void (*NmToolCallback)(const NmTool *tool, const char *args_json,
                                NmToolEvent event, const NmToolResult *result,
                                long image_id, void *userdata);
 
-/* Process-backed execution. A migrated tool points its vtable at the
- * one generic runner (tool_runner.h): the parent spawns the hidden
- * `__tool` worker, polls its response pipe, and the worker runs the
- * tool's synchronous `run` body. The parent never executes tool logic;
- * the job tools keep their generic process runner. The old per-tool
- * begin/step/source/deadline_ms implementations are gone. */
+/* One execution shape, async: every tool exposes the same drive the
+ * event loop and the blocking pump speak — begin/step/source/wait_ms/
+ * end (the async-drive contract, drive.h).
+ *
+ * Process-backed tools point their vtable at the one generic runner
+ * (tool_runner.h): the parent spawns the hidden `__tool` worker, polls
+ * its response pipe, and the worker runs the tool's synchronous `run`
+ * body. The parent never executes tool logic. The job family
+ * (exec_command/write_stdin/kill_job) points at the one process-control
+ * runner. There is no separate synchronous tool path:
+ * nm_toolset_execute() drives the SAME seam through nm_drive_run(). */
 typedef struct NmToolExec NmToolExec;
 
 /* Lead glyph for a tool that omits its own emoji (defensive; every
@@ -165,11 +170,6 @@ typedef struct NmTool
                                 * (nm_toolset_to_json reads only name,
                                 * description, params_schema). */
     const char *params_schema; /* JSON Schema for "parameters", or NULL */
-    /* Blocking/direct-caller entry. Worker tools point this at the generic
-     * spawn+pump (tool_runner.h); the job family at its process-control
-     * pump. It is never the agent's path when begin is set. */
-    NmToolResult (*execute)(const NmTool *tool, const char *args_json,
-                            const NmToolCtx *ctx);
     /* Worker-side entry: the synchronous body the hidden `__tool` process
      * runs. NULL for tools whose work is a parent-owned process job. The
      * parent never calls this. */
@@ -185,13 +185,14 @@ typedef struct NmTool
     /* Parent-side latch to apply when that budget kills the worker
      * (web_search's reachability cache). NULL = nothing. */
     void (*on_timeout)(void);
-    /* The process execution protocol. Every worker-backed tool points all
-     * five at the one generic runner (tool_runner.h); the job family points
-     * them at its one process-control runner. A tool never implements its
-     * own scheduling. begin returns a handle (NULL = OOM/refusal handled
-     * by the caller), step fills *out and returns NM_TOOL_OK / NM_TOOL_ERR
-     * when finished (NM_TOOL_RUNNING while it is still working), source
-     * names the live wait target, deadline_ms is the budget, end frees. */
+    /* The tool drive. Every worker-backed tool points all of these at the
+     * one generic runner (tool_runner.h); the job family points them at
+     * its own runner. A tool never implements its own scheduling. begin
+     * returns a handle (NULL = could not start); step fills *out and
+     * returns NM_TOOL_OK / NM_TOOL_ERR when finished (NM_TOOL_RUNNING
+     * while it is still working); source names the live wait target;
+     * wait_ms is the drive's deadline seam (-1 none, 0 due now, >0 left);
+     * end frees/cancels. */
     NmToolExec *(*begin)(const NmTool *tool, const char *args_json,
                          const NmToolCtx *ctx);
     NmToolStatus (*step)(NmToolExec *e, NmToolResult *out);
@@ -204,9 +205,9 @@ typedef struct NmTool
     /* Milliseconds until this live exec wants a step even though no fd
      * is ready (the worker's tool_timeout/searxng_timeout, or a job's yield
      * window), or -1 for "purely readiness-driven". The agent folds this
-     * into nm_agent_next_timeout_ms so the runtime's tick can drive the
+     * into nm_agent_wait_ms so the runtime's tick can drive the
      * step; NULL means -1. */
-    int (*deadline_ms)(const NmToolExec *e);
+    int (*wait_ms)(const NmToolExec *e);
     void (*end)(NmToolExec *e);
     /* Optional: fill the wire description (and the parameter schema,
      * when it embeds a live number; leave it "" to keep the static
@@ -228,9 +229,12 @@ size_t nm_toolset_len(const NmToolset *ts);
 const NmTool *nm_toolset_get(const NmToolset *ts, size_t i);
 const NmTool *nm_toolset_find(const NmToolset *ts, const char *name);
 
-/* Execute by wire name. Returns an NM_TOOL_ERR result with an error
- * message when the tool is unknown. `ctx` is the per-call context
- * (NmToolCtx) — NULL for "no workdir, no ledger". */
+/* Execute by wire name, synchronously: the blocking drive of the tool's
+ * async seam (nm_drive_run over begin/step/source/wait_ms/end). Returns
+ * an NM_TOOL_ERR result with an error message when the tool is unknown.
+ * `ctx` is the per-call context (NmToolCtx) — NULL for "no workdir, no
+ * ledger". The event loop never calls this: the agent drives begin/step
+ * directly. */
 NmToolResult nm_toolset_execute(const NmToolset *ts, const char *name,
                                 const char *args_json, const NmToolCtx *ctx);
 
@@ -333,7 +337,7 @@ int nm_tool_web_search_timeout_ms(void);
  * /dev/null) has nothing to wake the loop: without a deadline the turn
  * waits forever — Ctrl+C is the only escape in the TUI, and ask mode
  * (`nevermore -P ...`) has none. The tool therefore declares an
- * INACTIVITY deadline on the NmTool.deadline_ms seam: silence for this
+ * INACTIVITY deadline on the NmTool.wait_ms seam: silence for this
  * long stops the child (group-kill) and reports the partial output,
  * while a child that keeps printing is never cut off. Same shape as
  * the agent's stream-inactivity budget — "no progress for N ms =

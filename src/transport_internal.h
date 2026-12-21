@@ -28,8 +28,6 @@ struct NmConnection;
 #define NM_TLS_CA_FILE_ENV "NEVERMORE_TLS_CA_FILE"
 
 /* transport_socket.c */
-NmConnection *nm_socket_connect(const char *host, int port,
-                                NmConnectInfo *info);
 NmConnection *nm_socket_connect_async(const char *host, int port,
                                       NmConnectInfo *info);
 int nm_socket_connect_probe(NmConnection *conn);
@@ -39,22 +37,10 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn,
                                           size_t n_headers, const char *body,
                                           size_t body_len);
 NmTransportStatus nm_socket_step_send(NmConnection *conn);
-void nm_socket_wait_writable(int fd);
-NmTransportStatus nm_socket_request(NmConnection *conn, const char *method,
-                                    const char *path,
-                                    const NmRequestHeader *headers,
-                                    size_t n_headers, const char *body,
-                                    size_t body_len);
-NmTransportStatus nm_socket_request_send(NmConnection *conn,
-                                         const char *method,
-                                         const char *path,
-                                         const NmRequestHeader *headers,
-                                         size_t n_headers, const char *body,
-                                         size_t body_len);
-NmTransportStatus nm_socket_set_nonblocking(NmConnection *conn);
 int nm_socket_fd(NmConnection *conn);
 int nm_socket_wait_ms(const NmConnection *conn);
 long nm_socket_read_body(NmConnection *conn, char *buf, size_t buf_len);
+NmTransportStatus nm_socket_head_step(NmConnection *conn);
 
 /* Has the body reached a real FRAMING end (see the definition above
  * nm_socket_read_body): the one thing the request queue's refusal and
@@ -85,13 +71,6 @@ size_t nm_response_headers_copy(const NmConnection *conn,
 
 void nm_socket_shutdown(int fd);
 
-/* Bound blocking reads on the connection's socket: SO_RCVTIMEO, so a
- * wedged peer (local daemon that accepted but never answers) makes
- * nm_conn_read fail instead of hanging the one-shot fetch forever.
- * Plain + TLS (TLS reads ride the same fd). Returns ERR_SOCKET on
- * failure; a 0 timeout clears it. */
-NmTransportStatus nm_socket_set_recv_timeout(NmConnection *conn, int seconds);
-
 /* Wait for `fd` to become ready in one direction (the TLS handshake's
  * wait): 1 = ready, 0 = the deadline passed or the wait failed. ms <= 0
  * = NO deadline (wait indefinitely — the `handshake_timeout = off`
@@ -115,31 +94,15 @@ const char *nm_handshake_timeout_reason(int budget_ms);
 int nm_socket_resolve_addrs(NmConnection *conn, const char *host, int port);
 void nm_socket_arm_attempt(NmConnection *conn, int idx);
 
-/* Blocking connect with the bounded address walk: resolve + arm the
- * first attempt, then pump nm_socket_connect_walk (the same walk the
- * async phase machine drives) until a verdict. Returns 0 when
- * connected (conn->fd live, blocking again, conn_addr_idx naming the
- * winner), -1 on exhaustion (err_detail carries the summary, and the
- * process-global connect error is stamped). transport.c's nm_connect
- * is a thin wrapper. */
-int nm_socket_connect_blocking(NmConnection *conn);
-
 /* The address walk, one CONNECTING step: arms the current address if
  * none is in flight (the async path does it itself), and otherwise
  * probes it, moving on when it failed or burned its per-address
  * budget. Returns 1 = connected, 0 = still in flight (or freshly
  * re-armed on the next address), -1 = every address failed
  * (err_detail + the process-global connect error carry the reason).
- * Each abandoned address fires the connect notice once. The ONLY walk
- * implementation: the blocking drive is a pump over this, so "arm
- * each attempt exactly once" cannot diverge between the two callers. */
+ * Each abandoned address fires the connect notice once. The ONE walk
+ * implementation: the phase machine's CONNECTING step. */
 int nm_socket_connect_walk(NmConnection *conn);
-
-/* Wait for the current attempt to become writable (connect
- * completion) or for the remaining budget to expire, whichever comes
- * first. The blocking walk's wait; a verdict is read by the probe
- * after it returns. */
-void nm_socket_wait_writable_budget(NmConnection *conn, int ms);
 
 /* Raw I/O over whichever channel the connection uses (plain or TLS).
  * nm_conn_read returns bytes, 0 = EOF, -1 = error, or
@@ -153,12 +116,6 @@ long nm_conn_read(NmConnection *conn, char *buf, size_t len);
 /* errno/WSA text for diagnostics ("" when nothing is set). Defined
  * in transport_socket.c; shared with transport.c's step paths. */
 const char *nm_sock_errstr(void);
-
-/* Flip an fd back to blocking for the TLS handshake. Best-effort by
- * design: a Windows socket subscribed by the event loop (WSAEventSelect)
- * refuses the flip with WSAEINVAL, and the backends wait for readiness
- * themselves in that case. 0 on success, -1 on failure. */
-int nm_socket_set_blocking(int fd);
 
 /* TLS backend factories (one per file; guarded by NM_TLS_* defines). */
 #if defined(NM_TLS_SCHANNEL)

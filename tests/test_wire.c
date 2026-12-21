@@ -1,7 +1,8 @@
 /* test_wire.c - transport wire tests against dummy localhost servers
  *
- * Spawns a thread running a canned HTTP server, then drives
- * nm_connect / nm_request / nm_read_body against it. No network
+ * Spawns a thread running a canned HTTP server, then drives the
+ * transport's async seam through the tests' synchronous pump
+ * (test_conn_sync.h: connect / request / read body). No network
  * beyond loopback; no real APIs ever (house rule).
  *
  * Cases: plain content-length body, chunked SSE body (split at odd
@@ -35,6 +36,8 @@
 
 #include "conf.h"
 #include "transport.h"
+#include "test_conn_sync.h"
+#include "drive.h"
 #include "transport_internal.h" /* nm_connection_reusable */
 #include "addr_cache.h"         /* nm_addr_cache_put: seed the walk's list */
 #include "wire_recorder.h"
@@ -171,9 +174,9 @@ static void test_wire_content_length(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     ASSERT_EQ(r->status, 200);
     ASSERT_STR_EQ(r->content_type, "text/plain");
@@ -185,7 +188,7 @@ static void test_wire_content_length(void)
     char body[256];
     body[0] = '\0';
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         memcpy(body + total, buf, n);
@@ -219,7 +222,7 @@ static void test_socket_open_is_close_on_exec(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
     int fd = nm_connection_fd(c);
 #ifdef _WIN32
@@ -265,9 +268,9 @@ static void test_parse_strict_content_length(void)
 
         NmConnectInfo ci;
         NmConnection *c =
-            nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+            test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
         ASSERT_NOT_NULL(c);
-        ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0),
+        ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0),
                   NM_TRANSPORT_ERR_PROTOCOL);
         ASSERT_TRUE(strstr(nm_connection_last_error(c), details[k]) != NULL);
         nm_connection_close(c);
@@ -298,9 +301,9 @@ static void test_parse_transfer_encoding_whitespace(void)
 
         NmConnectInfo ci;
         NmConnection *c =
-            nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+            test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
         ASSERT_NOT_NULL(c);
-        ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0),
+        ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0),
                   NM_TRANSPORT_OK);
         const NmResponse *r = nm_response(c);
         ASSERT_EQ(r->status, 200);
@@ -308,7 +311,7 @@ static void test_parse_transfer_encoding_whitespace(void)
         char buf[256];
         long total = 0;
         for (;;) {
-            long n = nm_read_body(c, buf, sizeof(buf));
+            long n = test_conn_read_body(c, buf, sizeof(buf));
             if (n <= 0)
                 break;
             total += n;
@@ -337,16 +340,16 @@ static void test_parse_overlong_header_line(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     ASSERT_EQ(r->status, 200);
     ASSERT_EQ(r->content_len, 5);
     char buf[256];
     long total = 0;
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         total += n;
@@ -373,14 +376,14 @@ static void test_parse_204_has_no_body(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     ASSERT_EQ(r->status, 204);
     ASSERT_EQ(r->content_len, 0); /* the framing, not "absent" */
     char sink[2];
-    ASSERT_EQ(nm_read_body(c, sink, 1), 0);
+    ASSERT_EQ(test_conn_read_body(c, sink, 1), 0);
     nm_connection_close(c);
     pthread_join(th, NULL);
     close(sc.fd);
@@ -413,13 +416,13 @@ static void test_parse_http10_minor_recorded(void)
     ASSERT_EQ(nm_wire_recorder_init(NULL, NULL), 1);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     char sink[256];
     size_t total = 0;
     for (;;) {
-        long n = nm_read_body(c, sink, sizeof(sink));
+        long n = test_conn_read_body(c, sink, sizeof(sink));
         if (n <= 0)
             break;
         total += (size_t)n;
@@ -464,14 +467,14 @@ static void test_wire_body_clamped_to_length(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     char buf[256];
     char body[256];
     size_t total = 0;
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         memcpy(body + total, buf, (size_t)n);
@@ -555,15 +558,15 @@ static void test_reuse_verdict(void)
 
         NmConnectInfo ci;
         NmConnection *c =
-            nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+            test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
         ASSERT_NOT_NULL(c);
         /* The head parses in every case; the mid-chunk drop surfaces
          * at the body read below. */
-        ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0),
+        ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0),
                   NM_TRANSPORT_OK);
         char buf[256];
         for (;;)
-            if (nm_read_body(c, buf, sizeof(buf)) <= 0)
+            if (test_conn_read_body(c, buf, sizeof(buf)) <= 0)
                 break;
         ASSERT_EQ(nm_connection_reusable(c), cases[k].reusable);
         nm_connection_close(c);
@@ -588,10 +591,10 @@ static void test_queue_refuses_an_exchange_in_flight(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
     /* The request is on the wire, the body unread. */
-    ASSERT_EQ(nm_request_send(c, "GET", "/", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_send(c, "GET", "/", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
     ASSERT_EQ(nm_request_queue(c, "GET", "/", NULL, 0, NULL, 0),
               NM_TRANSPORT_ERR_PROTOCOL);
@@ -602,7 +605,7 @@ static void test_queue_refuses_an_exchange_in_flight(void)
     char body[256];
     size_t total = 0;
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         memcpy(body + total, buf, (size_t)n);
@@ -672,9 +675,9 @@ static void test_wire_connection_field_switch(void)
     pthread_create(&th, NULL, request_server_thread, &rc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", rc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", rc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     nm_connection_close(c);
     pthread_join(th, NULL);
     ASSERT_TRUE(strstr(rc.req, "Connection: close\r\n") != NULL);
@@ -685,9 +688,9 @@ static void test_wire_connection_field_switch(void)
     rc2.fd = server_bind(&rc2.port);
     ASSERT_TRUE(rc2.fd >= 0);
     pthread_create(&th, NULL, request_server_thread, &rc2);
-    c = nm_connect("127.0.0.1", rc2.port, NM_TRANSPORT_PLAIN, &ci);
+    c = test_conn_connect("127.0.0.1", rc2.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     nm_connection_close(c);
     pthread_join(th, NULL);
     ASSERT_TRUE(strstr(rc2.req, "Connection:") == NULL);
@@ -715,10 +718,10 @@ static void test_wire_chunked_sse(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "POST", "/v1/chat/completions", NULL, 0,
-                         "{\"q\":1}", 7),
+    ASSERT_EQ(test_conn_request(c, "POST", "/v1/chat/completions", NULL, 0,
+                                "{\"q\":1}", 7),
               NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     ASSERT_EQ(r->status, 200);
@@ -728,7 +731,7 @@ static void test_wire_chunked_sse(void)
     char body[512];
     size_t total = 0;
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n < 0)
             break;
         if (n == 0) {
@@ -765,14 +768,14 @@ static void test_wire_chunk_extension(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     char buf[256];
     char body[256];
     size_t total = 0;
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         memcpy(body + total, buf, (size_t)n);
@@ -811,9 +814,9 @@ static void test_wire_response_headers_and_trailers(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "POST", "/v1/chat/completions", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_request(c, "POST", "/v1/chat/completions", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
 
     /* A head header is readable right after the head, case-insensitively
@@ -826,7 +829,7 @@ static void test_wire_response_headers_and_trailers(void)
     /* Drain the body to its framing end: the trailers land. */
     char buf[256];
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
     }
@@ -855,20 +858,20 @@ static void test_wire_http_error_status(void)
     pthread_create(&th, NULL, server_thread, &sc);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/missing", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_request(c, "GET", "/missing", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     ASSERT_EQ(r->status, 404);
 
     char buf[256];
     memset(buf, 0, sizeof(buf)); /* read returns bytes, not a C string */
-    long n = nm_read_body(c, buf, sizeof(buf));
+    long n = test_conn_read_body(c, buf, sizeof(buf));
     ASSERT_EQ(n, 21);
     ASSERT_STR_EQ(buf, "{\"error\":\"not found\"}");
     /* Next read: complete. */
-    ASSERT_EQ(nm_read_body(c, buf, sizeof(buf)), 0);
+    ASSERT_EQ(test_conn_read_body(c, buf, sizeof(buf)), 0);
     nm_connection_close(c);
     pthread_join(th, NULL);
     close(sc.fd);
@@ -882,7 +885,7 @@ static void test_wire_refused(void)
     ASSERT_TRUE(fd >= 0);
     close(fd);
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("127.0.0.1", port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_SOCKET);
     /* Always-set contract: the failure names the target. */
@@ -897,8 +900,8 @@ static void test_wire_refused(void)
 static void test_wire_connect_error_detail_always_set(void)
 {
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("nonexistent.invalid", 1,
-                                 NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("nonexistent.invalid", 1,
+                                        NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NULL(c);
     ASSERT_TRUE(ci.status != NM_TRANSPORT_OK);
     ASSERT_TRUE(ci.detail[0] != '\0'); /* always-set contract */
@@ -960,14 +963,13 @@ static void test_wire_nonblocking_read_would_block(void)
 
     NmConnectInfo ci;
     NmConnection *c =
-        nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+        test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
 
     /* Event-driven contract: send the request, don't wait for the
      * response head — it arrives through nm_read_body steps. */
-    ASSERT_EQ(nm_request_send(c, "GET", "/", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_send(c, "GET", "/", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
-    ASSERT_EQ(nm_connection_set_nonblocking(c), NM_TRANSPORT_OK);
 
     char buf[64];
     long n = nm_read_body(c, buf, sizeof(buf));
@@ -1029,12 +1031,11 @@ static void test_wire_nonblocking_head_resume(void)
 
     NmConnectInfo ci;
     NmConnection *c =
-        nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+        test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request_send(c, "POST", "/v1/chat/completions", NULL, 0,
-                              "{}", 2),
+    ASSERT_EQ(test_conn_send(c, "POST", "/v1/chat/completions", NULL, 0,
+                             "{}", 2),
               NM_TRANSPORT_OK);
-    ASSERT_EQ(nm_connection_set_nonblocking(c), NM_TRANSPORT_OK);
 
     /* First read: WOULD_BLOCK (head bytes incomplete; the partial
      * head must be retained, nothing dropped). */
@@ -1139,9 +1140,10 @@ static void test_async_connect_interest_and_phases(void)
     NmConnection *c =
         nm_connect_async("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
+    ASSERT_EQ((int)nm_connection_phase(c), (int)NM_CONN_CONNECTING);
 
     /* Interest while connecting: WRITE on a live fd. */
-    NmSource i = nm_connection_interest(c);
+    NmSource i = nm_connection_source(c);
     ASSERT_TRUE(i.handle >= 0);
     ASSERT_TRUE(i.flags & NM_INTEREST_WRITE);
 
@@ -1150,7 +1152,7 @@ static void test_async_connect_interest_and_phases(void)
     ASSERT_EQ(nm_request_queue(c, "GET", "/", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
     for (int spin = 0; spin < 200; spin++) {
-        i = nm_connection_interest(c);
+        i = nm_connection_source(c);
         if (i.flags == 0)
             break;
         wait_interest(i.handle, i.flags, 20);
@@ -1161,7 +1163,8 @@ static void test_async_connect_interest_and_phases(void)
         }
     }
     /* Fully on the wire: interest is now READ-only. */
-    i = nm_connection_interest(c);
+    ASSERT_EQ((int)nm_connection_phase(c), (int)NM_CONN_READING);
+    i = nm_connection_source(c);
     ASSERT_EQ(i.flags, (unsigned)NM_INTEREST_READ);
     ASSERT_TRUE(i.handle >= 0);
 
@@ -1204,7 +1207,7 @@ static void test_async_connect_refused_step_errors(void)
         return;
     }
 
-    NmSource i = nm_connection_interest(c);
+    NmSource i = nm_connection_source(c);
     ASSERT_TRUE(i.handle >= 0);
     /* Wait for the failure to land, then step until it surfaces.
      * Spurious wakeups are part of the contract; a bounded
@@ -1215,7 +1218,7 @@ static void test_async_connect_refused_step_errors(void)
      * only breaks on a final verdict. */
     NmTransportStatus s = NM_TRANSPORT_OK;
     for (int spin = 0; spin < 100; spin++) {
-        i = nm_connection_interest(c);
+        i = nm_connection_source(c);
         if (i.flags == 0)
             break; /* IDLE: never happens for a refused connect */
         wait_interest(i.handle, i.flags, 100);
@@ -1292,17 +1295,17 @@ static void test_async_send_partial_resume(void)
      * request lands (the server drains exactly the full request)
      * and the response arrives intact. */
     for (int spin = 0; spin < 500; spin++) {
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         if (i.flags == 0)
             break;
         wait_interest(i.handle, i.flags, 20);
         NmTransportStatus s = nm_connection_step(c);
         ASSERT_TRUE(s == NM_TRANSPORT_OK || s == NM_TRANSPORT_PENDING);
-        if (s == NM_TRANSPORT_OK && (nm_connection_interest(c).flags ==
+        if (s == NM_TRANSPORT_OK && (nm_connection_source(c).flags ==
                                      (unsigned)NM_INTEREST_READ))
             break;
     }
-    ASSERT_EQ(nm_connection_interest(c).flags,
+    ASSERT_EQ(nm_connection_source(c).flags,
               (unsigned)NM_INTEREST_READ);
 
     /* Response body. */
@@ -1404,9 +1407,9 @@ static void test_wire_long_request_line_and_header(void)
     NmRequestHeader h = { "X-Long", hval, 0 };
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("127.0.0.1", cc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", cc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", path, &h, 1, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", path, &h, 1, NULL, 0), NM_TRANSPORT_OK);
     ASSERT_EQ(nm_response(c)->status, 200);
     nm_connection_close(c);
     pthread_join(th, NULL);
@@ -1479,10 +1482,10 @@ static int seed_walk_listener(int *port)
  * open until the server has it. Returns 0 on a clean "hello". */
 static int walk_exchange(NmConnection *c)
 {
-    if (nm_request(c, "GET", "/", NULL, 0, NULL, 0) != NM_TRANSPORT_OK)
+    if (test_conn_request(c, "GET", "/", NULL, 0, NULL, 0) != NM_TRANSPORT_OK)
         return -1;
     char buf[64];
-    long n = nm_read_body(c, buf, sizeof(buf));
+    long n = test_conn_read_body(c, buf, sizeof(buf));
     if (n != 5)
         return -1;
     buf[n] = '\0';
@@ -1537,44 +1540,8 @@ static int no_extra_connection(int lfd)
     return 0; /* a second peer was dialled */
 }
 
-static void test_blocking_connect_walks_to_reachable_address(void)
-{
-    int port = 0;
-    int lfd = seed_walk_listener(&port);
-    ASSERT_TRUE(lfd >= 0);
-
-    struct ServerCase sc = { CANNED_OK, 0, port, lfd };
-    sc.len = strlen(sc.response);
-    pthread_t th;
-    pthread_create(&th, NULL, one_shot_server, &sc);
-
-    NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", port, NM_TRANSPORT_PLAIN, &ci);
-    ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
-    const NmResponse *r = nm_response(c);
-    ASSERT_EQ(r->status, 200);
-
-    char buf[64];
-    long n = nm_read_body(c, buf, sizeof(buf));
-    ASSERT_EQ(n, 5L);
-    buf[n] = '\0';
-    ASSERT_STR_EQ(buf, "hello");
-
-    /* A successful connect clears the process-global failure notice. */
-    ASSERT_NULL(nm_connection_connect_error());
-    /* And the walk dialled exactly once: a second dial (the
-     * re-arm-after-success bug) leaves a connection stranded in the
-     * backlog, which is what a non-blocking accept here finds. */
-    ASSERT_TRUE(no_extra_connection(lfd));
-
-    nm_connection_close(c);
-    pthread_join(th, NULL);
-    close(sc.fd);
-}
-
-/* Same walk through the async seam: the phase machine steps over the
- * dead address and completes on the live one. */
+/* The walk through the phase machine: steps over the dead address and
+ * completes on the live one. */
 static void test_async_connect_walks_to_reachable_address(void)
 {
     int port = 0;
@@ -1595,7 +1562,7 @@ static void test_async_connect_walks_to_reachable_address(void)
 
     NmTransportStatus s = NM_TRANSPORT_OK;
     for (int spin = 0; spin < 400; spin++) {
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         if (i.flags == 0)
             break;
         wait_interest(i.handle, i.flags, 20);
@@ -1603,7 +1570,7 @@ static void test_async_connect_walks_to_reachable_address(void)
         if (s != NM_TRANSPORT_OK && s != NM_TRANSPORT_PENDING)
             break;
         if (s == NM_TRANSPORT_OK &&
-            nm_connection_interest(c).flags == (unsigned)NM_INTEREST_READ)
+            nm_connection_source(c).flags == (unsigned)NM_INTEREST_READ)
             break;
     }
     ASSERT_TRUE(s == NM_TRANSPORT_OK || s == NM_TRANSPORT_PENDING);
@@ -1611,7 +1578,7 @@ static void test_async_connect_walks_to_reachable_address(void)
     char buf[64];
     size_t got = 0;
     for (int spin = 0; spin < 400 && got < 5; spin++) {
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         long n = nm_read_body(c, buf + got, sizeof(buf) - got);
         if (n == NM_READ_WOULD_BLOCK) {
             wait_interest(i.handle, NM_INTEREST_READ, 20);
@@ -1622,6 +1589,13 @@ static void test_async_connect_walks_to_reachable_address(void)
     }
     buf[got] = '\0';
     ASSERT_STR_EQ(buf, "hello");
+
+    /* A successful connect clears the process-global failure notice. */
+    ASSERT_NULL(nm_connection_connect_error());
+    /* And the walk dialled exactly once: a second dial (the
+     * re-arm-after-success bug) leaves a connection stranded in the
+     * backlog, which is what a non-blocking accept here finds. */
+    ASSERT_TRUE(no_extra_connection(lfd));
 
     nm_connection_close(c);
     pthread_join(th, NULL);
@@ -1645,7 +1619,7 @@ static void test_connect_budget_bounds_a_black_hole(void)
 
     time_t t0 = time(NULL);
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("192.0.2.1", 9, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("192.0.2.1", 9, NM_TRANSPORT_PLAIN, &ci);
     time_t dt = time(NULL) - t0;
     knobs_clear_timeout();
 
@@ -1709,7 +1683,7 @@ static void test_connect_walk_notice_reports_the_next_address(void)
     /* Blocking connect: the walk runs inline, the notice fires from
      * inside it. */
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
 
     nm_transport_set_connect_notice(NULL, NULL);
@@ -1761,7 +1735,7 @@ static void test_async_black_hole_reports_a_deadline(void)
 
     /* Still CONNECTING (write interest only), and the seam reports the
      * attempt's remaining budget as a positive deadline. */
-    NmSource i = nm_connection_interest(c);
+    NmSource i = nm_connection_source(c);
     ASSERT_TRUE(i.flags & NM_INTEREST_WRITE);
     int ms = nm_connection_wait_ms(c);
     ASSERT_TRUE(ms >= 0 && ms <= 50);
@@ -1847,7 +1821,7 @@ static void test_family_skip_prefers_the_unlatched_family(void)
     nm_transport_set_connect_notice(test_notice_cb, NULL);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
     nm_transport_set_connect_notice(NULL, NULL);
     ASSERT_NOT_NULL(c);
     /* Nothing was abandoned: attempt 0 was the un-latched (listener's)
@@ -1888,7 +1862,7 @@ static void test_family_skip_never_makes_a_name_unreachable(void)
     nm_transport_set_connect_notice(test_notice_cb, NULL);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
     nm_transport_set_connect_notice(NULL, NULL);
     ASSERT_NOT_NULL(c);
     /* The fallback: the PREFERRED (un-latched) address was dialled first
@@ -1933,7 +1907,7 @@ static void test_family_skip_policy_off_is_inert(void)
     nm_transport_set_connect_notice(test_notice_cb, NULL);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", sc.port, NM_TRANSPORT_PLAIN, &ci);
     nm_transport_set_connect_notice(NULL, NULL);
     ASSERT_NOT_NULL(c);
     /* The policy is off, so the latch did not move anything: the
@@ -1969,7 +1943,7 @@ static void test_family_skip_names_itself_in_the_failure(void)
         return;
     }
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", dead, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", dead, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_SOCKET);
     ASSERT_TRUE(strstr(ci.detail, "skipped family") != NULL);
@@ -2027,6 +2001,52 @@ static int connect_loopback(int port)
  * timeout, -1 nothing to wait on. The budget really passes on a timeout
  * (a caller re-checks its deadline on that answer, so a "timeout" that
  * returns immediately would spin the pump). */
+/* The shared blocking pump's two waiting shapes: a due-now deadline
+ * (wait_ms == 0) steps back-to-back with no wait at all; a positive
+ * wait with no source to wait on sleeps the poll cadence and steps
+ * again (an unsignalled state change is only observable by a step).
+ * after_wait runs once per wait, never for a due-now step. */
+typedef struct
+{
+    int steps;
+    int after;
+    int wait_ms;
+} DriveProbe;
+
+static int drive_probe_step(void *vp)
+{
+    DriveProbe *p = vp;
+    p->steps++;
+    return p->steps < 3;
+}
+
+static int drive_probe_wait_ms(const void *vp)
+{
+    return ((const DriveProbe *)vp)->wait_ms;
+}
+
+static void drive_probe_after(void *vp)
+{
+    ((DriveProbe *)vp)->after++;
+}
+
+static void test_drive_run_wait_shapes(void)
+{
+    DriveProbe due = { 0, 0, 0 };
+    NmDrive drive = { &due, drive_probe_step, NULL, drive_probe_wait_ms,
+                      drive_probe_after };
+    nm_drive_run(&drive);
+    ASSERT_EQ(due.steps, 3);
+    ASSERT_EQ(due.after, 0); /* due now: no wait, no after_wait */
+
+    DriveProbe poll = { 0, 0, 1 };
+    NmDrive pdrive = { &poll, drive_probe_step, NULL, drive_probe_wait_ms,
+                       drive_probe_after };
+    nm_drive_run(&pdrive);
+    ASSERT_EQ(poll.steps, 3);
+    ASSERT_EQ(poll.after, 2); /* one polled wait between each step */
+}
+
 static void test_source_wait_any_readiness(void)
 {
     int port = 0;
@@ -2092,9 +2112,9 @@ static void ce_assert_refused(const char *response, const char *needle)
     ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0),
               NM_TRANSPORT_ERR_PROTOCOL);
     const char *err = nm_connection_last_error(c);
     ASSERT_TRUE(strstr(err, needle) != NULL);
@@ -2149,16 +2169,16 @@ static void test_ce_identity_passes_through(void)
     ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
 
     char buf[256];
     long total = 0;
     char body[64];
     body[0] = '\0';
     for (;;) {
-        long n = nm_read_body(c, buf, sizeof(buf));
+        long n = test_conn_read_body(c, buf, sizeof(buf));
         if (n <= 0)
             break;
         memcpy(body + total, buf, n);
@@ -2190,12 +2210,12 @@ static void test_ce_204_carries_no_claim(void)
     ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
 
     char buf[16];
-    ASSERT_EQ(nm_read_body(c, buf, sizeof(buf)), 0);
+    ASSERT_EQ(test_conn_read_body(c, buf, sizeof(buf)), 0);
 
     nm_connection_close(c);
     pthread_join(th, NULL);
@@ -2271,7 +2291,7 @@ static long gz_read_all(NmConnection *c, char *body, size_t cap)
     long got = 0;
     char step[37]; /* deliberately small: exercises the multi-step path */
     for (;;) {
-        long k = nm_read_body(c, step, sizeof(step));
+        long k = test_conn_read_body(c, step, sizeof(step));
         if (k < 0)
             return -1;
         if (k == 0)
@@ -2307,9 +2327,9 @@ static void test_gz_request_asks_and_decodes(void)
     ASSERT_EQ(pthread_create(&th, NULL, gz_server_thread, &gc), 0);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/gz", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/gz", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     ASSERT_EQ(nm_response(c)->status, 200);
 
     static char body[8192];
@@ -2363,9 +2383,9 @@ static void test_gz_chunked_decodes(void)
     ASSERT_EQ(pthread_create(&th, NULL, gz_server_thread, &gc), 0);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    ASSERT_EQ(nm_request(c, "GET", "/gzc", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+    ASSERT_EQ(test_conn_request(c, "GET", "/gzc", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
     ASSERT_TRUE(nm_response(c)->chunked);
 
     static char body[8192];
@@ -2466,7 +2486,6 @@ int main(int argc, char *argv[])
     RUN_TEST(test_async_connect_refused_step_errors);
     RUN_TEST(test_async_send_partial_resume);
     RUN_TEST(test_wire_long_request_line_and_header);
-    RUN_TEST(test_blocking_connect_walks_to_reachable_address);
     RUN_TEST(test_async_connect_walks_to_reachable_address);
     RUN_TEST(test_connect_budget_bounds_a_black_hole);
     RUN_TEST(test_connect_walk_notice_reports_the_next_address);
@@ -2475,6 +2494,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_family_skip_never_makes_a_name_unreachable);
     RUN_TEST(test_family_skip_policy_off_is_inert);
     RUN_TEST(test_family_skip_names_itself_in_the_failure);
+    RUN_TEST(test_drive_run_wait_shapes);
     RUN_TEST(test_source_wait_any_readiness);
     RUN_TEST(test_ce_unknown_encoding_is_refused_by_name);
     RUN_TEST(test_ce_list_is_refused_by_name);

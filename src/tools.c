@@ -15,6 +15,7 @@
 #include "tools.h"
 
 #include "tools_internal.h"
+#include "drive.h" /* the blocking drive of the async seam */
 
 struct NmToolset
 {
@@ -79,10 +80,47 @@ const NmTool *nm_toolset_find(const NmToolset *ts, const char *name)
     return NULL;
 }
 
+/* The blocking drive of a tool call (nm_drive_run's callbacks over the
+ * same begin/step/source/wait_ms/end seam the agent drives). */
+typedef struct
+{
+    const NmTool *tool;
+    NmToolExec *exec;
+    NmToolResult result;
+} NmToolBlocking;
+
+static int tool_blocking_step(void *vp)
+{
+    NmToolBlocking *b = vp;
+    NmToolResult r = { 0 };
+    NmToolStatus st = b->tool->step(b->exec, &r);
+    if (st == NM_TOOL_RUNNING)
+        return 1;
+    b->result = r;
+    return 0;
+}
+
+static size_t tool_blocking_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const NmToolBlocking *b = vp;
+    if (!cap || !b->tool->source)
+        return 0;
+    NmSource src = nm_source_none();
+    if (!b->tool->source(b->exec, &src) || src.handle < 0 || !src.flags)
+        return 0;
+    out[0] = src;
+    return 1;
+}
+
+static int tool_blocking_wait_ms(const void *vp)
+{
+    const NmToolBlocking *b = vp;
+    return b->tool->wait_ms ? b->tool->wait_ms(b->exec) : -1;
+}
+
 NmToolResult nm_toolset_execute(const NmToolset *ts, const char *name,
                                 const char *args_json, const NmToolCtx *ctx)
 {
-    (void)args_json;
     const NmTool *t = nm_toolset_find(ts, name);
     if (!t) {
         /* A refusal, in the one refusal shape (the unknown-tool
@@ -91,7 +129,18 @@ NmToolResult nm_toolset_execute(const NmToolset *ts, const char *name,
         snprintf(msg, sizeof(msg), "unknown tool: %s", name ? name : "(null)");
         return nm_tool_result_error(msg);
     }
-    return t->execute(t, args_json, ctx);
+    if (!t->begin || !t->step)
+        return nm_tool_result_error("tool has no executor");
+    NmToolExec *e = t->begin(t, args_json ? args_json : "{}", ctx);
+    if (!e)
+        return nm_tool_result_error("tool: could not start the call");
+    NmToolBlocking b = { t, e, { 0 } };
+    NmDrive drive = { &b, tool_blocking_step, tool_blocking_fill,
+                      tool_blocking_wait_ms, NULL };
+    nm_drive_run(&drive);
+    if (t->end)
+        t->end(e);
+    return b.result;
 }
 
 /* The refusal shape (tools.h): the message IS the status line, and

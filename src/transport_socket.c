@@ -1,7 +1,7 @@
 /* transport_socket.c - Winsock/BSD socket layer + HTTP/1.1 framing
  *
  * Portable across Linux/macOS/Windows: the only platform seams are
- * nm_socket_connect (WSAStartup on Windows, getaddrinfo everywhere)
+ * nm_socket_connect_async (WSAStartup on Windows, getaddrinfo everywhere)
  * and nm_socket_shutdown (closesocket vs close). HTTP/1.1 + chunked
  * decoding is written by hand — no regex, character-level parsing
  * (mudlark principle).
@@ -156,7 +156,7 @@ static int socket_init(void)
 #endif
 
 /* The ONE place a TCP socket is opened: the per-fd platform options
- * ride here, so no later call site (the blocking dial, the walk's
+ * ride here, so no later call site (the walk's
  * per-attempt arm, the async connect) can forget them. On BSD/macOS
  * that option is what keeps a write into a closed peer from raising
  * SIGPIPE inside a TLS backend's own write() — see sigpipe.h. The
@@ -195,8 +195,7 @@ static int nm_socket_open(int fam)
     return fd;
 }
 
-/* Allocate + fill a connection around an existing fd (shared by the
- * blocking and async connect paths). */
+/* Allocate + fill a connection around an existing fd (the connect path). */
 static long g_conn_seq; /* wire-tap correlation ids: monotonic, never reused */
 
 static NmConnection *nm_socket_conn_new(int fd, const char *host, int port)
@@ -232,57 +231,6 @@ static NmConnection *nm_socket_conn_new(int fd, const char *host, int port)
     return conn;
 }
 
-NmConnection *nm_socket_connect(const char *host, int port,
-                                NmConnectInfo *info)
-{
-    if (info) {
-        info->status = NM_TRANSPORT_OK;
-        info->detail[0] = '\0';
-    }
-    if (socket_init() != 0) {
-        if (info) {
-            info->status = NM_TRANSPORT_ERR_SOCKET;
-            snprintf(info->detail, sizeof(info->detail),
-                     "WSAStartup failed");
-        }
-        return NULL;
-    }
-
-    int fd = nm_socket_open(AF_INET);
-    if (fd < 0) {
-        if (info) {
-            info->status = NM_TRANSPORT_ERR_SOCKET;
-            snprintf(info->detail, sizeof(info->detail),
-                     "socket: %s", nm_sock_errstr());
-        }
-        return NULL;
-    }
-    NmConnection *conn = nm_socket_conn_new(fd, host, port);
-    if (!conn) {
-        if (info) {
-            info->status = NM_TRANSPORT_ERR_NOMEM;
-            snprintf(info->detail, sizeof(info->detail), "out of memory");
-        }
-        return NULL;
-    }
-
-    /* Bounded address walk (see the header's nm_connect contract):
-     * resolve, dial each address with the per-attempt budget, move on
-     * when one is black-holed. */
-    if (nm_socket_connect_blocking(conn) != 0) {
-        if (info) {
-            info->status = NM_TRANSPORT_ERR_SOCKET;
-            snprintf(info->detail, sizeof(info->detail), "%s",
-                     nm_connection_last_error(conn));
-        }
-        nm_connection_set_connect_error(nm_connection_last_error(conn));
-        nm_connection_close(conn);
-        return NULL;
-    }
-    nm_connection_set_connect_error(NULL);
-    return conn;
-}
-
 /* Flip a socket non-blocking (portable). */
 static int socket_set_nonblocking(int fd)
 {
@@ -294,21 +242,6 @@ static int socket_set_nonblocking(int fd)
     if (fl < 0)
         return -1;
     return fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 ? -1 : 0;
-#endif
-}
-
-/* Flip a socket back to blocking (portable; the TLS handshake path
- * needs it — see nm_connection_tls_handshake). */
-int nm_socket_set_blocking(int fd)
-{
-#ifdef _WIN32
-    u_long mode = 0;
-    return ioctlsocket(fd, FIONBIO, &mode) == 0 ? 0 : -1;
-#else
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0)
-        return -1;
-    return fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) < 0 ? -1 : 0;
 #endif
 }
 
@@ -765,72 +698,6 @@ int nm_socket_connect_walk(NmConnection *conn)
     }
 }
 
-/* The blocking connect: ONE walk implementation, a second drive.
- *
- * The address walk itself lives in nm_socket_connect_walk (the async
- * phase machine's step) and is where "arm each attempt exactly once"
- * is enforced. This drive resolves + arms attempt 0, then pumps that
- * same step, waiting on the current attempt's socket for its
- * remaining budget between pumps. The old hand-rolled blocking walk
- * re-armed at the top of its loop *and* inside walk_next, so a
- * successful attempt was closed and re-dialled: the peer accepted the
- * first connection and saw EOF when it closed, while the re-dial sat
- * unaccepted in the backlog looking connected (every Ubuntu run of
- * test_wire hung on it — Ubuntu resolves localhost ::1-first, so the
- * walk advanced; the dev box resolves v4-first and never walked).
- * Sharing the step makes that shape unrepresentable.
- *
- * Used by nm_connect; nm_request's send/read are blocking, so the
- * winner is flipped back to blocking before returning. */
-int nm_socket_connect_blocking(NmConnection *conn)
-{
-    if (nm_socket_resolve_addrs(conn, conn->tls_host, conn->port) != 0)
-        return -1;
-    /* Arm the first attempt; the step takes it from here. */
-    nm_socket_arm_attempt(conn, conn->conn_addr_idx);
-    for (;;) {
-        int w = nm_socket_connect_walk(conn);
-        if (w < 0)
-            return -1; /* walk_fail already stamped the reason */
-        if (w == 1) {
-            if (conn->fd >= 0) {
-                nm_socket_set_blocking(conn->fd);
-                conn->nonblocking = 0;
-            }
-            return 0;
-        }
-        /* In flight: wait for writability, but never past the current
-         * attempt's budget. A spent budget is deliberately NOT slept
-         * on — the next step's own budget test advances the address,
-         * so this cannot spin. */
-        int left = (int)((double)nm_connection_connect_timeout_ms() -
-                         (nm_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0);
-        if (left > 0)
-            nm_socket_wait_writable_budget(conn, left);
-    }
-}
-
-/* Wait for writability (connect completion) or the remaining budget,
- * whichever comes first — the blocking walk's wait. A failed attempt
- * is writable-or-exceptional; nm_socket_connect_probe reads the
- * verdict after this returns. */
-void nm_socket_wait_writable_budget(NmConnection *conn, int ms)
-{
-    if (!conn || conn->fd < 0 || ms <= 0)
-        return;
-    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
-    fd_set w, e;
-    FD_ZERO(&w);
-    FD_ZERO(&e);
-    FD_SET(conn->fd, &w);
-#ifdef _WIN32
-    FD_SET(conn->fd, &e);
-    select(0, NULL, &w, &e, &tv);
-#else
-    select(conn->fd + 1, NULL, &w, NULL, &tv);
-#endif
-}
-
 /* Wait for readiness in one direction with a deadline — the TLS
  * handshake's wait (the backends run on a non-blocking fd, so the
  * handshake's own loop is what turns "no bytes yet" into a budget).
@@ -878,7 +745,6 @@ int nm_socket_wait_ready_ms(int fd, int for_write, int ms)
  * closes on it taps "connect"). */
 static int begin_dial(NmConnection *conn)
 {
-    conn->nonblocking = 1;
     conn->addr_len = 0; /* the walk's "attempt in flight" flag */
     if (nm_socket_resolve_addrs(conn, conn->tls_host, conn->port) != 0)
         return -1;
@@ -1026,23 +892,6 @@ int nm_socket_connect_probe(NmConnection *conn)
 #endif
 }
 
-/* Poll a plain fd for writability (blocking pump helper for
- * nm_socket_request_send on a non-blocking socket). Bounded spin. */
-void nm_socket_wait_writable(int fd)
-{
-    if (fd < 0)
-        return;
-    struct timeval tv = { 0, 10 * 1000 };
-    fd_set w;
-    FD_ZERO(&w);
-    FD_SET(fd, &w);
-#ifdef _WIN32
-    select(1, NULL, &w, NULL, &tv);
-#else
-    select(fd + 1, NULL, &w, NULL, &tv);
-#endif
-}
-
 /* ---------------------------------------------------------------- */
 /* Request serialization                                             */
 /* ---------------------------------------------------------------- */
@@ -1121,7 +970,7 @@ enum
 };
 
 static int parse_head(NmConnection *conn);
-static int head_pump(NmConnection *conn, int blocking);
+static int head_pump(NmConnection *conn);
 static int conn_redial(NmConnection *conn, const char *reason);
 
 /* Reset response state for a new exchange (called once the request
@@ -1174,7 +1023,7 @@ static void reset_response_state(NmConnection *conn)
  * state and the send offset reset, and the dial begins again — the
  * retained req_buf (the request bytes, already serialized) drains
  * after the connect and handshake. Callers see only a would-block and
- * a changed nm_connection_interest; every step calls
+ * a changed nm_connection_source; every step calls
  * nm_connection_step first.
  *
  * The OLD id gets ONE error line, stage "redial", naming both ids
@@ -1356,12 +1205,10 @@ NmTransportStatus nm_socket_step_send(NmConnection *conn)
             return NM_TRANSPORT_PENDING;
         if (!conn->tls_ctx) {
 #ifdef _WIN32
-            if (conn->nonblocking &&
-                WSAGetLastError() == WSAEWOULDBLOCK)
+            if (WSAGetLastError() == WSAEWOULDBLOCK)
                 return NM_TRANSPORT_PENDING;
 #else
-            if (conn->nonblocking &&
-                (errno == EAGAIN || errno == EWOULDBLOCK))
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
                 return NM_TRANSPORT_PENDING;
 #endif
         }
@@ -1382,101 +1229,6 @@ NmTransportStatus nm_socket_step_send(NmConnection *conn)
         return NM_TRANSPORT_ERR_SEND;
     }
     conn->phase = NM_CONN_READING;
-    return NM_TRANSPORT_OK;
-}
-
-/* Legacy blocking send (nm_request_send contract: the request bytes
- * are on the wire before returning). Implemented as queue + drain
- * pump — one implementation, two drives. */
-NmTransportStatus nm_socket_request_send(NmConnection *conn, const char *method,
-                                         const char *path,
-                                         const NmRequestHeader *headers,
-                                         size_t n_headers, const char *body,
-                                         size_t body_len)
-{
-    NmTransportStatus rs = nm_socket_request_queue(conn, method, path, headers,
-                                                   n_headers, body, body_len);
-    if (rs != NM_TRANSPORT_OK)
-        return rs;
-    if (conn->phase == NM_CONN_CONNECTING)
-        return NM_TRANSPORT_ERR_PROTOCOL; /* queue only; step the connect */
-    /* Blocking drain: loop until the whole buffer is on the wire. */
-    for (;;) {
-        rs = nm_socket_step_send(conn);
-        if (rs == NM_TRANSPORT_OK)
-            return NM_TRANSPORT_OK;
-        if (rs != NM_TRANSPORT_PENDING)
-            return rs;
-        /* Plain blocking connections never PENDING; a non-blocking
-         * socket mid-request (set by an earlier async round) would
-         * spin — poll for writability instead of hot-looping. */
-        nm_socket_wait_writable(conn->fd);
-    }
-}
-
-NmTransportStatus nm_socket_request(NmConnection *conn, const char *method,
-                                    const char *path,
-                                    const NmRequestHeader *headers,
-                                    size_t n_headers, const char *body,
-                                    size_t body_len)
-{
-    /* Blocking wrapper: send, then pump the resumable head parser
-     * until the response head is complete — nm_request's contract
-     * (transport.h): the caller may inspect nm_response() as soon as
-     * nm_request returns OK. */
-    NmTransportStatus rs =
-        nm_socket_request_send(conn, method, path, headers, n_headers, body,
-                               body_len);
-    if (rs != NM_TRANSPORT_OK)
-        return rs;
-    /* The blocking drive: a would-block is a closed peer (there is no
-     * "later"), which head_pump already stamps. The verdicts it can
-     * return instead of 1 — malformed head, oversized head, peer gone
-     * before the head completed — are the same ERR_* the loop used to
-     * produce, carried on conn->err. */
-    if (head_pump(conn, 1) != 1)
-        return conn->err;
-    return NM_TRANSPORT_OK;
-}
-
-NmTransportStatus nm_socket_set_recv_timeout(NmConnection *conn,
-                                             int seconds)
-{
-    if (!conn || conn->fd < 0)
-        return NM_TRANSPORT_ERR_SOCKET;
-    /* SO_RCVTIMEO works for both plain and TLS reads (TLS I/O rides
-     * the same fd) and on Winsock + POSIX alike — the one bounded-
-     * blocking knob that needs no per-OS file. */
-#ifdef _WIN32
-    DWORD ms = (DWORD)seconds * 1000;
-    if (seconds == 0)
-        ms = 0;
-    if (setsockopt(conn->fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms,
-                   sizeof(ms)) != 0)
-        return NM_TRANSPORT_ERR_SOCKET;
-#else
-    struct timeval tv;
-    tv.tv_sec = seconds;
-    tv.tv_usec = 0;
-    if (setsockopt(conn->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0)
-        return NM_TRANSPORT_ERR_SOCKET;
-#endif
-    return NM_TRANSPORT_OK;
-}
-
-NmTransportStatus nm_socket_set_nonblocking(NmConnection *conn)
-{
-    if (!conn || conn->fd < 0)
-        return NM_TRANSPORT_ERR_SOCKET;
-    /* TLS too: the backends report would-block out of their record
-     * layer, so the body stream is event-driven for TLS exactly as
-     * for a plain socket — the live spinner and Ctrl+C are honored
-     * between SSE events instead of hanging the loop inside a
-     * blocking SSL_read. One body with the walk's own setter above:
-     * the mode cannot disagree between the two. */
-    if (socket_set_nonblocking(conn->fd) != 0)
-        return NM_TRANSPORT_ERR_SOCKET;
-    conn->nonblocking = 1;
     return NM_TRANSPORT_OK;
 }
 
@@ -1854,17 +1606,14 @@ static int parse_head(NmConnection *conn)
 /* One head pump: parse what the scratch holds; when the head is
  * incomplete, pull more bytes and resume. The ONE owner of the
  * head-scan loop and its three verdicts (malformed head, oversized
- * head, peer gone before the head completed) — nm_socket_request's
- * blocking drive and nm_socket_read_body's resumable step are the two
- * callers, so neither can drift from the other's strings. `blocking`
- * is the drive's shape: on a blocking fd a would-block answer is not
- * a wait signal (there is no "later") — it falls into the same
- * closed-peer verdict the EOF takes.
+ * head, peer gone before the head completed) — nm_socket_head_step and
+ * nm_socket_read_body are the two callers, so neither can drift from the
+ * other's strings.
  *
  * Returns: 1 the head is parsed (body bytes left in scratch); 0 the
  * socket would block (resume on the next call); -1 failure (err +
  * err_detail stamped, the wire-tap error fired). */
-static int head_pump(NmConnection *conn, int blocking)
+static int head_pump(NmConnection *conn)
 {
     for (;;) {
         int r = parse_head(conn);
@@ -1890,16 +1639,13 @@ static int head_pump(NmConnection *conn, int blocking)
         }
         long n = nm_conn_read(conn, conn->scratch + conn->scratch_len,
                               sizeof(conn->scratch) - conn->scratch_len);
-        if (n == NM_READ_WOULD_BLOCK && !blocking) {
+        if (n == NM_READ_WOULD_BLOCK) {
             /* Head incomplete, no bytes pending. The partial head
              * stays in scratch; resume on the next call. */
             return 0;
         }
         if (n <= 0) {
-            const char *why = n == 0 ? "EOF"
-                                     : (n == NM_READ_WOULD_BLOCK
-                                            ? "would-block"
-                                            : nm_sock_errstr());
+            const char *why = n == 0 ? "EOF" : nm_sock_errstr();
             /* The redial first: a REUSED connection that died before a
              * response byte is repaired here, not reported. */
             int rd = conn_redial(conn, why);
@@ -1917,6 +1663,32 @@ static int head_pump(NmConnection *conn, int blocking)
         conn->scratch_len += (size_t)n;
         conn->redial_ok = 0; /* a response byte landed: failures are final */
     }
+}
+
+/* The head-only step: parse the response head WITHOUT consuming body
+ * bytes (bytes that arrived with the head stay pending for nm_read_body).
+ * Returns OK once parsed (nm_response is valid), PENDING while more bytes
+ * are needed, or ERR_* (reason on the connection). */
+NmTransportStatus nm_socket_head_step(NmConnection *conn)
+{
+    if (!conn)
+        return NM_TRANSPORT_ERR_PROTOCOL;
+    if (conn->body_started)
+        return NM_TRANSPORT_OK;
+    if (conn->phase != NM_CONN_READING) {
+        conn->err = NM_TRANSPORT_ERR_PROTOCOL;
+        conn_set_err_detail(conn,
+                            "read_head before the request is on the wire");
+        conn_tap_error(conn);
+        return NM_TRANSPORT_ERR_PROTOCOL;
+    }
+    int hp = head_pump(conn);
+    if (hp == 1)
+        return NM_TRANSPORT_OK;
+    if (hp == 0)
+        return NM_TRANSPORT_PENDING;
+    return conn->err != NM_TRANSPORT_OK ? conn->err
+                                        : NM_TRANSPORT_ERR_PROTOCOL;
 }
 
 /* Has the body reached a real FRAMING end? The reuse verdict's core:
@@ -1956,7 +1728,7 @@ long nm_socket_read_body(NmConnection *conn, char *buf, size_t buf_len)
 
     /* -------- head -------- */
     if (!conn->body_started) {
-        int hp = head_pump(conn, 0);
+        int hp = head_pump(conn);
         if (hp < 0)
             return -1; /* err + detail stamped, tapped */
         if (hp == 0)
@@ -2276,12 +2048,10 @@ long nm_conn_read(NmConnection *conn, char *buf, size_t len)
     } while (n < 0 && errno == EINTR);
 
 #ifdef _WIN32
-    if (n < 0 && conn->nonblocking &&
-        (WSAGetLastError() == WSAEWOULDBLOCK))
+    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)
         return NM_READ_WOULD_BLOCK;
 #else
-    if (n < 0 && conn->nonblocking &&
-        (errno == EAGAIN || errno == EWOULDBLOCK))
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
         return NM_READ_WOULD_BLOCK;
 #endif
     return n;

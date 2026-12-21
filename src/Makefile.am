@@ -64,6 +64,7 @@ EXTRA_DIST = \
     json.h \
     nevermore.h \
     clock.h \
+    drive.h \
     highlight.h \
     image.h \
     image_bytes.h \

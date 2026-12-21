@@ -201,7 +201,7 @@ static NmChatResult oc_chat_round(NmTsServer *s, const NmOpenaiEndpoint *ep,
         st = nm_openai_chat_step(h, &res);
         if (st != NM_CHAT_PENDING)
             break;
-        NmSource src = nm_openai_stream_source(h);
+        NmSource src = nm_openai_chat_source(h);
         if (src.handle >= 0 && src.flags) {
             if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
                 fprintf(stderr,
@@ -1246,7 +1246,7 @@ static void test_chat_step_traffic_counts_comment_bytes(void)
             st = q;
             break;
         }
-        NmSource src = nm_openai_stream_source(h);
+        NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
         if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
             fprintf(stderr,
@@ -1318,7 +1318,7 @@ static void test_chat_step_pending_between_events(void)
             saw_pending = 1;
         if (st != NM_CHAT_PENDING)
             break;
-        NmSource src = nm_openai_stream_source(h);
+        NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
         if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
             fprintf(stderr,
@@ -1331,7 +1331,7 @@ static void test_chat_step_pending_between_events(void)
     ASSERT_STR_EQ(cap.text, "Hello again!");
 
     /* fd accessor must be closed/-1 after the stream completes. */
-    ASSERT_EQ(nm_openai_stream_fd(h), -1);
+    ASSERT_EQ(nm_openai_chat_source(h).handle, -1);
     nm_openai_chat_end(h);
     nm_ts_stop(s);
 }
@@ -1393,7 +1393,7 @@ static void test_chat_step_drains_everything_available(void)
     NmChatResult err = { 0 };
     NmChatStream *h = nm_openai_chat_begin(&ep, &req, &err);
     ASSERT_NOT_NULL(h);
-    int fd = nm_openai_stream_fd(h);
+    int fd = (int)nm_openai_chat_source(h).handle;
     ASSERT_TRUE(fd >= 0);
 
     /* Drive the connect/send phases only: the round holds its reply,
@@ -1402,7 +1402,7 @@ static void test_chat_step_drains_everything_available(void)
     while (nm_ts_requests(s) == 0) {
         NmChatStatus st = nm_openai_chat_step(h, &result);
         ASSERT_EQ(st, NM_CHAT_PENDING);
-        NmSource src = nm_openai_stream_source(h);
+        NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
         nm_ts_wait(s, src.handle, src.flags, 5000);
     }
@@ -1510,11 +1510,10 @@ static void test_chat_step_whole_response_in_first_read_delivers_tools(void)
         st = nm_openai_chat_step(h, &result);
         if (st != NM_CHAT_PENDING)
             break;
-        int fd = nm_openai_stream_fd(h);
-        unsigned interest = nm_openai_stream_interest(h);
-        if (fd < 0 || !interest)
+        NmSource src = nm_openai_chat_source(h);
+        if (src.handle < 0 || !src.flags)
             break; /* torn down mid-step */
-        nm_ts_wait(s, fd, interest, 5000);
+        nm_ts_wait(s, (int)src.handle, src.flags, 5000);
     }
     ASSERT_EQ(st, NM_CHAT_OK);
     ASSERT_EQ(result.status, NM_CHAT_OK);
@@ -1525,7 +1524,7 @@ static void test_chat_step_whole_response_in_first_read_delivers_tools(void)
     ASSERT_STR_EQ(cap.tool_calls[0].name, "edit_file");
     ASSERT_STR_EQ(cap.tool_calls[0].args_json, "{}");
     /* And the stream must be complete: fd gone, handle teardown-safe. */
-    ASSERT_EQ(nm_openai_stream_fd(h), -1);
+    ASSERT_EQ(nm_openai_chat_source(h).handle, -1);
 
     nm_tool_calls_free(cap.tool_calls, cap.n_tool_calls);
     nm_openai_chat_end(h);
@@ -2188,6 +2187,51 @@ static void test_catalog_fetch_carries_extra_headers(void)
     /* And with no extras the fetch is byte-for-byte the old behavior. */
 }
 
+/* A send stuck behind a closed peer window is bounded by the fetch's
+ * own window: the peer here is a listening socket that is never
+ * accepted and never reads, so the request's 8 MiB body fills the
+ * socket and send buffers and SENDING pends. wait_ms must report a
+ * deadline (the response window re-armed on the send phase), never -1
+ * — a stalled send with no wake must not hang the event loop. The
+ * connect budget is smaller, so a value above it is the fetch window. */
+#define FETCH_STALL_BODY      (8u * 1024u * 1024u)
+#define FETCH_STALL_WINDOW_MS 5000
+static void test_fetch_send_phase_reports_a_deadline(void)
+{
+    int port = 0;
+    int lfd = test_bind_loopback(8, &port);
+    ASSERT_TRUE(lfd >= 0);
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
+    char *body = malloc(FETCH_STALL_BODY + 1);
+    ASSERT_NOT_NULL(body);
+    memset(body, 'x', FETCH_STALL_BODY);
+    body[FETCH_STALL_BODY] = '\0';
+    NmFetchStream *f =
+        nm_fetch_begin(base, "POST", "/big", NULL, NULL, NULL, 0, body);
+    free(body);
+    ASSERT_NOT_NULL(f);
+    int bounded = 0;
+    for (int i = 0; i < 500 && !bounded; i++) {
+        NmCatalogStatus st = nm_fetch_step(f);
+        if (st != NM_CATALOG_PENDING)
+            break;
+        int w = nm_fetch_wait_ms(f);
+        if (w > NM_CONNECT_ATTEMPT_MS && w <= FETCH_STALL_WINDOW_MS) {
+            bounded = 1; /* SENDING: the fetch window is armed */
+            break;
+        }
+        NmSource src = nm_fetch_source(f);
+        if (src.handle >= 0 && src.flags)
+            nm_source_wait_any(&src, 1, 20);
+        else
+            break;
+    }
+    ASSERT_TRUE(bounded);
+    nm_fetch_end(f);
+    close(lfd);
+}
+
 /* The catalog DOCUMENT fetch: the keep set decides what is BUILT (the
  * model catalog document is 5.9 MB and 230 providers, two of them
  * ours), and the request carries no credentials — the document is
@@ -2811,6 +2855,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_extra_headers_ordered_between_auth_and_ua);
     RUN_TEST(test_extra_headers_empty_value_is_skipped);
     RUN_TEST(test_extra_headers_null_changes_nothing);
+    RUN_TEST(test_fetch_send_phase_reports_a_deadline);
     RUN_TEST(test_catalog_fetch_carries_extra_headers);
     RUN_TEST(test_document_fetch_keeps_only_the_named_members);
     RUN_TEST(test_extra_headers_redaction_marker);

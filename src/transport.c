@@ -21,12 +21,18 @@
 #include "transport_internal.h"
 
 #include "inflate.h" /* the decoder nm_read_body drives when armed */
+#include "drive.h"   /* the blocking pump over nm_source_wait_any */
 
 #ifdef _WIN32
-#include <winsock2.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h> /* must precede windows.h */
 #include <ws2tcpip.h>
+#include <windows.h> /* Sleep */
 #else
 #include <errno.h>
+#include <time.h> /* nanosleep */
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -358,10 +364,9 @@ static void conn_fail(NmConnection *conn, const char *stage,
 /* ---------------------------------------------------------------- */
 
 /* ONE handshake attempt — the whole handshake state machine, and the one
- * place that decides a step may do. Both drives come through here (the
- * event loop's nm_connection_step and the blocking pump
- * nm_connection_tls_handshake), so "one attempt per step" has one author
- * and neither drive can acquire a wait of its own.
+ * place that decides a step may do. nm_connection_step comes through
+ * here, so "one attempt per step" has one author and the step cannot
+ * acquire a wait of its own.
  *
  * It owns three things the four backends used to own four copies of: the
  * budget verdict (nm_handshake_left + the one
@@ -417,10 +422,9 @@ static NmTransportStatus conn_handshake_step(NmConnection *conn)
         return NM_TRANSPORT_ERR_TLS;
     }
 
-    /* Done. A queued request drains in the SAME step chain — what the
-     * connect completion did before the handshake had a phase of its
-     * own. (The blocking drive never has one queued: its callers queue
-     * after nm_connect; the async path always does.) */
+    /* Done: the connection is usable, the connect event is on the wire
+     * log, and a queued request drains in the SAME step chain. */
+    nm_wire_tap_connect(conn, conn->tls_host, conn->port, NM_TRANSPORT_TLS);
     conn->hs_want_write = 0;
     conn->phase = conn->req_len > 0 ? NM_CONN_SENDING : NM_CONN_IDLE;
     if (conn->phase == NM_CONN_SENDING)
@@ -444,48 +448,6 @@ static int tls_backend_guard(NmTransportMode mode, NmConnectInfo *info)
     }
     nm_wire_tap_error(NULL, "tls", info ? info->detail : "");
     return 1;
-}
-
-NmConnection *nm_connect(const char *host, int port, NmTransportMode mode,
-                         NmConnectInfo *info)
-{
-    if (tls_backend_guard(mode, info))
-        return NULL;
-    /* Socket connect implemented in transport_socket.c (Winsock/BSD). */
-    NmConnection *conn = nm_socket_connect(host, port, info);
-    if (!conn) {
-        /* Pre-connection failure: no conn exists to correlate to, so
-         * the error line carries no xchg. The socket
-         * layer stamped the process-global reason; surface it on the
-         * tap too (info may be NULL on the catalog-fetch paths). */
-        nm_wire_tap_error(NULL, "connect",
-                          info && info->detail[0]
-                              ? info->detail
-                              : (nm_connection_connect_error()
-                                     ? nm_connection_connect_error()
-                                     : ""));
-        return NULL;
-    }
-    if (mode == NM_TRANSPORT_TLS) {
-        conn->tls = nm_tls_backend();
-        /* The blocking drive of the step machine the event loop drives:
-         * it waits (against the handshake budget) exactly where the async
-         * path would return PENDING. The failure text is the connection's
-         * (one author, and the wire tap already carries it), so this only
-         * has to move it into the caller's info. */
-        if (nm_connection_tls_handshake(conn, host) != NM_TRANSPORT_OK) {
-            const char *d = nm_connection_last_error(conn);
-            if (info) {
-                info->status = NM_TRANSPORT_ERR_TLS;
-                snprintf(info->detail, sizeof(info->detail), "%s",
-                         *d ? d : "TLS handshake failed");
-            }
-            nm_connection_close(conn);
-            return NULL;
-        }
-    }
-    nm_wire_tap_connect(conn, host, port, mode);
-    return conn;
 }
 
 NmConnection *nm_connect_async(const char *host, int port,
@@ -513,7 +475,12 @@ const char *nm_connection_last_error(const NmConnection *conn)
     return conn ? conn->err_detail : "";
 }
 
-NmSource nm_connection_interest(NmConnection *conn)
+NmConnPhase nm_connection_phase(const NmConnection *conn)
+{
+    return conn ? (NmConnPhase)conn->phase : NM_CONN_IDLE;
+}
+
+NmSource nm_connection_source(NmConnection *conn)
 {
     /* A connection's handle is always a socket: a descriptor on
      * POSIX, a Windows SOCKET (which WSAEventSelect binds). */
@@ -545,7 +512,7 @@ NmSource nm_connection_interest(NmConnection *conn)
     case NM_CONN_IDLE:
     default:
         /* READING with a request on the wire: wait for the response.
-         * IDLE after nm_connect (blocking) with no request queued:
+         * IDLE after the connect completed with no request queued:
          * nothing to wait for — READ would busy-loop on EOF. */
         i.flags = conn->phase == NM_CONN_READING ? NM_INTEREST_READ : 0;
         if (i.flags == 0)
@@ -553,87 +520,6 @@ NmSource nm_connection_interest(NmConnection *conn)
         break;
     }
     return i;
-}
-
-/* The BLOCKING drive of the handshake step machine: the event loop's
- * nm_connection_step is the other one, and this is that machine with the
- * wait moved inside. The two drives exist because the same states have to
- * serve a loop that owns its waits (the TUI) and a one-shot caller that
- * does not (the ask path, a catalog fetch); one implementation means the
- * blocking path cannot drift into a second handshake.
- *
- * The fd is flipped non-blocking (best effort) for the drive, because a
- * step must never sit inside recv(): the wait between attempts is the
- * budget's (nm_socket_wait_ready_ms, ms <= 0 = no deadline — the
- * `handshake_timeout = off` spelling) and nothing else's. The mode the
- * caller had is restored on the way out; a Windows socket subscribed with
- * WSAEventSelect refuses the flip back and is already non-blocking, which
- * is why the restore is best-effort.
- *
- * A connection with no queued request (which is every caller of this:
- * nm_request queues after nm_connect) comes out IDLE; a handshake already
- * done is a no-op. */
-NmTransportStatus nm_connection_tls_handshake(NmConnection *conn,
-                                              const char *host)
-{
-    if (!conn || !conn->tls)
-        return conn ? NM_TRANSPORT_OK : NM_TRANSPORT_ERR_SOCKET;
-    if (conn->phase != NM_CONN_HANDSHAKE && conn->tls_ctx)
-        return NM_TRANSPORT_OK; /* already handshaken */
-
-    int owner_blocking = !conn->nonblocking;
-    if (owner_blocking)
-        nm_socket_set_nonblocking(conn); /* sets conn->nonblocking */
-    conn->phase = NM_CONN_HANDSHAKE;
-    conn->hs_t0 = nm_monotonic_seconds();
-    conn->hs_want_write = 0;
-
-    /* The phase is the state: the step leaves it on completion or failure
-     * (which is also how a step that chained the queued request's first
-     * drain is recognised as done), and the loop condition reads that
-     * instead of trying to interpret one status for two things. */
-    int failed = 0;
-    while (conn->phase == NM_CONN_HANDSHAKE) {
-        NmTransportStatus s = conn_handshake_step(conn);
-        if (s != NM_TRANSPORT_PENDING && s != NM_TRANSPORT_OK) {
-            failed = 1; /* ERR_TLS: the reason is on the connection */
-            break;
-        }
-        if (conn->phase != NM_CONN_HANDSHAKE)
-            break; /* done (possibly with a queued request's first drain) */
-        /* Still handshaking: the attempt wants the fd, and hs_want_write
-         * is the direction it asked for. */
-        int left = nm_handshake_left(conn->hs_t0,
-                                     nm_connection_handshake_timeout_ms());
-        if (left < 0)
-            continue; /* spent between the step and here: the step names it */
-        if (!nm_socket_wait_ready_ms(conn->fd, conn->hs_want_write, left)) {
-            /* The wait was bounded by the budget, so "did the budget run
-             * out, or did the socket fail?" is a sub-millisecond rounding
-             * question at this point — the answer the old per-backend
-             * loops gave, and the reason a spent budget must keep its one
-             * spelling: with a budget set, re-check through the step (its
-             * nm_handshake_left test is the authority; a genuine expiry
-             * fails there with nm_handshake_timeout_reason). With `off`
-             * (left == 0, an indefinite wait) only a socket-layer failure
-             * can have ended it. */
-            if (nm_connection_handshake_timeout_ms() > 0)
-                continue;
-            conn_fail(conn, "tls", NM_TRANSPORT_ERR_TLS,
-                      "TLS handshake with %s failed: %s",
-                      host ? host : conn->tls_host,
-                      "connection failed during the TLS handshake");
-            conn->phase = NM_CONN_IDLE;
-            failed = 1;
-            break;
-        }
-    }
-
-    if (owner_blocking) {
-        nm_socket_set_blocking(conn->fd);
-        conn->nonblocking = 0;
-    }
-    return failed ? NM_TRANSPORT_ERR_TLS : NM_TRANSPORT_OK;
 }
 
 NmTransportStatus nm_connection_step(NmConnection *conn)
@@ -678,6 +564,8 @@ NmTransportStatus nm_connection_step(NmConnection *conn)
             conn->hs_want_write = 0;
             return conn_handshake_step(conn);
         }
+        nm_wire_tap_connect(conn, conn->tls_host, conn->port,
+                            NM_TRANSPORT_PLAIN);
         conn->phase = conn->req_len > 0 ? NM_CONN_SENDING : NM_CONN_IDLE;
         if (conn->phase == NM_CONN_SENDING)
             return nm_socket_step_send(conn);
@@ -685,7 +573,7 @@ NmTransportStatus nm_connection_step(NmConnection *conn)
     }
     case NM_CONN_HANDSHAKE:
         /* ONE attempt (see conn_handshake_step): PENDING means the loop
-         * waits on the interest nm_connection_interest now declares, and
+         * waits on the interest nm_connection_source now declares, and
          * nm_connection_wait_ms hands it the budget as a deadline. */
         return conn_handshake_step(conn);
     case NM_CONN_SENDING:
@@ -733,8 +621,7 @@ typedef struct NmPoolSlot
 static NmPoolSlot g_pool[NM_POOL_SLOTS];
 
 /* The key: the connection's own fields, so no key strings are stored
- * or compared beyond them (mode is the TLS pointer's presence — a
- * blocking connection never reaches the pool, and an async TLS
+ * or compared beyond them (mode is the TLS pointer's presence — a TLS
  * connection carries its backend from acquire time). */
 static int pool_key_matches(const NmConnection *c, const char *host, int port,
                             NmTransportMode mode)
@@ -794,11 +681,7 @@ void nm_connection_release(NmConnection *conn)
 {
     if (!conn)
         return;
-    /* The blocking transport stays out of the pool by construction:
-     * its connections are born blocking and a shelve would hand a
-     * step-driven caller a socket that blocks. */
-    if (conn->nonblocking && nm_connection_keepalive_on() &&
-        nm_connection_reusable(conn)) {
+    if (nm_connection_keepalive_on() && nm_connection_reusable(conn)) {
         int same = -1, free_slot = -1, oldest = 0;
         for (int i = 0; i < NM_POOL_SLOTS; i++) {
             if (!g_pool[i].conn) {
@@ -902,12 +785,11 @@ NmTransportStatus nm_request_queue(NmConnection *conn, const char *method,
      * it (`no response for 10000 ms`) — the first request after every
      * tool phase, i.e. the first one on a reused connection. POSIX's
      * level-triggered poll masked it: a writable socket is ready at
-     * once. The blocking drive has always worked this way
-     * (nm_socket_request_send is queue + drain); this is the same rule
-     * for the step drive, so `PENDING` from here means exactly what it
-     * means elsewhere: a real would-block (room is a genuine event), or
-     * a stale-reuse redial in flight. A fresh dial is not drained: its
-     * phase is CONNECTING/HANDSHAKE and the step machine owns it. */
+     * once. This is the rule for the step drive, so `PENDING` from here
+     * means exactly what it means elsewhere: a real would-block (room is
+     * a genuine event), or a stale-reuse redial in flight. A fresh dial
+     * is not drained: its phase is CONNECTING/HANDSHAKE and the step
+     * machine owns it. */
     if (conn->phase == NM_CONN_SENDING)
         st = nm_connection_step(conn);
     return st;
@@ -933,30 +815,6 @@ void nm_connection_close(NmConnection *conn)
     free(conn->req_buf);
     nm_inflate_free(conn->gz);
     free(conn);
-}
-
-NmTransportStatus nm_connection_set_recv_timeout(NmConnection *conn,
-                                                 int seconds)
-{
-    return nm_socket_set_recv_timeout(conn, seconds);
-}
-
-NmTransportStatus nm_request(NmConnection *conn, const char *method,
-                             const char *path, const NmRequestHeader *headers,
-                             size_t n_headers, const char *body, size_t body_len)
-{
-    return nm_socket_request(conn, method, path, headers, n_headers, body,
-                             body_len);
-}
-
-NmTransportStatus nm_request_send(NmConnection *conn, const char *method,
-                                  const char *path,
-                                  const NmRequestHeader *headers,
-                                  size_t n_headers, const char *body,
-                                  size_t body_len)
-{
-    return nm_socket_request_send(conn, method, path, headers, n_headers,
-                                  body, body_len);
 }
 
 const NmResponse *nm_response(NmConnection *conn)
@@ -1080,9 +938,9 @@ long nm_read_body(NmConnection *conn, char *buf, size_t buf_len)
     return n;
 }
 
-NmTransportStatus nm_connection_set_nonblocking(NmConnection *conn)
+NmTransportStatus nm_connection_read_head(NmConnection *conn)
 {
-    return nm_socket_set_nonblocking(conn);
+    return nm_socket_head_step(conn);
 }
 
 int nm_connection_fd(NmConnection *conn)
@@ -1121,25 +979,35 @@ int nm_socket_source_kind(void)
 static int wait_sockets_w32(const NmSource *const *set, size_t n,
                             int timeout_ms)
 {
-    fd_set r, w;
+    fd_set r, w, e;
     FD_ZERO(&r);
     FD_ZERO(&w);
-    int any = 0;
+    FD_ZERO(&e);
+    int has_r = 0, has_w = 0;
     for (size_t i = 0; i < n; i++) {
         if (set[i]->handle < 0 || set[i]->flags == 0)
             continue;
-        if (set[i]->flags & NM_INTEREST_READ)
+        if (set[i]->flags & NM_INTEREST_READ) {
             FD_SET((SOCKET)set[i]->handle, &r);
-        if (set[i]->flags & NM_INTEREST_WRITE)
+            has_r = 1;
+        }
+        if (set[i]->flags & NM_INTEREST_WRITE) {
             FD_SET((SOCKET)set[i]->handle, &w);
-        any = 1;
+            /* A failed non-blocking connect is signalled in
+             * EXCEPT_FD on Winsock, not in the write set: a refused /
+             * black-holed connect would otherwise wait for the budget
+             * instead of waking the step that names the failure. */
+            FD_SET((SOCKET)set[i]->handle, &e);
+            has_w = 1;
+        }
     }
-    if (!any)
+    if (!has_r && !has_w)
         return -1;
     struct timeval tv;
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
-    int rc = select(0, &r, &w, NULL, &tv);
+    int rc = select(0, has_r ? &r : NULL, has_w ? &w : NULL,
+                    has_w ? &e : NULL, &tv);
     if (rc > 0)
         return 0;
     if (rc == 0)
@@ -1215,35 +1083,93 @@ int nm_source_wait_any(const NmSource *set, size_t n, int timeout_ms)
 #else
     /* POSIX: every kind is a pollable descriptor, so the set is native
      * and the wait is exact (the pool is 32 sources, far under
-     * FD_SETSIZE). */
-    fd_set r, w;
-    FD_ZERO(&r);
-    FD_ZERO(&w);
-    int maxfd = -1;
-    int any = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (set[i].handle < 0 || set[i].flags == 0)
-            continue;
-        int fd = (int)set[i].handle;
-        if (set[i].flags & NM_INTEREST_READ)
-            FD_SET(fd, &r);
-        if (set[i].flags & NM_INTEREST_WRITE)
-            FD_SET(fd, &w);
-        if (fd > maxfd)
-            maxfd = fd;
-        any = 1;
+     * FD_SETSIZE). The sets and the timeout are rebuilt on every EINTR
+     * retry: select(2) leaves both in an unspecified state when a
+     * signal interrupts it, so reusing them could drop a descriptor or
+     * shorten the budget. */
+    double end = nm_monotonic_seconds() + (double)timeout_ms / 1000.0;
+    for (;;) {
+        fd_set r, w;
+        FD_ZERO(&r);
+        FD_ZERO(&w);
+        int maxfd = -1;
+        int any = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (set[i].handle < 0 || set[i].flags == 0)
+                continue;
+            int fd = (int)set[i].handle;
+            if (set[i].flags & NM_INTEREST_READ)
+                FD_SET(fd, &r);
+            if (set[i].flags & NM_INTEREST_WRITE)
+                FD_SET(fd, &w);
+            if (fd > maxfd)
+                maxfd = fd;
+            any = 1;
+        }
+        if (!any)
+            return -1;
+        int left = nm_until_ms(end);
+        struct timeval tv;
+        tv.tv_sec = left / 1000;
+        tv.tv_usec = (left % 1000) * 1000;
+        int rc = select(maxfd + 1, &r, &w, NULL, &tv);
+        if (rc > 0)
+            return 0;
+        if (rc == 0)
+            return 1;
+        if (errno != EINTR)
+            return -1;
+        if (nm_until_ms(end) == 0)
+            return 1; /* the budget ran out while the signal landed */
     }
-    if (!any)
-        return -1;
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    int rc;
-    do {
-        rc = select(maxfd + 1, &r, &w, NULL, &tv);
-    } while (rc < 0 && errno == EINTR); /* a SIGWINCH lands mid-wait */
-    if (rc > 0)
-        return 0;
-    return rc == 0 ? 1 : -1;
 #endif
+}
+
+/* Nothing to wait on: handle -1, no interest. The kind is irrelevant
+ * with no handle (nacre and nm_source_wait_any both skip the entry). */
+NmSource nm_source_none(void)
+{
+    NmSource s = { -1, 0, NM_SRC_FD };
+    return s;
+}
+
+static void drive_sleep_ms(int ms)
+{
+    if (ms <= 0)
+        return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+
+void nm_drive_run(const NmDrive *d)
+{
+    if (!d || !d->step)
+        return;
+    for (;;) {
+        if (!d->step(d->ctx))
+            return;
+        int wait = d->wait_ms ? d->wait_ms(d->ctx) : -1;
+        if (wait == 0)
+            continue; /* due now: step again */
+        NmSource set[NM_DRIVE_WAIT_SOURCES];
+        size_t n = 0;
+        if (d->fill)
+            n = d->fill(d->ctx, set, NM_DRIVE_WAIT_SOURCES);
+        if (n > 0) {
+            int to = wait > 0 ? wait : NM_DRIVE_IDLE_CAP_MS;
+            if (to > NM_DRIVE_IDLE_CAP_MS)
+                to = NM_DRIVE_IDLE_CAP_MS;
+            nm_source_wait_any(set, n, to);
+        } else {
+            int ms = wait > 0 && wait < NM_DRIVE_POLL_MS ? wait
+                                                         : NM_DRIVE_POLL_MS;
+            drive_sleep_ms(ms);
+        }
+        if (d->after_wait)
+            d->after_wait(d->ctx);
+    }
 }

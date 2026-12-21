@@ -1319,7 +1319,7 @@ NmCatalogStatus nm_credits_fetch_step(NmProviderId id)
 
 NmSource nm_credits_fetch_source(NmProviderId id)
 {
-    NmSource none = { -1, 0, NM_SRC_FD };
+    NmSource none = nm_source_none();
     if ((int)id < 0 || id >= NM_PROVIDER_COUNT)
         return none;
     NmCreditsFetchState *st = &g_fetch[id];

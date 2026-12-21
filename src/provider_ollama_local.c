@@ -38,10 +38,9 @@ const struct NmProvider nm_ollama_local_provider = {
     NULL, /* no authinfo machine: the daemon is keyless */
     nm_openaicompat_chat_begin,
     nm_openai_chat_step,
-    nm_openai_stream_fd,
-    nm_openai_stream_interest,
-    nm_openai_stream_wait_ms,
-    nm_openai_stream_finishing,
+    nm_openai_chat_source,
+    nm_openai_chat_wait_ms,
+    nm_openai_chat_finishing,
     nm_openai_chat_end,
     nm_ollama_models,
     nm_ollama_models_cached,

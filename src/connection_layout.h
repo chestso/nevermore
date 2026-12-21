@@ -34,27 +34,9 @@ struct NmInflate;
 #include <winsock2.h>
 #endif
 
-/* Connection phase (the async connect/send state machine, N1):
- *
- *   IDLE        connected (blocking nm_connect) or async-connect
- *               completed, no request queued
- *   CONNECTING  nm_connect_async: non-blocking connect() in flight
- *   HANDSHAKE   TLS only: the connect is done and the handshake is in
- *               flight, one attempt per step (the backend reports the
- *               direction it needs; the loop waits, the budget comes
- *               from nm_connection_wait_ms)
- *   SENDING     request serialized into the owned buffer, draining
- *   READING     request fully on the wire; response head + body
- *               (today's machinery, already resumable)
- */
-enum
-{
-    NM_CONN_IDLE = 0,
-    NM_CONN_CONNECTING,
-    NM_CONN_HANDSHAKE,
-    NM_CONN_SENDING,
-    NM_CONN_READING
-};
+/* Connection phase: NmConnPhase is the public enum (transport.h); the
+ * connection's `phase` field is one of its values (IDLE -> CONNECTING ->
+ * HANDSHAKE -> SENDING -> READING, see nm_connection_step). */
 
 /* How many addresses of one hostname the connect walk will hold. A
  * name resolving to more than this is walked up to the cap (the tail
@@ -129,7 +111,6 @@ struct NmConnection
                             value to the TLS backend (SNI/cert name
                             mismatch = handshake failure). */
     int body_started;   /* response head fully parsed */
-    int nonblocking;    /* 1 = socket flipped non-blocking (read phase) */
     int phase;          /* NM_CONN_* — see the enum above */
 
     /* Connect walk (the bounded address walk, see nm_socket_connect in
@@ -139,9 +120,8 @@ struct NmConnection
      * dead IPv6 address on an IPv4-only network costs a second instead
      * of the OS's two-minute timeout. addr_len is the current
      * attempt's sockaddr length and doubles as the "connect in
-     * progress / completion probe target" flag the async step reads
-     * (0 = not connecting: connect resolved or never started). The
-     * blocking path walks the same list inline. */
+     * progress / completion probe target" flag the step reads (0 = not
+     * connecting: connect resolved or never started). */
     struct sockaddr_storage conn_addrs[NM_CONNECT_MAX_ADDRS];
     unsigned conn_addr_lens[NM_CONNECT_MAX_ADDRS];
     int conn_n_addrs;
@@ -175,7 +155,7 @@ struct NmConnection
      * asked for — the interest the loop waits on. Both are the
      * connection's, not a backend's: the deadline has one author
      * (nm_handshake_left over hs_t0) and the interest one reader
-     * (nm_connection_interest). */
+     * (nm_connection_source). */
     double hs_t0;
     int hs_want_write;
 

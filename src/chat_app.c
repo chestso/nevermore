@@ -2534,7 +2534,7 @@ typedef char nm_proc_source_budget_fits
  * contract: a duplicated handle across slots is undefined).  Each entry
  * carries its kind, so the loop knows how to wait (a socket via
  * WSAEventSelect, a job's event via WaitForMultipleObjects). */
-size_t nm_chat_app_interest(NmChatApp *app, NmSource *out, size_t cap)
+size_t nm_chat_app_sources(NmChatApp *app, NmSource *out, size_t cap)
 {
     if (!app || !out || cap == 0)
         return 0;
@@ -2544,7 +2544,7 @@ size_t nm_chat_app_interest(NmChatApp *app, NmSource *out, size_t cap)
     if (agent.handle >= 0 && agent.flags) {
         out[n++] = agent;
     }
-    NmSource cat = nm_source_fd(app->catalog_src);
+    NmSource cat = nm_source_io(app->catalog_src);
     if (n < cap && cat.handle >= 0 && cat.flags)
         out[n++] = cat;
     if (n < cap && app->provider &&
@@ -2554,12 +2554,12 @@ size_t nm_chat_app_interest(NmChatApp *app, NmSource *out, size_t cap)
             out[n++] = cr;
     }
     /* The job tail comes from the process registry's ONE enumeration
-     * (nm_proc_interest), skipping the agent's own handle — an active
+     * (nm_proc_sources), skipping the agent's own handle — an active
      * exec_command's handle IS its job's handle, and a duplicated
      * handle across slots is undefined (a Windows wait set refuses
      * duplicates outright). */
     if (n < cap)
-        n += nm_proc_interest(out + n, cap - n, agent.handle);
+        n += nm_proc_sources(out + n, cap - n, agent.handle);
     return n;
 }
 
@@ -2575,9 +2575,9 @@ void nm_chat_app_external_ready(NmChatApp *app, intptr_t handle,
     if (!app)
         return;
     /* The fetches first: each owns its own slot in the wait set
-     * (nm_chat_app_interest), so no handle is shared with the agent's. */
+     * (nm_chat_app_sources), so no handle is shared with the agent's. */
     if (app->catalog_src &&
-        handle == nm_source_fd(app->catalog_src).handle) {
+        handle == nm_source_io(app->catalog_src).handle) {
         catalog_step(app);
         return;
     }
@@ -2641,6 +2641,13 @@ void nm_chat_app_step(NmChatApp *app)
         st = nm_agent_state(app->agent);
         if (st != NM_AGENT_STREAMING && st != NM_AGENT_RUNNING_TOOL)
             return;
+        /* No source but a deadline ahead (a job whose handle retired, a
+         * deadline-only drive): the tick is the wake, not a back-to-back
+         * step. Only a step that is due NOW (nm_agent_wait_ms == 0)
+         * loops here — that is how a finished call's next call starts in
+         * the same dispatch. */
+        if (nm_agent_wait_ms(app->agent) != 0)
+            return;
     }
 }
 
@@ -2694,7 +2701,7 @@ static int credits_due(const NmChatApp *app, double *due)
  * next_ms is the time until the entry wants to run (-1 never, 0 now);
  * an entry runs when its next_ms reaches 0 and re-arms itself in fire.
  * Nothing is polled: a fetch is woken by its socket
- * (nm_chat_app_interest) or by its own deadline here, never by a fixed
+ * (nm_chat_app_sources) or by its own deadline here, never by a fixed
  * cadence. nm_chat_app_tick_ms is the minimum over the table,
  * nm_chat_app_tick runs what is due: one source of truth for both. */
 typedef struct
@@ -2708,7 +2715,7 @@ typedef struct
  * readiness-driven. */
 static int timer_agent_ms(NmChatApp *app)
 {
-    return app->agent ? nm_agent_next_timeout_ms(app->agent) : -1;
+    return app->agent ? nm_agent_wait_ms(app->agent) : -1;
 }
 
 static void timer_agent_fire(NmChatApp *app)

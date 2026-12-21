@@ -214,15 +214,15 @@ unsigned long nm_agent_image_live(const NmAgent *a);
  * or -1 when it is purely readiness-driven (idle, or a live stream/tool
  * with no pending deadline). The runtime's tick folds this into its wait
  * timeout so a silent stream or a tool-side deadline still gets stepped:
- *   - a live async tool's deadline_ms (its own clock),
- *   - the open stream's chat_stream_wait_ms (a connect attempt's
+ *   - a live async tool's wait_ms (its own clock),
+ *   - the open stream's chat_wait_ms (a connect attempt's
  *     per-address budget — a black-holed address never signals at
  *     all, so without this the walk would never advance), and
  *   - the remaining stream-inactivity budget.
  * nm_agent_step enforces all three when it is called; this only tells
  * the event loop WHEN to call it. Never a poll loop: the value is the
  * single nearest deadline, not a fixed tick. */
-int nm_agent_next_timeout_ms(const NmAgent *a);
+int nm_agent_wait_ms(const NmAgent *a);
 
 /* Reasoning echo-back: which assistant messages riding a later request
  * carry their trace as "reasoning_content" — the store's
@@ -400,7 +400,7 @@ int nm_agent_turn(NmAgent *a, const char *user_input,
  *
  *   nm_agent_start(a, input, ids, n)  append the user message (with its
  *                              images, if any), open the round-1 stream
- *                              (blocking connect+send)
+ *                              (request queued; steps drive connect/send)
  *   src = nm_agent_source(a)   the active source (object + interest +
  *                              kind), for the event loop's wait set;
  *                              handle -1 when idle

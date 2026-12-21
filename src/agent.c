@@ -30,16 +30,16 @@
 #include "session.h"
 #include "skills.h" /* the registry the menu and load_skill share */
 #include "transport.h"
+#include "drive.h" /* the blocking turn pump (nm_drive_run) */
 
-/* Blocking-turn pump (nm_agent_turn): readiness waits. */
+/* Platform headers for the agent's wait seams (winsock2.h must precede
+ * <windows.h>, which clock.h pulls in on Windows). */
 #ifdef _WIN32
 #include <winsock2.h>
-#define nm_usleep(us) Sleep((DWORD)((us) / 1000))
 #else
 #include <sys/select.h>
 #include <sys/time.h>
 #include <unistd.h>
-#define nm_usleep(us) usleep(us)
 #endif
 
 /* The one monotonic clock, for the deadline seam. Included AFTER
@@ -1060,9 +1060,11 @@ unsigned long nm_agent_image_live(const NmAgent *a)
     return n > 0 ? (unsigned long)n : 0;
 }
 
+static int stream_finishing(const NmAgent *a);
+
 /* Has a millisecond budget that started at `since` elapsed?  The ONE
  * due-ness test for the stream-inactivity deadline: both the reported
- * wait (nm_agent_next_timeout_ms's 0) and the step's enforcement call
+ * wait (nm_agent_wait_ms's 0) and the step's enforcement call
  * it, so "0 = step now" is literally true.  Testing them separately (a
  * truncated remaining-millis reading against an exact comparison) let
  * the deadline read as due up to a millisecond early, and a tick that
@@ -1073,7 +1075,7 @@ static int budget_spent(double since, int budget_ms)
            (nm_monotonic_seconds() - since) * 1000.0 >= (double)budget_ms;
 }
 
-int nm_agent_next_timeout_ms(const NmAgent *a)
+int nm_agent_wait_ms(const NmAgent *a)
 {
     if (!a)
         return -1;
@@ -1086,21 +1088,35 @@ int nm_agent_next_timeout_ms(const NmAgent *a)
         return -1;
 
     /* The <env> git stage owns the wait while the first round waits for
-     * it: the deadline, or 0 when the output stream is exhausted and the
-     * next step should reap + finish. */
+     * it. A live child whose output stream is exhausted has no handle
+     * left to announce its exit: poll it within the stage budget (a
+     * dead one finishes on the next step). */
     if (a->awaiting_env) {
         NmProc *p = a->env_job > 0 ? nm_proc_find(a->env_job) : NULL;
-        if (!p || nm_proc_handle(p) < 0)
-            return 0; /* resolved / exhausted: step now to finish */
+        if (!p)
+            return 0; /* closed under us: the step finishes gitless */
+        if (nm_proc_handle(p) < 0) {
+            if (!nm_proc_live(p))
+                return 0; /* gone: reap + finish now */
+            int left = nm_until_ms(a->env_deadline);
+            return left < NM_PROC_IDLE_POLL_MS ? left
+                                               : NM_PROC_IDLE_POLL_MS;
+        }
         return nm_until_ms(a->env_deadline);
     }
+
+    /* In the tool phase with no live exec, the next step always has
+     * work to do at once: it starts the round's next call, or (after
+     * the last one) closes the round and opens the next. */
+    if (a->state == NM_AGENT_RUNNING_TOOL && !a->exec && !a->stream)
+        return 0;
 
     int best = -1;
 
     /* A live async tool that declares a deadline (web_search's request
      * timeout, exec_command/write_stdin's job yield window). */
-    if (a->exec && a->exec_tool && a->exec_tool->deadline_ms) {
-        int t = a->exec_tool->deadline_ms(a->exec);
+    if (a->exec && a->exec_tool && a->exec_tool->wait_ms) {
+        int t = a->exec_tool->wait_ms(a->exec);
         if (t >= 0)
             best = t;
     }
@@ -1110,16 +1126,19 @@ int nm_agent_next_timeout_ms(const NmAgent *a)
      * writable, never exceptional — so an interest-only wait would
      * never step the walk and the budget would never fire; this is
      * what gives the walk its drive on the event-driven path. */
-    if (a->stream && a->provider->chat_stream_wait_ms) {
-        int t = a->provider->chat_stream_wait_ms(a->stream);
+    if (a->stream && a->provider->chat_wait_ms) {
+        int t = a->provider->chat_wait_ms(a->stream);
         if (t >= 0 && (best < 0 || t < best))
             best = t;
     }
 
     /* The stream-inactivity budget (only while a stream is open — the
-     * tool phase has no stream and uses the tool's own deadline). */
+     * tool phase has no stream and uses the tool's own deadline). It
+     * stands down while only the framing tail remains: a silence clock
+     * must not fail a turn whose answer has already rendered (the
+     * tail's own budget in chat_wait_ms ends the round). */
     int to = nm_agent_timeout_ms(a);
-    if (a->stream && to > 0) {
+    if (a->stream && to > 0 && !stream_finishing(a)) {
         int t;
         if (budget_spent(a->last_activity, to)) {
             t = 0; /* due now: the step enforces the same test */
@@ -2583,11 +2602,10 @@ static int tool_step(NmAgent *a)
             return 0;
         }
 
-        /* Start an async exec when the tool offers one. */
-        if (t && t->begin) {
-            /* args_json is NULL when the model streamed no argument
-             * deltas; every tool entry point takes a string, so give it
-             * the empty object (the synchronous path below does too). */
+        /* Start the tool's async drive. args_json is NULL when the
+         * model streamed no argument deltas; every tool entry point
+         * takes a string, so give it the empty object. */
+        if (t && t->begin && t->step) {
             NmToolExec *e = t->begin(t, tc->args_json ? tc->args_json : "{}",
                                      &a->tool_ctx);
             if (e) {
@@ -2595,10 +2613,15 @@ static int tool_step(NmAgent *a)
                 a->exec_tool = t;
                 return 0; /* drain on the next step (fd subscribed) */
             }
-            /* begin declined (bad args / spawn failure): run the
-             * synchronous execute, which reports the error. */
+            NmToolResult tres =
+                nm_tool_result_error("tool: could not start the call");
+            finish_tool_call(a, tc, &tres);
+            next_tool(a);
+            return 0;
         }
 
+        /* Unknown tool, or a tool with no async seam: the blocking drive
+         * reports the refusal in the one refusal shape. */
         NmToolResult tres =
             nm_toolset_execute(a->tools, tc->name,
                                tc->args_json ? tc->args_json : "{}",
@@ -2743,16 +2766,16 @@ int nm_agent_start(NmAgent *a, const char *user_input,
 
 /* A stream whose CONTENT is complete ([DONE] seen) owes only the
  * framing tail — the chunked terminator + trailer section, on the
- * tail budget chat_stream_finishing/chat_stream_wait_ms own. The
+ * tail budget chat_finishing/chat_wait_ms own. The
  * inactivity deadline stands down then: a silence clock must not fail
  * a turn whose answer already rendered, and the tail ends the round
  * inside its own bound (the loop's tick wakes at the deadline through
- * nm_agent_next_timeout_ms). The walk phase keeps its own budget and
+ * nm_agent_wait_ms). The walk phase keeps its own budget and
  * is NOT this: there the silence clock keeps its authority. */
-static int stream_finishing(NmAgent *a)
+static int stream_finishing(const NmAgent *a)
 {
-    return a->stream && a->provider->chat_stream_finishing &&
-           a->provider->chat_stream_finishing(a->stream);
+    return a->stream && a->provider->chat_finishing &&
+           a->provider->chat_finishing(a->stream);
 }
 
 int nm_agent_step(NmAgent *a)
@@ -2784,7 +2807,7 @@ int nm_agent_step(NmAgent *a)
      * Error the turn instead of waiting forever. Deltas reset it (via
      * round_on_delta) and so does raw traffic (a keep-alive comment:
      * NmChatResult.traffic, folded in below).
-     * nm_agent_next_timeout_ms is what tells the loop when to make
+     * nm_agent_wait_ms is what tells the loop when to make
      * this call. A stream whose content is complete (stream_finishing)
      * stands the check down: the framing tail's own budget ends the
      * round. */
@@ -2827,7 +2850,7 @@ int nm_agent_step(NmAgent *a)
  * it is waiting on a descriptor, a socket or a process job's event. */
 NmSource nm_agent_source(NmAgent *a)
 {
-    NmSource s = { -1, 0, NM_SRC_FD };
+    NmSource s = nm_source_none();
     if (!a)
         return s;
     /* The <env> git stage: the job's readiness handle while the first
@@ -2858,15 +2881,9 @@ NmSource nm_agent_source(NmAgent *a)
         s.kind = NM_SRC_FD;
         return s;
     }
-    if (!a->stream || !a->provider->chat_stream_fd ||
-        !a->provider->chat_stream_interest)
+    if (!a->stream || !a->provider->chat_source)
         return s;
-    s.handle = (intptr_t)a->provider->chat_stream_fd(a->stream);
-    s.flags = a->provider->chat_stream_interest(a->stream);
-    s.kind = nm_socket_source_kind();
-    if (s.handle < 0)
-        s.flags = 0;
-    return s;
+    return a->provider->chat_source(a->stream);
 }
 
 /* Drop (and reap) a live async tool exec. */
@@ -2928,69 +2945,70 @@ void nm_agent_cancel(NmAgent *a)
 /* Blocking turn (ask mode): start + pump                            */
 /* ---------------------------------------------------------------- */
 
-/* The ask pump's wait set: the agent's own stream/tool source plus every
- * registered job (nm_proc_interest) — the same "every job must stay
- * subscribed" rule the app's fill callback states, in blocking form. */
-#define NM_AGENT_WAIT_MAX (NM_PROC_MAX_JOBS + 1)
+/* The ask-mode blocking drive over the agent's async seam
+ * (nm_drive_run's callbacks): the pause's own source first (the stream,
+ * an async tool, the <env> stage), then every registered job — the same
+ * "every job must stay subscribed" rule the app's fill callback states.
+ * A job a live tool call is driving is already in as that call's
+ * source, so nm_proc_sources skips the handle: a duplicated handle
+ * across wait slots is undefined. */
+typedef struct
+{
+    NmAgent *agent;
+} NmAgentDrive;
+
+static int agent_drive_step(void *vp)
+{
+    NmAgentDrive *d = vp;
+    NmAgentState st = d->agent->state;
+    if (st != NM_AGENT_STREAMING && st != NM_AGENT_RUNNING_TOOL)
+        return 0;
+    if (nm_agent_step(d->agent) != 0)
+        return 0; /* fatal: the state now says ERROR */
+    st = d->agent->state;
+    return st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL;
+}
+
+static size_t agent_drive_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const NmAgentDrive *d = vp;
+    if (!cap)
+        return 0;
+    size_t n = 0;
+    NmSource own = nm_agent_source(d->agent);
+    if (own.handle >= 0 && own.flags)
+        out[n++] = own;
+    if (n < cap)
+        n += nm_proc_sources(out + n, cap - n, own.handle);
+    return n;
+}
+
+static int agent_drive_wait_ms(const void *vp)
+{
+    const NmAgentDrive *d = vp;
+    return nm_agent_wait_ms(d->agent);
+}
+
+/* Drain EVERY registered job, not just the one that woke us: a drain is
+ * a non-blocking read that returns on EAGAIN, the registry is capped,
+ * and the pump keeps no per-source dispatch table. It is also this
+ * drive's ONE reap point — an exited background child flips to not-live
+ * here instead of waiting for teardown. */
+static void agent_drive_after_wait(void *vp)
+{
+    (void)vp;
+    for (int i = 0, jobs = nm_proc_count(); i < jobs; i++)
+        nm_proc_drain(nm_proc_at(i));
+}
 
 int nm_agent_turn(NmAgent *a, const char *user_input,
                   const size_t *image_ids, size_t n_images)
 {
     if (nm_agent_start(a, user_input, image_ids, n_images) != 0)
         return -1;
-
-    /* Pump: step until the turn leaves the busy states. PENDING steps
-     * wait on the stream's CURRENT interest bits (connect/send phases
-     * wait writability, the response phase waits readability — the
-     * same bits nacre's fill callback declares), on the source the pause
-     * belongs to (the agent's stream, an async tool, the <env> stage),
-     * AND on every registered job.
-     *
-     * The wait is the deadline seam (nm_agent_next_timeout_ms), not a
-     * fixed poll: a tool with a job yield window (exec_command's
-     * silent child) or a stream-inactivity budget must be re-stepped
-     * when it comes due even though nothing is readable, and a
-     * readiness-only wait (an async tool's pipe) keeps a short poll so
-     * the loop stays live. */
-    for (;;) {
-        NmAgentState st = a->state;
-        if (st != NM_AGENT_STREAMING && st != NM_AGENT_RUNNING_TOOL)
-            break;
-
-        /* The SET: the pause's own source first (the agent's stream, an
-         * async tool, the <env> stage), then every registered job.  A
-         * job a live tool call is driving is already in here as that
-         * call's source, so nm_proc_interest skips the handle — a
-         * duplicated handle across wait slots is undefined. */
-        NmSource own = nm_agent_source(a);
-        NmSource set[NM_AGENT_WAIT_MAX];
-        size_t n = 0;
-        if (own.handle >= 0 && own.flags)
-            set[n++] = own;
-        n += nm_proc_interest(set + n, NM_AGENT_WAIT_MAX - n, own.handle);
-
-        int wait_ms = nm_agent_next_timeout_ms(a);
-        if (wait_ms < 0)
-            wait_ms = 10; /* purely readiness-driven: short poll */
-        else if (wait_ms > 1000)
-            wait_ms = 1000; /* the deadline is the bound; stay live */
-
-        if (n == 0)
-            nm_usleep(10 * 1000); /* nothing to wait on: brief */
-        else if (nm_source_wait_any(set, n, wait_ms) < 0)
-            nm_usleep(10 * 1000); /* no waitable source / wait failed */
-
-        /* Drain EVERY registered job, not just the one that woke us: a
-         * drain is a non-blocking read that returns on EAGAIN, the
-         * registry is capped at 31, and the pump keeps no per-source
-         * dispatch table.  It is also this drive's ONE reap point — an
-         * exited background child flips to not-live here instead of
-         * waiting for teardown. */
-        for (int i = 0, jobs = nm_proc_count(); i < jobs; i++)
-            nm_proc_drain(nm_proc_at(i));
-
-        if (nm_agent_step(a) != 0)
-            return -1;
-    }
+    NmAgentDrive ad = { a };
+    NmDrive drive = { &ad, agent_drive_step, agent_drive_fill,
+                      agent_drive_wait_ms, agent_drive_after_wait };
+    nm_drive_run(&drive);
     return a->state == NM_AGENT_DONE ? 0 : -1;
 }

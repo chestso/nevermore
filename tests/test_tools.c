@@ -285,7 +285,7 @@ static int drive_virtual(const NmTool *t, NmToolExec *e, NmToolResult *out,
         if (quiet && (!want_output || spoken)) {
             /* The child has said all it is going to say (or had nothing
              * to say): close the window on virtual time. */
-            int dl = t->deadline_ms ? t->deadline_ms(e) : -1;
+            int dl = t->wait_ms ? t->wait_ms(e) : -1;
             nm_test_clock_advance_ms(dl > 0 ? dl : 1);
         }
         if (wall_ms() - t0 > (long long)budget_ms)
@@ -2754,7 +2754,7 @@ static void test_tool_runner_timeout_kills_and_reports(void)
     NmSource src = { -1, 0, NM_SRC_FD };
     ASSERT_EQ(nm_tool_process_source(e, &src), 1);
     ASSERT_TRUE(src.handle >= 0);
-    ASSERT_EQ(nm_tool_process_deadline_ms(e), 100);
+    ASSERT_EQ(nm_tool_process_wait_ms(e), 100);
 
     NmToolResult r = { 0 };
     ASSERT_EQ(nm_tool_process_step(e, &r), NM_TOOL_RUNNING);
@@ -2810,12 +2810,16 @@ static void test_tool_runner_bad_frame_is_refused(void)
 static void test_tool_runner_list_dir_round_trip(void)
 {
     runner_timeout_set(NULL);
+    NmToolset *ts = nm_toolset_new();
+    ASSERT_NOT_NULL(ts);
+    nm_toolset_add(ts, &nm_tool_list_dir);
     NmToolResult r =
-        nm_tool_process_exec(&nm_tool_list_dir, "{\"path\":\".\"}", NULL);
+        nm_toolset_execute(ts, "list_dir", "{\"path\":\".\"}", NULL);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(r.output);
     ASSERT_TRUE(strstr(r.output, "Output:") != NULL);
     nm_tool_result_free(&r);
+    nm_toolset_free(ts);
 }
 
 /* ---------------------------------------------------------------- */
@@ -3656,7 +3660,7 @@ static int drive_async(const NmTool *t, NmToolExec *e, NmToolResult *out,
         NmSource src = { -1, NM_INTEREST_READ, NM_SRC_FD };
         if (t->source)
             t->source(e, &src);
-        int dl = t->deadline_ms ? t->deadline_ms(e) : -1;
+        int dl = t->wait_ms ? t->wait_ms(e) : -1;
         int slice = 5;
         if (dl >= 0 && dl < slice)
             slice = dl;
@@ -3721,8 +3725,8 @@ static NmToolResult run_command_driven(const char *cmd, int budget_ms,
     free(args);
     NmToolResult r = { 0 };
     if (e) {
-        if (declared_dl && t->deadline_ms)
-            *declared_dl = t->deadline_ms(e);
+        if (declared_dl && t->wait_ms)
+            *declared_dl = t->wait_ms(e);
         if (virtual_deadline)
             drive_virtual(t, e, &r, 15000, 0);
         else
@@ -3794,7 +3798,7 @@ static void test_run_command_lingering_child_is_stopped(void)
      * the way the tool declares the window. */
     long long t0 = wall_ms();
     while (t->step(e, &r) == NM_TOOL_RUNNING) {
-        int dl = t->deadline_ms ? t->deadline_ms(e) : -1;
+        int dl = t->wait_ms ? t->wait_ms(e) : -1;
         nm_test_clock_advance_ms(dl > 0 ? dl : 1);
         ASSERT_TRUE(wall_ms() - t0 < 10000);
     }
@@ -3848,9 +3852,9 @@ static void test_run_command_deadline_can_be_disabled(void)
     NmToolExec *e = t->begin(t, args, NULL);
     free(args);
     ASSERT_NOT_NULL(e);
-    ASSERT_NOT_NULL(t->deadline_ms);
-    ASSERT_EQ(t->deadline_ms(e), -1); /* no deadline: readiness-driven */
-    t->end(e);                        /* cancel kills the `sleep 30` */
+    ASSERT_NOT_NULL(t->wait_ms);
+    ASSERT_EQ(t->wait_ms(e), -1); /* no deadline: readiness-driven */
+    t->end(e);                    /* cancel kills the `sleep 30` */
     rc_set_budget(NULL);
     nm_toolset_free(ts);
 }
@@ -3917,7 +3921,7 @@ static void test_exec_command_yields_job_id(void)
     ASSERT_NOT_NULL(t->begin);
     ASSERT_NOT_NULL(t->step);
     ASSERT_NOT_NULL(t->source);
-    ASSERT_NOT_NULL(t->deadline_ms);
+    ASSERT_NOT_NULL(t->wait_ms);
 
     char *args = exec_args("printf 'starting\\n'; sleep 30", 400);
     NmToolExec *e = t->begin(t, args, NULL);
@@ -3928,7 +3932,7 @@ static void test_exec_command_yields_job_id(void)
     ASSERT_TRUE(t->source(e, &src));
     ASSERT_TRUE(src.handle >= 0);
     /* ...and the yield window is the declared step deadline. */
-    int dl = t->deadline_ms(e);
+    int dl = t->wait_ms(e);
     ASSERT_TRUE(dl >= 0 && dl <= 400);
     ASSERT_EQ(src.flags, NM_INTEREST_READ);
 
@@ -3951,6 +3955,60 @@ static void test_exec_command_yields_job_id(void)
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
 }
+
+#ifndef _WIN32
+/* A live job whose output stream closed (all std fds closed, the child
+ * still running) has no readiness handle left: nothing can announce its
+ * exit. The declared wait becomes a short poll cadence — not 0 (a tick
+ * spin) and not the whole yield window (an exit reported seconds
+ * late). The drive then still sees the real exit. */
+static void test_exec_retired_handle_polls_for_exit(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    const NmTool *t = nm_toolset_find(ts, "exec_command");
+    char *args = exec_args("exec 0<&- 1>&- 2>&-; sleep 0.4", 2000);
+    NmToolExec *e = t->begin(t, args, NULL);
+    free(args);
+    ASSERT_NOT_NULL(e);
+
+    NmToolResult r = { 0 };
+    long long t0 = wall_ms();
+    int polled = 0;
+    for (int i = 0; i < 400 && wall_ms() - t0 < 2000; i++) {
+        if (t->step(e, &r) != NM_TOOL_RUNNING)
+            break;
+        NmSource src = nm_source_none();
+        int have = t->source(e, &src) && src.handle >= 0;
+        if (!have) {
+            int w = t->wait_ms(e);
+            if (w >= 0 && w <= NM_PROC_IDLE_POLL_MS) {
+                polled = 1;
+                break;
+            }
+            usleep(1000);
+            continue;
+        }
+        source_ready(&src, 5);
+    }
+    ASSERT_TRUE(polled);
+
+    /* The exit still lands — the poll observes the child's exit and the
+     * step hands out its code. */
+    for (int i = 0; i < 400 && wall_ms() - t0 < 3000 && r.status == 0; i++) {
+        if (t->step(e, &r) != NM_TOOL_RUNNING)
+            break;
+        int w = t->wait_ms(e);
+        usleep(w > 0 && w < 20 ? (unsigned)w * 1000 : 5000);
+    }
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(strstr(r.output, "Process exited with code 0") != NULL);
+    nm_tool_result_free(&r);
+    t->end(e);
+    nm_proc_close_all();
+    nm_toolset_free(ts);
+}
+#endif /* !_WIN32 */
 
 /* yield_time_ms arrives as a decimal STRING too (models emit both forms
  * for numeric args, the same reason arg_int reads job_id either way), and
@@ -3994,7 +4052,7 @@ static void test_exec_command_yield_garbage_string_uses_default(void)
     nm_toolset_free(ts);
 }
 
-/* The window a call declares, read straight off the tool's deadline_ms
+/* The window a call declares, read straight off the tool's wait_ms
  * seam — the yield window the agent folds into its tick — without
  * waiting it out (this binary's clock is virtual, see fake_clock.c). The
  * job a write_stdin call needs must already exist; the call's own state
@@ -4004,7 +4062,7 @@ static int declared_window_ms(const char *name, const char *args_json)
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, name);
     NmToolExec *e = t->begin(t, args_json, NULL);
-    int dl = e && t->deadline_ms ? t->deadline_ms(e) : -2;
+    int dl = e && t->wait_ms ? t->wait_ms(e) : -2;
     if (e)
         t->end(e);
     nm_toolset_free(ts);
@@ -5120,7 +5178,7 @@ static void test_run_command_worker_on_windows(void)
 }
 
 /* The inactivity deadline on Windows: a silent job's readiness event
- * never fires, so deadline_ms is what re-steps the tool and stops the
+ * never fires, so wait_ms is what re-steps the tool and stops the
  * child (the POSIX twin is test_run_command_silent_child_is_stopped). */
 static void test_run_command_silent_child_times_out_on_windows(void)
 {
@@ -5128,7 +5186,7 @@ static void test_run_command_silent_child_times_out_on_windows(void)
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, "run_command");
     ASSERT_NOT_NULL(t);
-    ASSERT_NOT_NULL(t->deadline_ms);
+    ASSERT_NOT_NULL(t->wait_ms);
 
     rc_set_budget("500");
     NmJson *j = nm_json_new_object();
@@ -5734,6 +5792,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_exec_command_nonzero_exit);
     RUN_TEST(test_exec_command_is_a_pty_with_merged_streams);
     RUN_TEST(test_exec_command_yields_job_id);
+#ifndef _WIN32
+    RUN_TEST(test_exec_retired_handle_polls_for_exit);
+#endif
     RUN_TEST(test_exec_command_yield_string_form);
     RUN_TEST(test_exec_command_yield_garbage_string_uses_default);
     RUN_TEST(test_exec_command_yield_window_clamped);

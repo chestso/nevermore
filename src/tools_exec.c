@@ -9,7 +9,7 @@
  * stdin and reports what it has printed since; kill_job stops it.
  *
  * Async by construction (the event-driven principle): all three ride
- * the NmTool begin/step/source/deadline_ms seam. The job's readiness
+ * the NmTool begin/step/source/wait_ms seam. The job's readiness
  * handle (a PTY master on POSIX, a waitable event on Windows) is the
  * wait source, and the yield window is the deadline the
  * agent folds into the runtime's tick — so the spinner keeps ticking, a
@@ -326,7 +326,7 @@ static NmToolStatus take(NmToolExec *e, NmToolResult *out)
 /* An exec that is done before it starts (bad args, spawn failure): the
  * agent drains it once and commits the error, exactly like an error
  * that surfaced mid-step. */
-static NmToolExec *fail_exec(NmToolResult r)
+static NmToolExec *done_exec(NmToolResult r)
 {
     NmToolExec *e = calloc(1, sizeof(*e));
     if (!e) {
@@ -373,15 +373,29 @@ static NmToolResult running_result(const NmToolExec *e, const char *body)
  * NM_INTEREST-driven waits only wake on fd activity, so a silent child
  * (a spawned `sleep`, a server that prints nothing) would otherwise
  * never be re-stepped and the yield window would never close; the agent
- * folds this into nm_agent_next_timeout_ms and the runtime's tick fires
+ * folds this into nm_agent_wait_ms and the runtime's tick fires
  * the step. */
-static int exec_deadline_ms(const NmToolExec *e)
+static int exec_wait_ms(const NmToolExec *e)
 {
     if (!e)
         return -1;
     if (e->done)
         return 0; /* wanted now, to hand out the terminal result */
-    return nm_until_ms(e->deadline);
+    int left = nm_until_ms(e->deadline);
+    if (left > 0) {
+        NmProc *p = nm_proc_find(e->job_id);
+        if (!p)
+            return 0; /* gone: the step reports it (tree changed) */
+        if (!nm_proc_live(p))
+            return 0; /* exited since the last step: hand out the exit */
+        /* A live child whose output handle retired (EOF, while it still
+         * runs) announces its exit on nothing this loop can wait on: a
+         * short poll cadence is the only drive, never the full yield
+         * window. */
+        if (nm_proc_handle(p) < 0 && left > NM_PROC_IDLE_POLL_MS)
+            left = NM_PROC_IDLE_POLL_MS;
+    }
+    return left;
 }
 
 /* A job's readiness source: its handle (a PTY master on POSIX, a
@@ -461,7 +475,7 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
     (void)tool;
     NmJson *args = parse_args(args_json);
     if (!args) {
-        return fail_exec(nm_tool_result_error(
+        return done_exec(nm_tool_result_error(
             "exec_command: arguments are not a JSON object"));
     }
 
@@ -471,7 +485,7 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
             cmd ? nm_tool_result_error("exec_command: missing command")
                 : exec_missing_command(args);
         nm_json_free(args);
-        return fail_exec(r);
+        return done_exec(r);
     }
     /* The workdir arg, else the call context's working directory, else
      * inherit ours. */
@@ -494,7 +508,7 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
     char why[192];
     if (resolve_shell(args, &sh, why, sizeof(why))) {
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error(why));
+        return done_exec(nm_tool_result_error(why));
     }
 
     char err[256];
@@ -507,7 +521,7 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
         char msg[320];
         snprintf(msg, sizeof(msg), "exec_command: %s",
                  err[0] ? err : "failed to start the command");
-        return fail_exec(nm_tool_result_error(msg));
+        return done_exec(nm_tool_result_error(msg));
     }
 
     NmToolExec *e = calloc(1, sizeof(*e));
@@ -574,21 +588,21 @@ static NmToolExec *write_stdin_begin(const NmTool *tool, const char *args_json,
     (void)ctx;
     NmJson *args = parse_args(args_json);
     if (!args) {
-        return fail_exec(nm_tool_result_error(
+        return done_exec(nm_tool_result_error(
             "write_stdin: arguments are not a JSON object"));
     }
 
     long id = 0;
     if (arg_int(args, "job_id", &id) != 0) {
         nm_json_free(args);
-        return fail_exec(
+        return done_exec(
             nm_tool_result_error("write_stdin: missing job_id"));
     }
     const char *input = nm_json_str(nm_json_get(args, "input"));
     size_t ilen = input ? strlen(input) : 0;
     if (has_interior_eof_marker(input, ilen)) {
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error(
+        return done_exec(nm_tool_result_error(
             "write_stdin: the \\x04 marker may only appear at the end of "
             "input (it closes stdin)"));
     }
@@ -613,7 +627,7 @@ static NmToolExec *write_stdin_begin(const NmTool *tool, const char *args_json,
         char msg[96];
         snprintf(msg, sizeof(msg), "write_stdin: unknown job id %ld", id);
         nm_json_free(args);
-        return fail_exec(nm_tool_result_error(msg));
+        return done_exec(nm_tool_result_error(msg));
     }
 
     /* Build the outbox once: just the body.  End-of-input is signalled
@@ -710,101 +724,31 @@ static NmToolStatus write_stdin_step(NmToolExec *e, NmToolResult *out)
 }
 
 /* ---------------------------------------------------------------- */
-/* Direct-call pumps (nm_toolset_execute callers: never the event loop) */
-/* ---------------------------------------------------------------- */
-
-#ifdef _WIN32
-#include <windows.h>
-#define exec_sleep_ms(ms) Sleep((DWORD)(ms))
-#else
-#include <sys/select.h>
-#include <sys/time.h>
-#define exec_sleep_ms(ms)                   \
-    do {                                    \
-        struct timeval _tv;                 \
-        _tv.tv_sec = (ms) / 1000;           \
-        _tv.tv_usec = ((ms) % 1000) * 1000; \
-        select(0, NULL, NULL, NULL, &_tv);  \
-    } while (0)
-#endif
-
-/* Drive one call to terminal state with real readiness waits (the shared
- * blocking wait, nm_source_wait_any — one implementation for every
- * blocking drive). The event-driven path (the agent) never reaches this;
- * it only serves nm_toolset_execute callers (tests, tools driven without
- * a loop). The timeout keeps the yield deadline checkable even when the
- * source never becomes ready. */
-static NmToolResult exec_pump(NmToolExec *(*begin)(const NmTool *,
-                                                   const char *,
-                                                   const NmToolCtx *),
-                              NmToolStatus (*step)(NmToolExec *,
-                                                   NmToolResult *),
-                              int (*source)(NmToolExec *, NmSource *),
-                              const NmTool *tool, const char *args_json,
-                              const NmToolCtx *ctx, const char *oom_msg)
-{
-    NmToolExec *e = begin(tool, args_json, ctx);
-    if (!e)
-        return nm_tool_result_error(oom_msg);
-    for (;;) {
-        NmToolResult r = { 0 };
-        if (step(e, &r) != NM_TOOL_RUNNING) {
-            exec_end(e);
-            return r;
-        }
-        NmSource src = { -1, 0, NM_SRC_FD };
-        /* NULL source means "readable" (the NmTool contract). */
-        int have = source ? source(e, &src) : exec_source(e, &src);
-        int wait = exec_deadline_ms(e);
-        if (wait <= 0 || wait > 1000)
-            wait = 1000; /* at most a second between deadline checks */
-        if (have && src.handle >= 0 && src.flags)
-            nm_source_wait_any(&src, 1, wait);
-        else
-            exec_sleep_ms(wait < 10 ? 10 : wait);
-    }
-}
-
-static NmToolResult exec_command_exec(const NmTool *tool,
-                                      const char *args_json, const NmToolCtx *ctx)
-{
-    return exec_pump(exec_command_begin, exec_command_step, NULL, tool,
-                     args_json, ctx, "exec_command: out of memory");
-}
-
-static NmToolResult write_stdin_exec(const NmTool *tool, const char *args_json,
-                                     const NmToolCtx *ctx)
-{
-    return exec_pump(write_stdin_begin, write_stdin_step,
-                     write_stdin_source, tool, args_json, ctx,
-                     "write_stdin: out of memory");
-}
-
-/* ---------------------------------------------------------------- */
 /* kill_job                                                      */
 /* ---------------------------------------------------------------- */
 
-static NmToolResult kill_job_exec(const NmTool *tool,
-                                  const char *args_json, const NmToolCtx *ctx)
+/* kill_job is a one-step drive: begin does the work (a kill is
+ * synchronous) and the first step hands out the result. */
+static NmToolExec *kill_job_begin(const NmTool *tool, const char *args_json,
+                                  const NmToolCtx *ctx)
 {
     (void)tool;
     (void)ctx;
     NmJson *args = parse_args(args_json);
-    if (!args) {
-        return nm_tool_result_error(
-            "kill_job: arguments are not a JSON object");
-    }
+    if (!args)
+        return done_exec(nm_tool_result_error(
+            "kill_job: arguments are not a JSON object"));
     long id = 0;
     if (arg_int(args, "job_id", &id) != 0) {
         nm_json_free(args);
-        return nm_tool_result_error("kill_job: missing job_id");
+        return done_exec(nm_tool_result_error("kill_job: missing job_id"));
     }
     NmProc *p = nm_proc_find((int)id);
     if (!p) {
         char msg[96];
         snprintf(msg, sizeof(msg), "kill_job: unknown job id %ld", id);
         nm_json_free(args);
-        return nm_tool_result_error(msg);
+        return done_exec(nm_tool_result_error(msg));
     }
 
     /* Take the output printed since the last report before the job
@@ -817,7 +761,16 @@ static NmToolResult kill_job_exec(const NmTool *tool,
     NmToolResult r = nm_tool_result_job(status, 1, body);
     nm_json_free(args);
     nm_proc_close(p);
-    return r;
+    return done_exec(r);
+}
+
+static NmToolStatus kill_job_step(NmToolExec *e, NmToolResult *out)
+{
+    if (!e || !e->done) {
+        *out = nm_tool_result_error("internal: bad kill_job state");
+        return NM_TOOL_ERR;
+    }
+    return take(e, out);
 }
 
 /* ---------------------------------------------------------------- */
@@ -885,11 +838,10 @@ const NmTool nm_tool_exec_command = {
                    "limit",
     .emoji = "▶️",
     .params_schema = exec_command_schema,
-    .execute = exec_command_exec,
     .begin = exec_command_begin,
     .step = exec_command_step,
     .source = exec_source,
-    .deadline_ms = exec_deadline_ms,
+    .wait_ms = exec_wait_ms,
     .end = exec_end,
 };
 
@@ -922,11 +874,10 @@ const NmTool nm_tool_write_stdin = {
     .emoji = "⌨️",
     .params_schema = write_stdin_schema,
     .render = write_stdin_render,
-    .execute = write_stdin_exec,
     .begin = write_stdin_begin,
     .step = write_stdin_step,
     .source = write_stdin_source,
-    .deadline_ms = exec_deadline_ms,
+    .wait_ms = exec_wait_ms,
     .end = exec_end,
 };
 
@@ -943,5 +894,7 @@ const NmTool nm_tool_kill_job = {
                    "the last report",
     .emoji = "🛑",
     .params_schema = kill_job_schema,
-    .execute = kill_job_exec,
+    .begin = kill_job_begin,
+    .step = kill_job_step,
+    .end = exec_end,
 };

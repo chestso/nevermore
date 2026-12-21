@@ -17,6 +17,7 @@
 #include "test_helpers.h"
 #include "test_keepalive_pin.h"
 #include "transport.h"
+#include "test_conn_sync.h"
 #include "wire_recorder.h"
 
 /* MinGW has no setenv (POSIX); the tests only ever set/replace. */
@@ -194,8 +195,8 @@ static void test_banner_and_redaction(void)
     ASSERT_NOT_NULL(s);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", nm_ts_port(s),
-                                 NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", nm_ts_port(s),
+                                        NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
     ASSERT_EQ(nm_request_queue(c, "POST", "/v1/chat/completions", hdrs, 2,
                                "{\"model\":\"gpt-oss-120b\",\"path\\\\\":"
@@ -217,7 +218,7 @@ static void test_banner_and_redaction(void)
     nm_ts_pump(s);
     nm_ts_pump(s);
     char buf[256];
-    long n = nm_read_body(c, buf, sizeof(buf));
+    long n = test_conn_read_body(c, buf, sizeof(buf));
     ASSERT_TRUE(n >= 0);
     nm_connection_close(c);
     nm_ts_stop(s);
@@ -283,11 +284,11 @@ static void test_response_headers_and_trailers_recorded(void)
     ASSERT_NOT_NULL(s);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", nm_ts_port(s),
-                                 NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", nm_ts_port(s),
+                                        NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c);
-    /* nm_request_queue (not the blocking nm_request): the request tap
-     * rides the queue path, so the dump carries the request event too. */
+    /* The request tap rides the queue path, so the dump carries the
+     * request event too. */
     ASSERT_EQ(nm_request_queue(c, "POST", "/v1/chat/completions", NULL, 0,
                                NULL, 0),
               NM_TRANSPORT_OK);
@@ -300,7 +301,7 @@ static void test_response_headers_and_trailers_recorded(void)
     nm_ts_pump(s);
     nm_ts_pump(s);
     char buf[256];
-    while (nm_read_body(c, buf, sizeof(buf)) > 0)
+    while (test_conn_read_body(c, buf, sizeof(buf)) > 0)
         ;
     nm_connection_close(c);
     nm_ts_stop(s);
@@ -378,7 +379,7 @@ static void test_error_line_shape(void)
     ASSERT_EQ(nm_wire_recorder_init("ollama:cloud", "qwen3-coder"), 1);
 
     NmConnectInfo ci;
-    NmConnection *c = nm_connect("127.0.0.1", 1, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", 1, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NULL(c);
     ASSERT_TRUE(ci.detail[0] != '\0');
     nm_wire_recorder_shutdown();
@@ -435,7 +436,7 @@ static void test_connect_retry_line_shape(void)
     ASSERT_EQ(nm_wire_recorder_init("ollama:cloud", "qwen3-coder"), 1);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", port, NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("localhost", port, NM_TRANSPORT_PLAIN, &ci);
     ASSERT_NOT_NULL(c); /* the listener on the second address answers */
     nm_connection_close(c);
     nm_wire_recorder_shutdown();

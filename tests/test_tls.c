@@ -31,6 +31,7 @@
 #include <time.h>
 
 #include "transport.h"
+#include "test_conn_sync.h"
 #include "transport_internal.h" /* NM_TLS_CA_FILE_ENV (the trust anchor) */
 #include "clock.h"              /* nm_monotonic_seconds: the per-step tripwire below */
 #include "conf.h"
@@ -166,10 +167,8 @@ static void *tls_server_thread(void *arg)
     SSL_set_fd(ssl, cfd);
     if (SSL_accept(ssl) == 1) {
         if (tls_server_hang_up) {
-            /* The peer a write must fail against: drain the first
-             * request so the close is graceful, then hang up. */
-            char d[4096];
-            SSL_read(ssl, d, sizeof(d));
+            /* The peer a write must fail against: nothing was sent, so
+             * the close is graceful (no unread data -> no RST). */
         } else if (tls_server_recv) {
             if (tls_server_defer_ms > 0)
                 usleep((unsigned)tls_server_defer_ms * 1000);
@@ -234,7 +233,7 @@ static void test_tls_rejects_untrusted_cert(void)
     pthread_create(&th, NULL, tls_server_thread, NULL);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
     /* Self-signed: the system trust store must reject it. */
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
@@ -250,7 +249,7 @@ static void test_tls_no_backend_fails_fast(void)
     if (nm_tls_backend())
         return; /* backend present: contract satisfied elsewhere */
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
 }
@@ -327,10 +326,8 @@ static void *tls_server_thread(void *arg)
             }
             if (ret == 0) {
                 if (tls_server_hang_up) {
-                    /* See the OpenSSL half: drain the first request so
-                     * the close is graceful, then hang up. */
-                    unsigned char d[4096];
-                    mbedtls_ssl_read(&ssl, d, sizeof(d));
+                    /* See the OpenSSL half: nothing was sent, so the
+                     * close is graceful and the next write fails. */
                 } else if (tls_server_recv) {
                     if (tls_server_defer_ms > 0)
                         usleep((unsigned)tls_server_defer_ms * 1000);
@@ -402,7 +399,7 @@ static void test_tls_rejects_untrusted_cert(void)
     pthread_create(&th, NULL, tls_server_thread, NULL);
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
     /* Self-signed: the system trust store must reject it. */
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
@@ -415,7 +412,7 @@ static void test_tls_no_backend_fails_fast(void)
     if (nm_tls_backend())
         return; /* backend present: contract satisfied elsewhere */
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
 }
@@ -430,7 +427,7 @@ static void test_tls_rejects_untrusted_cert(void)
 static void test_tls_no_backend_fails_fast(void)
 {
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", 1, NM_TRANSPORT_TLS, &ci);
     ASSERT_NULL(c);
     if (nm_tls_backend() == NULL)
         ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
@@ -511,17 +508,15 @@ static char closed_peer_body[CLOSED_PEER_BODY];
  * error, or a stage code. The code IS the diagnosis in a CI log, so a
  * red run does not need another push to say what happened.
  *
- * The first request is what gets the peer to read and hang up; the
- * second is the crash path, and it is a second request on the same
- * connection because that is exactly what a provider's 413 leaves the
- * client holding: a request body still to go into a connection the peer
- * has closed. */
+ * The peer hangs up on its drain-quiet timeout; the request sent into
+ * that closed connection is the crash path — a request body still to go
+ * into a connection the peer has closed. */
 static int closed_peer_write_must_fail(void)
 {
     NmConnectInfo ci;
     memset(&ci, 0, sizeof(ci));
-    NmConnection *c = nm_connect("127.0.0.1", closed_peer_port,
-                                 NM_TRANSPORT_PLAIN, &ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", closed_peer_port,
+                                        NM_TRANSPORT_PLAIN, &ci);
     if (!c) {
         fprintf(stderr, "  closed peer: connect failed: %s\n",
                 ci.detail[0] ? ci.detail : "(no detail)");
@@ -535,16 +530,11 @@ static int closed_peer_write_must_fail(void)
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&small,
                    sizeof(small));
     }
-    NmTransportStatus s = nm_request_send(c, "POST", "/one", NULL, 0, "hi", 2);
-    if (s != NM_TRANSPORT_OK) {
-        fprintf(stderr, "  closed peer: the first request failed (%d: %s)\n",
-                (int)s, nm_connection_last_error(c));
-        nm_connection_close(c);
-        return 3;
-    }
-    /* Wait for the peer's close. select, not a sleep: the close is what
-     * is waited for, and the plain path has no TLS layer between us and
-     * the fd's EOF. */
+    /* Wait for the peer's close: its drain-quiet window ends with a
+     * graceful FIN. select, not a sleep: the close is what is waited
+     * for, and the plain path has no TLS layer between us and the fd's
+     * EOF. The connection is still IDLE (no exchange started), so the
+     * request below is queued onto a peer that has closed. */
     {
         fd_set r;
         FD_ZERO(&r);
@@ -556,22 +546,23 @@ static int closed_peer_write_must_fail(void)
         }
     }
     memset(closed_peer_body, 'x', sizeof(closed_peer_body));
+    NmTransportStatus s;
 #ifdef _WIN32
     /* Measured on real Winsock (2026-12): the loopback stack takes the
      * whole megabyte before the peer's RST is visible to send(), so the
      * send itself is reported done — and nothing parks (the park seen
      * under wine is wine's). The contract on this substrate is that the
      * exchange ENDS with an error rather than hanging: send + head. */
-    s = nm_request(c, "POST", "/two", NULL, 0, closed_peer_body,
-                   sizeof(closed_peer_body));
+    s = test_conn_request(c, "POST", "/two", NULL, 0, closed_peer_body,
+                          sizeof(closed_peer_body));
     int code = 0;
     if (s == NM_TRANSPORT_OK) {
         fprintf(stderr, "  closed peer: the exchange succeeded\n");
         code = 4;
     }
 #else
-    s = nm_request_send(c, "POST", "/two", NULL, 0, closed_peer_body,
-                        sizeof(closed_peer_body));
+    s = test_conn_send(c, "POST", "/two", NULL, 0, closed_peer_body,
+                       sizeof(closed_peer_body));
     int code = 0;
     if (s == NM_TRANSPORT_OK) {
         fprintf(stderr, "  closed peer: the request was reported sent\n");
@@ -686,7 +677,7 @@ static void test_tls_handshake_step_pends_on_a_held_reply(void)
         s = nm_connection_step(c);
         if (s == NM_TRANSPORT_ERR_TLS)
             break;
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         if (s == NM_TRANSPORT_PENDING && i.handle >= 0 &&
             i.flags == (unsigned)NM_INTEREST_READ)
             held_read = 1;
@@ -750,7 +741,7 @@ static int tls_exchange_drive(const char *host, int port)
          * helper that skips it strands the walk). */
         NmTransportStatus s = nm_connection_step(c);
         if (s == NM_TRANSPORT_PENDING) {
-            NmSource i = nm_connection_interest(c);
+            NmSource i = nm_connection_source(c);
             if (i.handle >= 0 && i.flags)
                 nm_source_wait_any(&i, 1, 20);
             continue;
@@ -761,7 +752,7 @@ static int tls_exchange_drive(const char *host, int port)
         }
         long n = nm_read_body(c, buf, sizeof(buf));
         if (n == NM_READ_WOULD_BLOCK) {
-            NmSource i = nm_connection_interest(c);
+            NmSource i = nm_connection_source(c);
             if (i.handle >= 0 && i.flags)
                 nm_source_wait_any(&i, 1, 20);
             continue;
@@ -1063,7 +1054,7 @@ static int tls_large_write_child(void)
     }
 
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
     if (!c) {
         fprintf(stderr, "  child: connect: %s\n",
                 ci.detail[0] ? ci.detail : "(no detail)");
@@ -1080,13 +1071,6 @@ static int tls_large_write_child(void)
     int small = 16384;
     setsockopt(nm_connection_fd(c), SOL_SOCKET, SO_SNDBUF,
                (const char *)&small, sizeof(small));
-    if (nm_connection_set_nonblocking(c) != NM_TRANSPORT_OK) {
-        fprintf(stderr, "  child: set_nonblocking failed\n");
-        nm_connection_close(c);
-        pthread_join(th, NULL);
-        tls_server_stop();
-        return 5;
-    }
 
     /* The exact bytes the transport serializes for this request (see
      * nm_socket_request_queue): request line, Host, the wire policy's
@@ -1099,8 +1083,8 @@ static int tls_large_write_child(void)
                             "Content-Length: %zu\r\nConnection: close\r\n\r\n",
                             tls_port, sizeof(body));
 
-    NmTransportStatus s = nm_request_send(c, "POST", "/big", NULL, 0,
-                                          (const char *)body, sizeof(body));
+    NmTransportStatus s = test_conn_send(c, "POST", "/big", NULL, 0,
+                                         (const char *)body, sizeof(body));
     if (s != NM_TRANSPORT_OK)
         fprintf(stderr, "  child: send: %s\n", nm_connection_last_error(c));
     /* Wait for the COLLECTOR, not for a guessed interval: the request
@@ -1212,7 +1196,7 @@ static int tls_closed_peer_child(void)
     }
     NmConnectInfo ci;
     memset(&ci, 0, sizeof(ci));
-    NmConnection *c = nm_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
     if (!c) {
         fprintf(stderr, "  child: connect: %s\n",
                 ci.detail[0] ? ci.detail : "(no detail)");
@@ -1225,22 +1209,14 @@ static int tls_closed_peer_child(void)
         setsockopt(nm_connection_fd(c), SOL_SOCKET, SO_SNDBUF,
                    (const char *)&small, sizeof(small));
     }
-    NmTransportStatus s = nm_request_send(c, "POST", "/one", NULL, 0, "hi", 2);
-    if (s != NM_TRANSPORT_OK) {
-        fprintf(stderr, "  child: the first request failed (%d: %s)\n", (int)s,
-                nm_connection_last_error(c));
-        nm_connection_close(c);
-        pthread_join(th, NULL);
-        tls_server_stop();
-        return 5;
-    }
-    /* The server drains that request and hangs up. There is no plain fd
-     * EOF to watch here (the close_notify is inside the TLS layer the
+    /* The server hangs up right after the handshake. There is no plain
+     * fd EOF to watch here (the close_notify is inside the TLS layer the
      * transport owns), so this waits for the peer's own action, bounded:
-     * the server closes within microseconds of reading. */
+     * the server closes within microseconds of accepting. */
     usleep(200 * 1000);
-    s = nm_request_send(c, "POST", "/two", NULL, 0, closed_peer_body,
-                        sizeof(closed_peer_body));
+    NmTransportStatus s = test_conn_send(c, "POST", "/two", NULL, 0,
+                                         closed_peer_body,
+                                         sizeof(closed_peer_body));
     int code = 0;
     if (s == NM_TRANSPORT_OK) {
         fprintf(stderr, "  child: the request was reported sent\n");
@@ -1400,7 +1376,7 @@ static void test_tls_handshake_on_loop_owned_socket(void)
         s = nm_connection_step(c);
         if (s == NM_TRANSPORT_ERR_TLS)
             break;
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         if (s == NM_TRANSPORT_PENDING && i.handle >= 0 &&
             i.flags == (unsigned)NM_INTEREST_READ)
             held_read = 1;
@@ -1677,7 +1653,7 @@ static void churn_one_cancel(int port)
         NmTransportStatus s = nm_connection_step(c);
         if (s != NM_TRANSPORT_PENDING && s != NM_TRANSPORT_OK)
             break; /* the hang-up (or any failure) ended it */
-        NmSource i = nm_connection_interest(c);
+        NmSource i = nm_connection_source(c);
         if (!churn_hangup && s == NM_TRANSPORT_PENDING && i.handle >= 0 &&
             i.flags == (unsigned)NM_INTEREST_READ)
             break; /* the ClientHello is out; the cancel lands in the wait */
@@ -1789,10 +1765,10 @@ static void silent_server_stop(void)
 /* The handshake budget bounds a silent peer                          */
 /* ---------------------------------------------------------------- */
 
-/* The blocking drive (what the ask path runs): connect to the silent peer
- * with `budget_ms` configured, and return the wall-clock seconds it took.
- * The budget and the reason are all this drive can assert — the wait it
- * owns is the pump's. */
+/* The synchronous drive (the test-side pump over the async seam): connect
+ * to the silent peer with `budget_ms` configured, and return the
+ * wall-clock seconds it took. The budget and the reason are all this drive
+ * can assert — the wait it owns is the transport's handshake budget. */
 static void run_silent_handshake_sync(int budget_ms, NmConnectInfo *ci,
                                       double *seconds)
 {
@@ -1801,7 +1777,7 @@ static void run_silent_handshake_sync(int budget_ms, NmConnectInfo *ci,
     nm_config_runtime_set(g_cfg, NM_CFG_KEY_HANDSHAKE_TIMEOUT, buf);
 
     time_t t0 = time(NULL);
-    NmConnection *c = nm_connect("127.0.0.1", silent_port, NM_TRANSPORT_TLS, ci);
+    NmConnection *c = test_conn_connect("127.0.0.1", silent_port, NM_TRANSPORT_TLS, ci);
     if (c)
         nm_connection_close(c);
     *seconds = difftime(time(NULL), t0);
@@ -1835,7 +1811,7 @@ static void test_tls_handshake_budget_bounds_a_silent_peer(void)
     char buf[32];
     snprintf(buf, sizeof(buf), "%d", budget);
 
-    { /* The blocking drive. */
+    { /* The synchronous drive. */
         pthread_t th;
         pthread_create(&th, NULL, silent_server_thread, &silent_listen_fd);
         NmConnectInfo ci = { 0 };
@@ -1876,7 +1852,7 @@ static void test_tls_handshake_budget_bounds_a_silent_peer(void)
                 slowest = took;
             if (s == NM_TRANSPORT_ERR_TLS)
                 break;
-            NmSource i = nm_connection_interest(c);
+            NmSource i = nm_connection_source(c);
             if (s == NM_TRANSPORT_PENDING) {
                 pends++;
                 if (i.handle >= 0 && i.flags == (unsigned)NM_INTEREST_READ)
@@ -1935,19 +1911,19 @@ static void live_tls_probe(void)
         return;
     }
     NmConnectInfo ci = { 0 };
-    NmConnection *c = nm_connect("openrouter.ai", 443, NM_TRANSPORT_TLS, &ci);
+    NmConnection *c = test_conn_connect("openrouter.ai", 443, NM_TRANSPORT_TLS, &ci);
     if (!c) {
         printf("live TLS probe: connect failed: %s\n",
                *ci.detail ? ci.detail : "(no detail)");
         return;
     }
-    ASSERT_EQ(nm_request(c, "GET", "/api/v1/models", NULL, 0, NULL, 0),
+    ASSERT_EQ(test_conn_request(c, "GET", "/api/v1/models", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
     const NmResponse *r = nm_response(c);
     printf("live TLS probe: status=%d ct=%s\n", r->status,
            r->content_type ? r->content_type : "?");
     char buf[1024];
-    long n = nm_read_body(c, buf, sizeof(buf) - 1);
+    long n = test_conn_read_body(c, buf, sizeof(buf) - 1);
     if (n > 0) {
         buf[n] = '\0';
         printf("live TLS probe: body[0:80]=%.80s\n", buf);
@@ -1958,8 +1934,8 @@ static void live_tls_probe(void)
 /* The same fetch through the loop's own shape: nm_connect_async, the
  * request queued before the dial finishes, then step + the declared
  * interest + the deadline until the body is in. This is the composition
- * the handshake step machine exists for (the blocking probe above never
- * sees a live association or a PENDING step). On Windows the fd is armed
+ * the handshake step machine exists for (the synchronous test-drive probe
+ * above never sees a live association or a PENDING step). On Windows the fd is armed
  * with WSAEventSelect first — the TUI's subscription — so the step
  * machine runs on a socket whose mode the association owns. One portable
  * drive (nm_source_wait_any); the association is the only #ifdef. */
@@ -2017,7 +1993,7 @@ static void live_tls_probe_async(void)
                 break;
             }
         }
-        NmSource src = nm_connection_interest(c);
+        NmSource src = nm_connection_source(c);
         int w = nm_connection_wait_ms(c);
         if (w < 0 || w > 100)
             w = 100;

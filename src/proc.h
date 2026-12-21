@@ -15,7 +15,7 @@
  * readiness object travels as an NmSource handle (intptr_t) and its
  * kind is NM_SRC_*.
  *
- * The tool execution seam (NmTool.begin/step/source/deadline_ms) drives
+ * The tool execution seam (NmTool.begin/step/source/wait_ms) drives
  * nm_proc_drain and nm_proc_take_output; a job outlives the tool call
  * that started it, so its handle stays subscribed to the event loop (or
  * the child blocks on a full pipe).
@@ -50,6 +50,13 @@ typedef struct NmProc NmProc;
  * unsubscribed.  chat_app.c static-asserts the relationship against
  * nacre's macro. */
 #define NM_PROC_MAX_JOBS 29
+
+/* How long a drive may wait before re-stepping a LIVE job whose
+ * readiness handle has retired (its output stream closed while the
+ * process still runs): nothing can signal that process's exit, so a
+ * short poll cadence is the only drive. Used by the job tools' wait_ms
+ * and the <env> stage. */
+#define NM_PROC_IDLE_POLL_MS 20
 
 /* Which shell a job's command is handed to, and whether login
  * semantics apply.  The zero value (path NULL, login 0) is the
@@ -241,10 +248,10 @@ NmProc *nm_proc_at(int i);
  * active handle: a duplicated handle across wait slots is undefined, and
  * a Windows WaitForMultipleObjects refuses duplicates outright.  Returns
  * the count.  This is the ONE answer to "which jobs must this loop
- * drain": the TUI's fill callback (nm_chat_app_interest) and ask mode's
+ * drain": the TUI's fill callback (nm_chat_app_sources) and ask mode's
  * blocking pump both read it, because a job left out of a wait set is a
  * child blocked on a full pipe. */
-size_t nm_proc_interest(NmSource *out, size_t cap, intptr_t skip);
+size_t nm_proc_sources(NmSource *out, size_t cap, intptr_t skip);
 
 /* Close and free every registered job (teardown / app exit). */
 void nm_proc_close_all(void);

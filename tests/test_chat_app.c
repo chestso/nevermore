@@ -192,7 +192,7 @@ static int app_fd(NmChatApp *app)
 static int interest_has(NmChatApp *app, intptr_t handle)
 {
     NmSource set[TUI_IO_SOURCE_MAX];
-    size_t n = nm_chat_app_interest(app, set, TUI_IO_SOURCE_MAX);
+    size_t n = nm_chat_app_sources(app, set, TUI_IO_SOURCE_MAX);
     for (size_t i = 0; i < n; i++)
         if (set[i].handle == handle && set[i].flags)
             return 1;
@@ -1283,7 +1283,7 @@ static void harness_event_once(AppHarness *h, int wait_ms);
 static int app_waiting(NmChatApp *app)
 {
     NmSource set[TUI_IO_SOURCE_MAX];
-    return nm_chat_app_interest(app, set, TUI_IO_SOURCE_MAX) > 0;
+    return nm_chat_app_sources(app, set, TUI_IO_SOURCE_MAX) > 0;
 }
 
 /* Drive an in-flight catalog fetch the way the event loop does: wait on
@@ -1383,7 +1383,7 @@ static int app_wait_ready(const NmSource *sp, int timeout_ms)
 }
 
 /* One turn of nacre's event loop over the app's WHOLE declared wait set
- * (nm_chat_app_interest: the agent, an in-flight catalog fetch, an
+ * (nm_chat_app_sources: the agent, an in-flight catalog fetch, an
  * in-flight balance fetch, the jobs): wait for any of them up to
  * wait_ms, dispatch every ready one, and tick when nothing was ready
  * (the timeout branch). Nothing is polled — a source the app declares
@@ -1396,7 +1396,7 @@ static void harness_event_once(AppHarness *h, int wait_ms)
     if (h->ts)
         nm_ts_pump(h->ts);
     NmSource set[TUI_IO_SOURCE_MAX];
-    size_t n = nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX);
+    size_t n = nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX);
     int ready = 0;
     if (n > 0 && nm_source_wait_any(set, n, wait_ms) == 0) {
         /* The accept-before-send rule (CONTRIBUTING): the wait above
@@ -3656,7 +3656,7 @@ static void test_credits_refresh_starts_mid_turn(void)
      * running tool's: the loop is woken by it, not by a poll. */
     {
         NmSource set[TUI_IO_SOURCE_MAX];
-        size_t n = nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX);
+        size_t n = nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX);
         intptr_t want = nm_credits_fetch_source(NM_PROVIDER_OPENROUTER).handle;
         int found = 0;
         for (size_t i = 0; i < n; i++)
@@ -4022,7 +4022,7 @@ static void test_ctrl_d_deletes_at_a_nonempty_prompt_after_a_turn(void)
 /* P0 deadline seam in the TUI: a silent server never makes the stream
  * fd readable, so only the runtime's tick can fire the stream-
  * inactivity deadline. The tick interval is bounded by
- * nm_agent_next_timeout_ms and the tick drives the step when due. */
+ * nm_agent_wait_ms and the tick drives the step when due. */
 static void test_tick_fires_stream_inactivity_timeout(void)
 {
     struct ServerScript sc;
@@ -4063,6 +4063,56 @@ static void test_tick_fires_stream_inactivity_timeout(void)
     ASSERT_EQ(nm_chat_app_tick_ms(h->app), -1);
 
     scratch_store_end();
+}
+
+/* Once [DONE] landed, only the framing tail (the chunked terminator +
+ * trailer section) is owed; the answer has already rendered. The
+ * stream-inactivity budget must stand down while that tail waits (its
+ * own 250 ms budget ends the round) — in the tick seam too, not just in
+ * the timeout check: a wait_ms that keeps returning the spent
+ * inactivity deadline would make the loop tick at 0 ms forever until
+ * the tail budget elapsed. The stream here ends at [DONE] with the
+ * socket held open (no terminator), and the inactivity budget is set
+ * BELOW the tail budget, so the old mismatch is a zero-time spin. */
+static void test_finishing_tail_stands_down_the_inactivity_deadline(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}"
+                "\n\n"
+                "data: [DONE]\n\n";
+    sc.stall_at_end = 1;
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    scratch_store_begin();
+    store_set(NM_CFG_KEY_TIMEOUT, "100"); /* below the tail's 250 ms */
+    harness_submit(h, "hi");
+
+    /* Drive real readiness with the fake clock frozen until the answer's
+     * [DONE] has landed: the content is complete, only the held framing
+     * tail remains. */
+    for (int i = 0; i < 200 && nm_chat_app_tail_len(h->app) == 0; i++)
+        harness_event_once(h, 10);
+    ASSERT_TRUE(nm_chat_app_tail_len(h->app) > 0);
+    /* One more step consumes [DONE] and arms the tail budget. */
+    nm_chat_app_step(h->app);
+    tui_runtime_flush(h->rt);
+
+    /* Cross the inactivity deadline while the tail is still owed: the
+     * tick seam must report the tail's remaining budget, not the spent
+     * inactivity deadline as 0 ms (which would tick at 0 forever). */
+    nm_test_clock_advance_ms(150);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_TRUE(nm_agent_wait_ms(nm_chat_app_agent(h->app)) > 0);
+
+    /* Virtual time finishes the tail: the tick moves the fake clock by
+     * the cadence the app reports and the tail budget ends the round. */
+    ASSERT_EQ(harness_drive_virtual(h, 50), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_TRUE(rec_says_kind(rec(h), NM_TR_RUN, "done"));
+
+    scratch_store_end();
+    chat_server_stop(&sc);
 }
 
 static void test_connect_error_prints_and_returns_to_idle(void)
@@ -4171,7 +4221,7 @@ static void test_connect_walk_notice_is_printed(void)
  * nowhere) produces NO socket event at all — never writable, never
  * exceptional, never readable — so an interest-only loop never steps
  * the walk, and the per-address budget, the walk's entire point, never
- * fires. nm_agent_next_timeout_ms must hand that budget to the tick.
+ * fires. nm_agent_wait_ms must hand that budget to the tick.
  *
  * The endpoint is a bracketed IPv6 literal, the exact shape the
  * family-skip feature exists for: one address, unroutable here, so the
@@ -4193,7 +4243,7 @@ static void test_black_hole_connect_is_bounded_by_the_tick(void)
      * budget as its next deadline. Without the fix this is the
      * 300000 ms inactivity value (or -1), and the tick below never
      * fires the walk's advance. */
-    int to = nm_agent_next_timeout_ms(nm_chat_app_agent(h->app));
+    int to = nm_agent_wait_ms(nm_chat_app_agent(h->app));
     ASSERT_TRUE(to >= 0 && to <= 250);
 
     /* Drive the loop the way nacre does, on VIRTUAL time: the tick moves
@@ -6420,7 +6470,7 @@ static void test_tool_runs_while_a_catalog_fetch_is_in_flight(void)
      * (the agent is idle, no job runs). */
     NmSource only[TUI_IO_SOURCE_MAX];
     int in_flight =
-        nm_chat_app_interest(h->app, only, TUI_IO_SOURCE_MAX) == 1;
+        nm_chat_app_sources(h->app, only, TUI_IO_SOURCE_MAX) == 1;
 
     harness_submit(h, "read it");
     /* The EVENT-LOOP drive, not the plain one: the plain drive steps
@@ -7022,7 +7072,7 @@ static void test_job_cap_fits_the_fd_budget(void)
     ASSERT_TRUE(strstr(err, "cap") != NULL);
 
     NmSource set[TUI_IO_SOURCE_MAX];
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 4);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 4);
     for (size_t i = 0; i < 4; i++) {
         ASSERT_TRUE(set[i].handle >= 0);
         for (size_t j = i + 1; j < 4; j++)
@@ -7047,7 +7097,7 @@ static void test_windows_job_source_kind(void)
     AppHarness *h = harness_new("ollama:local", "test-model", NULL);
 
     NmSource set[TUI_IO_SOURCE_MAX];
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 0);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 0);
 
     char err[128];
     int id = -1;
@@ -7056,7 +7106,7 @@ static void test_windows_job_source_kind(void)
     ASSERT_NOT_NULL(p);
     ASSERT_TRUE(nm_proc_live(p) == 1); /* still running: a real job */
 
-    size_t n = nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX);
+    size_t n = nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX);
     ASSERT_EQ(n, 1);
     ASSERT_EQ(set[0].handle, nm_proc_handle(p));
     ASSERT_EQ(set[0].flags, NM_INTEREST_READ);
@@ -7068,7 +7118,7 @@ static void test_windows_job_source_kind(void)
     nm_chat_app_external_ready(h->app, set[0].handle, TUI_IO_READ);
 
     nm_proc_close(p);
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 0);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 0);
 }
 #endif
 
@@ -7083,8 +7133,8 @@ static void test_interest_lists_every_job(void)
 
     NmSource set[TUI_IO_SOURCE_MAX];
     /* Idle app, no jobs: nothing to wait on. */
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 0);
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, 0), 0);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 0);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, 0), 0);
 
     char err[128];
     int id1 = -1, id2 = -1;
@@ -7093,7 +7143,7 @@ static void test_interest_lists_every_job(void)
     NmProc *p2 = nm_proc_start("sleep 30", NULL, NULL, &id2, err, sizeof(err));
     ASSERT_NOT_NULL(p2);
 
-    size_t n = nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX);
+    size_t n = nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX);
     ASSERT_EQ(n, 2);
     ASSERT_EQ(set[0].handle, nm_proc_handle(p1));
     ASSERT_EQ(set[1].handle, nm_proc_handle(p2));
@@ -7105,12 +7155,12 @@ static void test_interest_lists_every_job(void)
 
     /* A closed job stops being declared. */
     nm_proc_close(p1);
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 1);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 1);
     ASSERT_EQ(set[0].handle, nm_proc_handle(p2));
 
     /* A cap smaller than the set truncates (the caller's pool bound),
      * and the API never writes past it. */
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, 1), 1);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, 1), 1);
     ASSERT_EQ(set[0].handle, nm_proc_handle(p2));
 
     harness_free(h);
@@ -7206,7 +7256,7 @@ static void test_interest_dedupes_active_exec_job(void)
     ASSERT_EQ(job_handle, nm_proc_handle(nm_proc_at(0)));
 
     NmSource set[TUI_IO_SOURCE_MAX];
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 1);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 1);
     ASSERT_EQ(set[0].handle, job_handle);
     ASSERT_EQ(set[0].flags, NM_INTEREST_READ);
 
@@ -7236,7 +7286,7 @@ static void test_interest_dedupes_active_exec_job(void)
     ASSERT_NOT_NULL(survivor);
     ASSERT_EQ(nm_proc_handle(survivor), job_handle);
     ASSERT_TRUE(harness_read(h) != NULL);
-    ASSERT_EQ(nm_chat_app_interest(h->app, set, TUI_IO_SOURCE_MAX), 1);
+    ASSERT_EQ(nm_chat_app_sources(h->app, set, TUI_IO_SOURCE_MAX), 1);
     ASSERT_EQ(set[0].handle, job_handle);
     ASSERT_EQ(set[0].flags, NM_INTEREST_READ);
 
@@ -7786,7 +7836,7 @@ static int clip_drive_only(AppHarness *h, int budget_ms)
         if (wall_ms() - t0 > (long long)budget_ms)
             return -1;
         NmSource set[8];
-        size_t n = nm_proc_interest(set, 8, -1);
+        size_t n = nm_proc_sources(set, 8, -1);
         int ready = 0;
         if (n > 0 && nm_source_wait_any(set, n, 10) == 0) {
             for (size_t i = 0; i < n; i++)
@@ -12238,6 +12288,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_ctrl_d_quits_after_a_turn);
     RUN_TEST(test_ctrl_d_deletes_at_a_nonempty_prompt_after_a_turn);
     RUN_TEST(test_tick_fires_stream_inactivity_timeout);
+    RUN_TEST(test_finishing_tail_stands_down_the_inactivity_deadline);
     RUN_TEST(test_connect_error_prints_and_returns_to_idle);
     RUN_TEST(test_connect_walk_notice_is_printed);
     RUN_TEST(test_black_hole_connect_is_bounded_by_the_tick);

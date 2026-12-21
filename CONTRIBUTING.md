@@ -241,8 +241,9 @@ outrank the wine smoke above.
   scenarios under `tests/e2e_portty` run through coffer's ConPTY backend when
   `coffer` and `python3` are on `PATH` — including the `!` shell run.
 - **Real Schannel:** `NM_LIVE_TLS=1 build/tests/test_tls.exe -v` runs two live
-  legs against a public endpoint: the blocking fetch and one through
-  `nm_connect_async` with the fd armed by `WSAEventSelect`, the TUI's own shape
+  legs against a public endpoint: the tests' synchronous pump over the step
+  seam and one driven through `nm_connect_async` with the fd armed by
+  `WSAEventSelect`, the TUI's own shape
   (a held association owns the socket's mode, so this is the composition the
   step machine runs in on Windows). The full path adds a turn through the TUI
   under coffer with a throwaway `NEVERMORE_AUTHINFO` holding the one provider
@@ -254,11 +255,12 @@ outrank the wine smoke above.
   the pulse is colour, so read the `-o` raw capture for the `38;2;r;g;b` runs
   before each `●` — a smooth ramp up and down for the budget's length is the
   property, and the turn must then fail with the handshake's timeout reason.
-- **A blocking send into a closed peer does not park on real Winsock** (it did
-  under wine 11.20). Loopback takes the whole megabyte before the peer's reset
-  is visible to `send()`, so the send reports done and the exchange ends at the
+- **A send into a closed peer does not park on real Winsock** (it did under
+  wine 11.20). Loopback takes the whole megabyte before the peer's reset is
+  visible to `send()`, so the send reports done and the exchange ends at the
   response head with the peer-closed error; `test_transport_survives_a_closed_peer`
-  pins that it ENDS with an error, inline (no `fork`, no SIGPIPE to survive).
+  drives the step seam synchronously and pins that it ENDS with an error,
+  inline (no `fork`, no SIGPIPE to survive).
 - **SSPI resources are pinned as a balance, not a measurement.** A skipped
   `FreeCredentialsHandle`/`DeleteSecurityContext` leaves HeapWalk and
   private-bytes totals inside their noise, so a heap probe would pass over a

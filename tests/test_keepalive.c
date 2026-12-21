@@ -317,7 +317,7 @@ static void test_connected_queue_drains_before_the_wait(void)
     ASSERT_NOT_NULL(c);
     ASSERT_EQ(nm_request_queue(c, "GET", "/models", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
-    NmSource src = nm_connection_interest(c);
+    NmSource src = nm_connection_source(c);
     ASSERT_EQ(src.handle, (intptr_t)nm_connection_fd(c));
     ASSERT_EQ(src.flags, NM_INTEREST_READ); /* the send drained in the queue */
     ASSERT_EQ(nm_ts_accepts(s), 1);         /* and no redial was needed */
@@ -335,7 +335,7 @@ static void test_connected_queue_drains_before_the_wait(void)
     for (;;) {
         long n = nm_read_body(c, buf, sizeof(buf));
         if (n == NM_READ_WOULD_BLOCK) {
-            NmSource i = nm_connection_interest(c);
+            NmSource i = nm_connection_source(c);
             ASSERT_EQ(i.flags, NM_INTEREST_READ);
             if (nm_ts_wait(s, i.handle, i.flags, 5000) == 0) {
                 fprintf(stderr, "  (queue case stalled: no reply byte "

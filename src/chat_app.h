@@ -130,7 +130,7 @@ void nm_chat_app_set_config(NmChatApp *app, NmConfig *cfg);
 
 /* nacre event-loop integration — main.c wires these into
  * TuiRuntimeConfig (event_data = the app):
- *   fill_io_sources     -> nm_chat_app_interest (translated in main.c)
+ *   fill_io_sources     -> nm_chat_app_sources (translated in main.c)
  *   on_io_ready         -> nm_chat_app_external_ready
  *   on_tick             -> nm_chat_app_tick
  *   get_tick_timeout_ms -> nm_chat_app_tick_ms (an ETA: -1 none, 0 due now)
@@ -146,7 +146,7 @@ void nm_chat_app_set_config(NmChatApp *app, NmConfig *cfg);
  * too small for the set drops trailing jobs (they cannot be drained
  * while unsubscribed), which is why NM_PROC_MAX_JOBS leaves the app's own slots
  * (the agent, a catalog fetch, a balance fetch). */
-size_t nm_chat_app_interest(NmChatApp *app, NmSource *out, size_t cap);
+size_t nm_chat_app_sources(NmChatApp *app, NmSource *out, size_t cap);
 
 /* Dispatch one source's readiness.  The agent's own source steps the
  * agent (whose step drains via the live tool); any other is a

@@ -61,7 +61,7 @@ typedef enum
     NM_TRANSPORT_ERR_NOMEM
 } NmTransportStatus;
 
-/* Connect diagnostics (out-parameter of nm_connect / nm_connect_async).
+/* Connect diagnostics (out-parameter of nm_connect_async).
  * detail is ALWAYS set when status != NM_TRANSPORT_OK — the always-set
  * contract: every failure carries a human-readable reason. */
 typedef struct NmConnectInfo
@@ -76,10 +76,29 @@ typedef struct NmConnectInfo
 
 typedef struct NmConnection NmConnection;
 
-/* Open a connection to host:port, negotiating TLS when mode asks for it.
- * NULL + info out on failure. info may be NULL. */
-NmConnection *nm_connect(const char *host, int port, NmTransportMode mode,
-                         NmConnectInfo *info);
+/* The connection phase machine's states (nm_connection_step):
+ *
+ *   IDLE        connected, no request queued
+ *   CONNECTING  nm_connect_async: non-blocking connect() in flight
+ *   HANDSHAKE   TLS only: the connect is done and the handshake is in
+ *               flight, one attempt per step (the backend reports the
+ *               direction it needs; the loop waits, the budget comes
+ *               from nm_connection_wait_ms)
+ *   SENDING     request serialized into the owned buffer, draining
+ *   READING     request fully on the wire; response head + body
+ *               (the resumable nm_read_body machinery)
+ *
+ * A caller with its own deadline (a fetch's inactivity window) can ask
+ * where the exchange is through nm_connection_phase. */
+typedef enum
+{
+    NM_CONN_IDLE = 0,
+    NM_CONN_CONNECTING,
+    NM_CONN_HANDSHAKE,
+    NM_CONN_SENDING,
+    NM_CONN_READING
+} NmConnPhase;
+
 void nm_connection_close(NmConnection *conn);
 
 /* The idle-connection pool (the keep-alive seam). One idle connection
@@ -105,9 +124,9 @@ void nm_connection_close(NmConnection *conn);
  *            mid-run. No atexit: reachable globals are not leaks and
  *            the kernel closes the fds at exit.
  *
- * The blocking transport (nm_connect and friends, test-only) stays
- * out of the pool by construction: its connections are blocking and
- * release refuses to shelve one. */
+ * One connection model: every connection is non-blocking from birth and
+ * driven by the phase machine, so the pool has no second mode to keep
+ * out. */
 NmConnection *nm_connection_acquire(const char *host, int port,
                                     NmTransportMode mode,
                                     NmConnectInfo *info);
@@ -120,22 +139,13 @@ void nm_connection_pool_flush(void);
  * connection has no failure recorded. */
 const char *nm_connection_last_error(const NmConnection *conn);
 
-/* Bound the BLOCKING reads on this connection (SO_RCVTIMEO): a read
- * that sees no bytes within `seconds` fails instead of hanging. For
- * the one-shot fetch paths (model catalogs, /models) so a wedged
- * peer (a local daemon that accepted but never answers) degrades to
- * the static fallback instead of freezing the app. seconds 0 clears
- * the timeout. Best-effort: returns ERR_SOCKET on failure. */
-NmTransportStatus nm_connection_set_recv_timeout(NmConnection *conn,
-                                                 int seconds);
-
 /* Per-address connect budget (ms). A hostname can resolve to several
  * addresses (typically IPv6 first, then IPv4); the connect walks them
  * one at a time and moves on when one goes silent for this long, so a
  * black-holed address family degrades in under a second per address
  * instead of the OS's ~130 s connect timeout (which is what an
  * IPv4-only network with advertised-but-unroutable IPv6 looks like).
- * Applies to both the blocking nm_connect and the async step machine.
+ * Applies to the connect walk in the step machine.
  * 750 ms: the budget bounds SYN-ACK, and a healthy peer answers a
  * loopback/co-LAN/anycast endpoint far inside it, while a black hole
  * surfaces in time for a human to still connect the dots with the
@@ -281,6 +291,10 @@ typedef struct NmSource
  * the event loop (a chat stream, a catalog fetch) agrees. */
 int nm_socket_source_kind(void);
 
+/* A source with nothing to wait on (handle -1, no interest): the common
+ * "this drive has no wait target right now" answer. */
+NmSource nm_source_none(void);
+
 /* Blocking wait for the first ready source in `set`, up to `timeout_ms`:
  * 0 = a source is ready, 1 = timeout, -1 = error / nothing to wait on.
  * Every kind is handled — a POSIX fd, a Windows SOCKET, a Windows
@@ -304,7 +318,11 @@ int nm_source_wait_any(const NmSource *set, size_t n, int timeout_ms);
  * flight (the backend reports it: a connected socket is writable almost
  * always, so a standing WRITE there would busy-loop); READ|WRITE while a
  * send is pending; READ once the request is fully on the wire. */
-NmSource nm_connection_interest(NmConnection *conn);
+NmSource nm_connection_source(NmConnection *conn);
+
+/* The connection's current phase (NM_CONN_*). A nil connection reads
+ * IDLE. */
+NmConnPhase nm_connection_phase(const NmConnection *conn);
 
 /* Open a connection WITHOUT blocking on connect(): the socket is
  * non-blocking and connect() is in flight (EINPROGRESS /
@@ -326,7 +344,7 @@ NmSource nm_connection_interest(NmConnection *conn);
  *
  * Drive contract:
  *   conn = nm_connect_async(host, port, PLAIN, &st)
- *   ... later, when ready per nm_connection_interest:
+ *   ... later, when ready per nm_connection_source:
  *   nm_connection_step(conn)  // CONNECTING -> HANDSHAKE -> SENDING -> READING
  * A failed connect surfaces as ERR_SOCKET from the step (check
  * SO_ERROR semantics are the app's business — the step polls the
@@ -365,61 +383,26 @@ NmTransportStatus nm_connection_step(NmConnection *conn);
 #define NM_TRANSPORT_PENDING 100
 
 /* Queue a request on the connection: serialize into the owned request
- * buffer (grown geometrically, reused across requests), then SEND when
- * the socket is already connected. Returns OK once the bytes are on the
- * wire (the response head is NOT read: nm_read_body() steps pull it),
- * PENDING when the send buffer had no room or a stale-reuse redial is
- * dialling (`nm_connection_step` drives both), or an ERR_* with the
- * reason on the connection.
+ * buffer (grown geometrically, reused across requests), then drain it
+ * when the socket is already connected. Returns OK when the request is
+ * serialized (on a connected socket that may already mean it is on the
+ * wire), PENDING when a connected socket's send buffer had no room or a
+ * stale-reuse redial is dialling (`nm_connection_step` drives connect,
+ * handshake and send; keep stepping until the phase is READING), or an
+ * ERR_* with the reason on the connection.
  *
  * The drain belongs here because a queued-but-unsent request is a wait
  * no readiness model owes the loop: POSIX's level-triggered poll sees a
  * writable socket at once, and WinSock's FD_WRITE is EDGE-triggered (the
  * first connect, or a send that hit WSAEWOULDBLOCK and later succeeded),
- * so an already-connected pooled socket signals nothing at all. One
- * implementation, two drives: the blocking nm_request() pumps the same
- * drain. A connection still CONNECTING/HANDSHAKE is NOT drained here —
- * the phase machine owns that order. */
+ * so an already-connected pooled socket signals nothing at all. A
+ * connection still CONNECTING/HANDSHAKE is NOT drained here — the phase
+ * machine owns that order. */
 NmTransportStatus nm_request_queue(NmConnection *conn, const char *method,
                                    const char *path,
                                    const NmRequestHeader *headers,
                                    size_t n_headers, const char *body,
                                    size_t body_len);
-
-/* The BLOCKING drive of the handshake step machine — one implementation,
- * two drives (nm_connection_step is the event-driven one). It runs one
- * attempt per iteration and waits for the declared direction between
- * them, against the handshake budget, so the wait it owns is the budget's
- * and nothing else. The TLS tail of the blocking nm_connect and any
- * one-shot caller that needs a ready connection use it; the async path
- * never does. Idempotent: a handshake already done is a no-op returning
- * OK. On failure the reason is on the connection
- * (nm_connection_last_error), named the one way. */
-NmTransportStatus nm_connection_tls_handshake(NmConnection *conn,
-                                              const char *host);
-/* Send an HTTP/1.1 request and read the response head (status line +
- * headers). The body is then streamed via nm_read_body() so SSE events
- * surface as they arrive.
- *
- * method: "GET" | "POST"
- * path:   request target including query string
- * body:   may be NULL for GET; sent as-is (caller pre-serializes JSON)
- */
-NmTransportStatus nm_request(NmConnection *conn, const char *method,
-                             const char *path, const NmRequestHeader *headers,
-                             size_t n_headers, const char *body, size_t body_len);
-
-/* Event-driven split of nm_request (phase 4): send only. Returns
- * once the request bytes are on the wire — the response head is NOT
- * read. The head then arrives through nm_read_body() steps (the
- * head parser is resumable; nm_response() fields fill in as bytes
- * land). Callers may switch to non-blocking reads after this
- * returns; set_nonblocking after request_send is the expected order. */
-NmTransportStatus nm_request_send(NmConnection *conn, const char *method,
-                                  const char *path,
-                                  const NmRequestHeader *headers,
-                                  size_t n_headers, const char *body,
-                                  size_t body_len);
 
 typedef struct NmResponse
 {
@@ -467,12 +450,11 @@ const char *nm_response_header(const NmConnection *conn, const char *name);
  * For chunked responses the de-chunking is transparent: the caller sees
  * a plain byte stream.
  *
- * Non-blocking mode (phase 4, event-driven): call
- * nm_connection_set_nonblocking() after nm_request() returns OK, then
- * nm_read_body() becomes a "pull what's ready" step: it additionally
- * returns NM_READ_WOULD_BLOCK (-2) when the socket has no bytes
- * pending. Reads are resumable at any boundary (mid response-head,
- * mid chunk header, mid chunk data) — all parse state lives in the
+ * The connection is non-blocking from birth: nm_read_body() is a "pull
+ * what's ready" step and returns NM_READ_WOULD_BLOCK (-2) when the
+ * socket has no bytes pending (wait on nm_connection_source and call
+ * again). Reads are resumable at any boundary (mid response-head, mid
+ * chunk header, mid chunk data) — all parse state lives in the
  * connection, nothing is dropped between calls.
  *
  * Gzip bodies are decoded transparently below this same call: every
@@ -482,15 +464,18 @@ const char *nm_response_header(const NmConnection *conn, const char *name);
  * before the call returns). */
 long nm_read_body(NmConnection *conn, char *buf, size_t buf_len);
 
+/* Advance the response head only, WITHOUT consuming body bytes: returns
+ * NM_TRANSPORT_OK once the head is parsed (nm_response() fields and
+ * nm_response_header() are valid; body bytes that arrived with the head
+ * stay buffered for nm_read_body), NM_TRANSPORT_PENDING while more bytes
+ * are needed (wait on nm_connection_source), or an ERR_* (the head's
+ * framing failure; the reason is on the connection). The request must be
+ * fully on the wire (the phase is READING). nm_read_body parses the head
+ * itself for a caller that never calls this. */
+NmTransportStatus nm_connection_read_head(NmConnection *conn);
+
 #define NM_READ_WOULD_BLOCK  (-2) /* socket would block: call again later */
 #define NM_WRITE_WOULD_BLOCK (-3) /* socket send would block: later */
-
-/* Flip the connection's socket to non-blocking for the body-streaming
- * phase. Call AFTER nm_request() (the request send + response-head
- * wait are the blocking phase; the body stream is the event-driven
- * one). Works for plain AND TLS connections: the TLS record layer
- * reports would-block so the body stream is event-driven there too. */
-NmTransportStatus nm_connection_set_nonblocking(NmConnection *conn);
 
 /* The OS socket fd, for an event loop's poll set (nacre's
  * get_external_fd). -1 if not connected. TLS connections still expose
@@ -506,8 +491,8 @@ int nm_connection_fd(NmConnection *conn);
  * readable. An interest-driven loop therefore never steps the walk,
  * and the per-address budget — the whole point of the walk — never
  * fires. Folding this into the loop's tick gives the budget a drive
- * on the event-driven path, exactly as a tool's deadline_ms gives a
- * silent child a drive (see NmTool.deadline_ms).
+ * on the event-driven path, exactly as a tool's wait_ms gives a
+ * silent child a drive (see NmTool.wait_ms).
  *
  * 0 = the current attempt's budget is spent: step NOW and the walk
  * advances to the next address. -1 = nothing to wait for (not
@@ -519,9 +504,7 @@ int nm_connection_fd(NmConnection *conn);
  * deadline. It reads: 0 = the budget is spent (step NOW and the step
  * names the timeout), -1 = no budget (`handshake_timeout = off`, so the
  * phase is purely interest-driven), positive = the ms left.
- *
- * Non-blocking drives only: the blocking nm_connect walks and handshakes
- * inline and needs no external drive. */
+ */
 int nm_connection_wait_ms(const NmConnection *conn);
 
 /* ---------------------------------------------------------------- */
@@ -559,15 +542,13 @@ typedef struct NmTlsBackend
      * caller zeroes it before the call: a backend that forgets must not
      * be able to leave a stale WRITE in the interest, because a connected
      * socket is almost always writable and a standing WRITE busy-loops
-     * the runtime (see nm_connection_interest). */
+     * the runtime (see nm_connection_source). */
     NmTlsStep (*handshake_step)(void *ctx, int *want_write,
                                 const char **err);
     /* Returns bytes written, or -1 on failure or would-block. A
      * would-block write (a non-blocking fd whose send window is full)
      * is reported as -1 with *err left NULL, so the caller steps again
-     * on writability; a real failure sets *err. The blocking send path
-     * (request drain before the fd is flipped) never sees would-block,
-     * so -1 is unambiguously fatal there. */
+     * on writability; a real failure sets *err. */
     long (*write)(void *ctx, const char *buf, size_t len, const char **err);
     /* Returns bytes read, 0 = EOF, -1 = error, or NM_READ_WOULD_BLOCK
      * when the socket is non-blocking and nothing is pending. The
@@ -578,9 +559,9 @@ typedef struct NmTlsBackend
     void (*close)(void *ctx);
 } NmTlsBackend;
 
-/* The backend selected at configure time. Plain when no TLS backend
- * was found — nm_connect() fails with NM_TRANSPORT_ERR_TLS for
- * NM_TRANSPORT_TLS in that case. */
+/* The backend selected at configure time. NULL when no TLS backend was
+ * found — nm_connect_async() refuses NM_TRANSPORT_TLS with
+ * NM_TRANSPORT_ERR_TLS in that case. */
 const NmTlsBackend *nm_tls_backend(void);
 
 /* ---------------------------------------------------------------- */

@@ -139,7 +139,7 @@ readers use.
 **Request headers** a provider needs (OpenCode's session id,
 OpenRouter's app attribution) go through the shared client's `NmExtraHeader`
 array, between the auth header and the UA. The shared client appends them in
-order so the blocking and event-driven drives cannot drift. A value must outlive
+order so the one chat implementation cannot drift. A value must outlive
 the queue call: a literal, a process-static slot, or the environment's own
 string.
 
@@ -182,9 +182,10 @@ entry counts and `getenv` is never consulted directly.
 
 - `models()` is **blocking**: `models_begin` + `nm_catalog_run` +
   `models_cached`.
-- `models_begin/step/source/end` is the event-driven drive. `models_cached` is
-  the **never-fetching** read to use after a terminal step; calling `models()`
-  after a failed fetch would start a second, blocking one. `models_begin`
+- `models_begin/step/source/wait_ms/end` is the event-driven drive.
+  `models_cached` is the **never-fetching** read to use after a terminal
+  step; calling `models()` after a failed fetch would start a second,
+  blocking one. `models_begin`
   returns 0 when there is nothing to fetch (cached, gated off, or already in
   flight).
 
@@ -193,7 +194,10 @@ with a per-request **inactivity** budget (5 s of silence). A total budget cannot
 tell a slow peer from a hung one (the OpenRouter catalog is ~907 KB: ~0.3 s from
 the Cloudflare edge cache that serves it today, 2-3 s when a miss makes the
 origin generate it — the re-probe's "fast until it isn't", docs/OPENROUTER-API.md
-§2).
+§2). The window covers a stalled **send** phase too (armed at `NM_CONN_SENDING`
+and re-armed on a writable wake): the connect walk and TLS handshake keep
+their own budgets, but a peer whose window is closed announces nothing and
+would otherwise leave `wait_ms` at -1 forever.
 
 The catalog source (`source.c`) is the model picker's data seam: `NmListSource`,
 not `NmSource`, because `transport.h` owns `NmSource` for a waitable I/O source.
@@ -209,7 +213,7 @@ Rules that follow from where the seam runs:
   model claims no capability and keeps its tools. The one-shot CLI is the
   exception, because it has no event loop to protect: ask mode warms the catalog
   before building the agent, as `nevermore models` does.
-- **The fetch is waited on directly, never polled.** `nm_chat_app_interest`
+- **The fetch is waited on directly, never polled.** `nm_chat_app_sources`
   emits the agent's source, an in-flight catalog fetch's socket, an in-flight
   balance fetch's socket, then the jobs (`TUI_IO_SOURCE_MAX` is full: 29 jobs
   plus those three). A fetch that goes silent is bounded by its own deadline
@@ -408,10 +412,9 @@ the loop — POSIX's level-triggered poll happens to answer it, and Windows'
 `WSAEventSelect` happens to answer a _declared_ interest at association
 (measured: FD_WRITE on a connected socket, FD_READ for bytes that arrived under
 a retired slot's event) — but the request itself can arrive before the loop's
-next binding, and there is no reason to spend a round trip on the question. The
-blocking drive has always worked this way (`nm_socket_request_send` is queue +
-drain); this is the same rule for the step drive, which is what makes the pool's
-`acquire + queue` sequence leave `READING` behind it.
+next binding, and there is no reason to spend a round trip on the question. It is
+the step drive's rule, which is what makes the pool's `acquire + queue` sequence
+leave `READING` behind it.
 
 **Provider response metadata is a per-round fact** with its own seam
 (`NmRoundMeta` in `NmChatResult.meta`): the upstream that served
@@ -439,9 +442,9 @@ provider, and it is set only when the wire actually reported something.
   workspace default fills the field in server-side, so absent is not `default`.
 - **A trailer that lands after `[DONE]` is still captured, on a bounded wait**
   (`tail_step`, 250 ms): a chunked response's terminator and trailers can arrive
-  in a later segment than the marker. The deadline rides `chat_stream_wait_ms`,
+  in a later segment than the marker. The deadline rides `chat_wait_ms`,
   the stream-inactivity deadline stands down meanwhile
-  (`chat_stream_finishing`), and however the tail ends the round is OK because
+  (`chat_finishing`), and however the tail ends the round is OK because
   the answer has already rendered.
 
 **A provider's request-body cap is a wire fact, and crossing it is refused
@@ -466,8 +469,8 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   (`vsnprintf(NULL, 0, ...)` + `va_copy`) before formatting into the growable
   buffer. A fixed scratch once dropped the tail of a long request line and glued
   the next header onto it (a 400).
-- **Connect is a bounded address walk**, in both the blocking `nm_connect` and
-  the async step machine. Addresses are dialled one at a time and a black-holed
+- **Connect is a bounded address walk** in the step machine. Addresses are
+  dialled one at a time and a black-holed
   one (the v6-first address on a v4-only network) is abandoned after
   `connect_timeout` (default 750 ms) instead of the OS's ~130 s. The last
   failure is process-global (`nm_connection_connect_error`) for the app's error
@@ -499,14 +502,13 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   **A step never waits:** the backend vtable is `handshake_new` (context, no
   I/O) plus `handshake_step` (one attempt, reporting WANT with `*want_write`,
   DONE, or ERR with a reason), so the event loop owns every wait and
-  `nm_connection_interest` declares exactly the direction asked (a standing
+  `nm_connection_source` declares exactly the direction asked (a standing
   WRITE on a connected socket would busy-loop). The budget lives on the
   connection (`hs_t0`, `nm_handshake_left`), and `nm_connection_wait_ms` hands
   the loop the remaining time as a deadline, since a silent peer produces no
-  socket event. The blocking path (`nm_connection_tls_handshake`) pumps the same
-  states, so there is one implementation and two drives. Schannel has no
-  would-block status, so its step is an explicit state machine; its SSPI token
-  is owned by the connection's context and freed exactly once.
+  socket event. Schannel has no would-block status, so its step is an explicit
+  state machine; its SSPI token is owned by the connection's context and freed
+  exactly once.
 - **A write backend reports progress, not a binary verdict.** A partial send
   returns the bytes accepted, and only would-block with nothing accepted is `-1`
   / `NM_WRITE_WOULD_BLOCK`. Answering "nothing written" for a partly sent buffer
@@ -559,8 +561,8 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   conn id, a `redial` wire line naming both ids, and the retained request
   re-drained after the dial. One redial per exchange; a failure after the
   first response byte is final (it can never reach the round-level retry, so
-  a POST is never re-billed after the model started answering). The blocking
-  transport stays out of the pool by construction.
+  a POST is never re-billed after the model started answering). Every
+  connection is non-blocking from birth, so the pool has no second mode.
 - **Content-Encoding is negotiated explicitly, and decoded below every caller.** Every request carries
   `Accept-Encoding: gzip` — unconditional wire policy emitted at the ONE seam (`nm_socket_request_queue`, beside
   the keep-alive switch); there is no knob. The response side is verdict-inline in `parse_head`: absent or
@@ -582,14 +584,26 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
 
 `src/agent.c`: stream, tool call, execute, stream; a plain C state machine with
 UI callbacks fired from inside. The event-driven seam is `nm_agent_start` /
-`nm_agent_step` / `nm_agent_source` / `nm_agent_cancel`, and `nm_agent_turn` is the
-blocking pump over the same seam (one implementation, two drives). Tool work
+`nm_agent_step` / `nm_agent_source` / `nm_agent_wait_ms` / `nm_agent_cancel`,
+and `nm_agent_turn` is the blocking drive over the same seam (`nm_drive_run`,
+one implementation, two drivers). Tool work
 lives in an external process: a worker-backed tool spawns the hidden `__tool`
 filter and the parent polls its response pipe; the job family owns long-lived
 processes and polls their PTY. The step drains the source, parses frames, and
 applies the state delta; the loop's tick enforces the budget. There is no
 per-tool scheduler. A provider switch builds a fresh agent, and with it a fresh
 session, ledger and skills registry.
+
+**One drive contract, two drivers (`drive.h`).** Every async operation — a
+connection, a chat stream, a catalog fetch, a tool call, an agent turn —
+exposes the same three answers: `step` (make progress without blocking),
+`source`/`fill` (what `NmSource` to wait on while pending), and `wait_ms`
+(-1 readiness-driven, 0 due now, >0 ms until the next deadline or poll
+cadence). The event loop waits on the sources (`nm_chat_app_sources`) and
+ticks at the nearest `wait_ms` (`nm_chat_app_tick_ms`); synchronous contexts
+drive the same contract with `nm_drive_run`, which waits on the source (or a
+short poll when there is none) and steps again. There is no other wait loop
+and no per-seam slice constant.
 
 **Inactivity counts wire bytes, not events.** `NmChatResult.traffic` (set
 whenever a step moved response bytes, including SSE keep-alive comments that
@@ -917,24 +931,31 @@ the ledger answers. It lives and dies with the agent.
   with no deadline to rescue a synchronous call). `probe_file_size` is a `stat`;
   `read_file_bytes` refuses non-regular paths before `fopen` and checks `ferror`
   after `fread`; a failed read fails with the cause and never reads as empty.
-- **`web_search`** (`tools_websearch.c`) uses a local SearXNG over the
-  transport's async phase machine, and is the first tool needing **write**
-  interest (connect/send) as well as read: `NmTool.source` fills a whole
-  `NmSource` (handle, interest, kind). It caches reachability for the session,
-  and the latch is **transport-level only: an HTTP status is an answer and never
-  latches** (latching on a 4xx once turned one long query into "unreachable" for
-  every later call). The per-request deadline rides `NmTool.deadline_ms`. The
-  TLS handshake is bounded by `handshake_timeout`.
+- **`web_search`** (`tools_websearch.c`) queries a local SearXNG from the
+  hidden tool worker, where the request is a bounded `nm_drive_run` pump over
+  the transport's step machine (connect, handshake, send, head and body all
+  end at `searxng_timeout`), so no HTTP ever runs on the event-loop thread and
+  the worker's own waits are bounded too; the parent's deadline kills the
+  worker as the backstop and its timeout hook applies the reachability latch. The latch is **transport-level only: an HTTP status is an
+  answer and never latches** (latching on a 4xx once turned one long query
+  into "unreachable" for every later call).
 - **Worker processes are the one tool shape.** A worker-backed tool (every
   thing except the job family) spawns the hidden `nevermore __tool` filter: the
   parent stages the request (tool name, raw args, a context snapshot) in an
   unlinked temp fd, polls the response pipe, and applies the `OUT`/`IMG`/`META`
   frames. The worker runs the tool body synchronously (`NmTool.run`) — a file
   read, a recursive `search_dir` walk, a blocking SearXNG GET — so no tool code
-  runs on the event-loop thread and no tool implements begin/step/source. The
-  parent's one generic runner (`tool_runner.c`) owns the spawn, the frame
-  parser, the output/ledger/config deltas, the `tool_timeout` budget and the
-  process-group kill. `search_dir` is the reason this exists: its synchronous
+  runs on the event-loop thread and no tool implements its own scheduling: each
+  tool points its `begin/step/source/wait_ms/end` drive at the one generic
+  runner (`tool_runner.c`), which owns the spawn, the frame parser, the
+  output/ledger/config deltas, the `tool_timeout` budget and the process-group
+  kill. `nm_toolset_execute` is the blocking drive of that same seam
+  (`nm_drive_run`), never a second execution path. `search_dir` is the reason
+  the worker exists: its synchronous walk once froze the spinner and the tty
+  for minutes; it now blocks only its worker. The job family
+  (`exec_command`/`write_stdin`/`kill_job`) is the deliberate exception: its
+  process already exists, and its generic job runner polls that PTY (see
+  Process jobs).
   walk once froze the spinner and the tty for minutes; it now blocks only its
   worker. The job family (`exec_command`/`write_stdin`/`kill_job`) is the
   deliberate exception: its process already exists, and its generic job runner
@@ -999,8 +1020,9 @@ registry is global because `NmToolCtx` carries no manager.
   re-resolves with `nm_proc_find`, and `end` must not close the job; (2)
   `nm_proc_take_output` is a **delta** since the last take; a job whose exit was
   reported is closed, one that outlived its window stays registered; (3) the
-  yield window is `NmTool.deadline_ms`, not a poll, since the wait set only
-  wakes on fd activity. `nm_proc_close_all` is on the teardown path.
+  yield window is `NmTool.wait_ms`, not a poll, since the wait set only wakes
+  on fd activity; a live job whose output handle retired polls at
+  `NM_PROC_IDLE_POLL_MS` (nothing can announce its exit). `nm_proc_close_all` is on the teardown path.
 - **Never block the loop on a child's reap** (macOS PTY deadlock). XNU finishes
   a pty leader's exit only after its output queue drains, and the parent is the
   only reader, so a blocking `waitpid` and the child wait on each other.

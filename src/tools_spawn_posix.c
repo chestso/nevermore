@@ -24,11 +24,13 @@
 #include <unistd.h>
 
 #include "json.h"
+#include "proc.h" /* NM_PROC_IDLE_POLL_MS */
 #include "tools.h"
 
 #include "tools_internal.h"
 
 #include "clock.h" /* nm_monotonic_seconds (the inactivity deadline) */
+#include "drive.h" /* nm_drive_run (the worker body's pump) */
 #include "tool_runner.h"
 
 #define SPAWN_CAPTURE_MAX (256 * 1024) /* hard cap; clamped result body */
@@ -604,6 +606,28 @@ static NmToolStatus run_command_step(NmToolExec *e, NmToolResult *out)
     return out->status;
 }
 
+/* The worker-side drive's deadline seam: the inactivity budget while
+ * output is flowing, and a short poll once the pipe closed (a live
+ * child whose exit announces on nothing must be reaped, and the exit
+ * grace must close). */
+static int run_command_wait_ms(const NmToolExec *e)
+{
+    if (!e)
+        return -1;
+    int best = -1;
+    if (!e->eof && e->fd >= 0 && e->budget_ms > 0)
+        best = nm_until_ms(e->deadline);
+    if (e->fd < 0 && !e->reaped) {
+        int grace = e->exit_grace > 0.0 ? nm_until_ms(e->exit_grace)
+                                        : NM_PROC_IDLE_POLL_MS;
+        if (grace <= 0 || grace > NM_PROC_IDLE_POLL_MS)
+            grace = NM_PROC_IDLE_POLL_MS;
+        if (best < 0 || grace < best)
+            best = grace;
+    }
+    return best;
+}
+
 /* The child's output pipe, readable (a descriptor on every POSIX
  * host, so the kind is the platform's own). */
 static int run_command_source(NmToolExec *e, NmSource *out)
@@ -659,6 +683,37 @@ static NmToolResult run_command_missing_command(const NmJson *args)
         "missing or empty command (expected argument \"command\")");
 }
 
+/* The worker body's blocking drive (nm_drive_run over this capture). */
+typedef struct
+{
+    NmToolExec *exec;
+    NmToolResult *result;
+} RunCommandDrive;
+
+static int run_drive_step(void *vp)
+{
+    RunCommandDrive *d = vp;
+    return run_command_step(d->exec, d->result) == NM_TOOL_RUNNING;
+}
+
+static size_t run_drive_fill(const void *vp, NmSource *out, size_t cap)
+{
+    const RunCommandDrive *d = vp;
+    if (!cap)
+        return 0;
+    NmSource src = nm_source_none();
+    if (!run_command_source(d->exec, &src) || src.handle < 0 || !src.flags)
+        return 0;
+    out[0] = src;
+    return 1;
+}
+
+static int run_drive_wait_ms(const void *vp)
+{
+    const RunCommandDrive *d = vp;
+    return run_command_wait_ms(d->exec);
+}
+
 /* Worker body: drive the child's I/O synchronously, with the tool's own
  * inactivity budget. The worker may block; the parent's generic budget is
  * only the backstop. SIGTERM from a cancel kills the child's group and
@@ -692,14 +747,10 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
         return nm_tool_result_error("failed to start command");
     }
     NmToolResult r = { 0 };
-    for (;;) {
-        NmToolStatus st = run_command_step(e, &r);
-        if (st != NM_TOOL_RUNNING)
-            break;
-        NmSource src = { -1, 0, NM_SRC_FD };
-        if (run_command_source(e, &src) && src.handle >= 0)
-            nm_source_wait_any(&src, 1, 100);
-    }
+    RunCommandDrive rd = { e, &r };
+    NmDrive drive = { &rd, run_drive_step, run_drive_fill, run_drive_wait_ms,
+                      NULL };
+    nm_drive_run(&drive);
     run_command_end(e);
     sigaction(SIGTERM, &old, NULL);
     return r;
@@ -732,12 +783,11 @@ const NmTool nm_tool_run_command = {
     .render = nm_tool_render_run_command,
     .emoji = "🚀",
     .params_schema = run_command_schema,
-    .execute = nm_tool_process_exec,
     .run = nm_tool_run_command_run,
     .begin = nm_tool_process_begin,
     .step = nm_tool_process_step,
     .source = nm_tool_process_source,
-    .deadline_ms = nm_tool_process_deadline_ms,
+    .wait_ms = nm_tool_process_wait_ms,
     .end = nm_tool_process_end,
     .timeout_ms = run_command_parent_no_timeout,
 };

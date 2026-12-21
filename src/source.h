@@ -8,10 +8,11 @@
  * SOURCE returning a uniform record. The picker never knows which
  * source it drives.
  *
- * Sources are synchronous today (static + registry); phase 5's wire
- * source (ollama /api/tags, openrouter /models) rides the same seam
- * with fetch_begin/step/fd so the popup can poll it without
- * blocking the UI path (event-driven principle).
+ * A source is the listing plane's async drive: fetch_begin starts a
+ * fetch, step advances it, io names the wait target (NmSource) and
+ * wait_ms the deadline, so the popup can fetch over the wire without
+ * blocking the UI path (event-driven principle). Sync sources answer
+ * at begin and never pend.
  *
  * Memory (reuse principle): entries live in the source, rebuilt in
  * place per fetch; items() hands out borrowed pointers valid until
@@ -56,7 +57,7 @@ typedef struct NmEntry
 
 typedef enum
 {
-    NM_FETCH_PENDING = 0, /* more to read; poll nm_source_fd */
+    NM_FETCH_PENDING = 0, /* more to read; poll nm_source_io */
     NM_FETCH_OK,          /* complete; items() is the answer */
     NM_FETCH_ERR          /* fetch failed; items() is empty/last-good */
 } NmFetchStatus;
@@ -78,7 +79,7 @@ struct NmListSource
      * {-1} source when nothing (sync sources always). The listing
      * plane speaks the transport's NmSource so the event loop waits on
      * it directly. */
-    NmSource (*fd)(const NmListSource *s);
+    NmSource (*io)(const NmListSource *s);
 
     /* The fetch's deadline seam: ms until it wants a step with no fd
      * ready (a silent peer's budget), -1 when purely readiness-driven
@@ -116,7 +117,7 @@ NmListSource *nm_source_catalog_create(const NmProvider *provider,
 /* Generic vtable driver (NULL-safe). */
 int nm_source_fetch_begin(NmListSource *s, const char *query_hint);
 NmFetchStatus nm_source_step(NmListSource *s);
-NmSource nm_source_fd(const NmListSource *s);
+NmSource nm_source_io(const NmListSource *s);
 int nm_source_wait_ms(const NmListSource *s);
 void nm_source_cancel(NmListSource *s);
 const NmEntry *nm_source_items(const NmListSource *s, size_t *n);
