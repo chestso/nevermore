@@ -302,7 +302,12 @@ int nm_agent_reasoning_echo_frozen(const NmAgent *a);
  * never a synthesized or empty placeholder. A model that never speaks
  * reasoning_details therefore never receives the field, whatever this
  * says, and whatever the provider declared: a declaration is a mode, not
- * a licence to fabricate the bytes.
+ * a licence to fabricate the bytes. And only a CARRIER array rides:
+ * at least one element must be more than a plain reasoning.text fragment
+ * (a signature, an encrypted payload, a summary, a non-"unknown"
+ * format). Plain text wrappers (DeepSeek via Fireworks) stay in the
+ * session and off the wire — the model does not need them, and replaying
+ * them trips an upstream newline artifact.
  *
  * FROZEN ONCE SENT, with its OWN latch: the first request that actually
  * carries a `reasoning_details` field latches the mode for the rest of

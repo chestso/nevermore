@@ -632,9 +632,17 @@ Rules:
   echo fields differ.
 - **Strict echo-back for the signature:** only elements the model itself sent,
   never a synthesized placeholder, so a model that never speaks
-  `reasoning_details` never receives the field. The trace echo differs by
-  design: under `tools`/`all` a tool-call message sends `"reasoning_content":""`
-  even with no trace, because upstream replay checks test the field's presence.
+  `reasoning_details` never receives the field. And only a CARRIER array
+  rides: at least one element must be more than a plain `reasoning.text`
+  fragment (a signature, an encrypted payload, a summary, a non-`unknown`
+  format). Plain text wrappers (DeepSeek via Fireworks:
+  `{"type":"reasoning.text","text":…,"format":"unknown"}`) are kept in the
+  session but never sent — the model does not need them, and replaying them on
+  older assistant messages trips an upstream token-boundary newline artifact
+  (2026-12-21 wire, `deepseek/deepseek-v4.1-flash-1214` on Fireworks). The
+  trace echo differs by design: under `tools`/`all` a tool-call message sends
+  `"reasoning_content":""` even with no trace, because upstream replay checks
+  test the field's presence.
 - **Each knob freezes separately** once a request has actually carried its field
   (`nm_agent_reasoning_echo_frozen`). A prefix that gains or loses either field
   is a different prefix, so a mid-chat change would throw the prompt cache away

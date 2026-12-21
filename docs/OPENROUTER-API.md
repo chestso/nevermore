@@ -267,6 +267,20 @@ not read for this purpose. The two carriers are two knobs on purpose,
 with two freeze latches, because a prefix that gains or loses either
 field is a different prefix.
 
+**Not every `reasoning_details` array is a signature.** Some routes
+wrap the trace itself: DeepSeek via Fireworks (`deepseek/deepseek-v4.1-flash-1214`,
+wire dump 2026-12-21) sends one
+`{"type":"reasoning.text","text":…,"format":"unknown","index":0}`
+element per chunk — no `signature`, no encrypted payload. The model
+does not need that back, and replaying it on older assistant messages
+correlates with an upstream streaming artifact: stray `\n` tokens
+injected between reasoning fragments (some rounds clean, some with
+hundreds, replayable from outside nevermore). nevermore therefore
+echoes an array only when it carries a real carrier — any element that
+is not a plain, signature-less `reasoning.text` fragment (a signature,
+an encrypted or summary element, a non-`unknown` format). Plain text
+wrappers stay in the session and off the wire.
+
 **What we have and have not observed**: nevermore's traffic has never
 been answered with a `missing thought_signature` — 105 of that dump's
 118 rounds worked fine without the signature — so the requirement has

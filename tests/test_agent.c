@@ -3334,6 +3334,149 @@ static void test_agent_signature_echoed_by_default(void)
     remove(FIXTURE);
 }
 
+/* A reasoning_details array that carries ONLY plain reasoning.text
+ * fragments (no signature, no opaque payload, format "unknown" —
+ * DeepSeek via OpenRouter/Fireworks) is not a carrier: it stays in the
+ * session but never rides the wire, even under `all`. Replaying it on
+ * older assistant messages trips an upstream token-boundary newline
+ * artifact. */
+static void test_agent_signature_plain_text_details_not_echoed(void)
+{
+    reset_capture();
+    write_fixture();
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 2;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
+        "\"reasoning_content\":\"thinking\",\"reasoning_details\":["
+        "{\"type\":\"reasoning.text\",\"text\":\"thinking\","
+        "\"format\":\"unknown\",\"index\":0}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_pt1\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
+        "\\\"}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
+             nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+    nm_agent_on_tool(agent, cap_tool);
+    nm_agent_on_state(agent, cap_state);
+
+    /* The trace echo is off: this test is about the structured carrier. */
+    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
+              0);
+    /* Default signature mode (all) — still: no carrier, no field. */
+    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
+    nm_agent_start(agent, "read it", NULL, 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+    ASSERT_STR_EQ(g_text, "read");
+    ASSERT_EQ(g_n_requests, 2);
+
+    /* The wire carries the tool call but not the text wrapper. */
+    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
+    ASSERT_TRUE(strstr(g_requests[1], "reasoning_details") == NULL);
+    /* Nothing was sent, so the signature latch did not fire. */
+    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 0);
+
+    /* Receipt and the session are untouched: the array is kept. */
+    const NmSession *sess = nm_agent_session(agent);
+    ASSERT_NOT_NULL(sess);
+    const NmSessionMessage *call_msg = NULL;
+    for (size_t i = 0; i < nm_session_len(sess); i++) {
+        const NmSessionMessage *m = nm_session_get(sess, i);
+        if (m->role == NM_ROLE_ASSISTANT && m->tool_calls_json)
+            call_msg = m;
+    }
+    ASSERT_NOT_NULL(call_msg);
+    ASSERT_STR_EQ(call_msg->reasoning_details_json,
+                  "[{\"type\":\"reasoning.text\",\"text\":\"thinking\","
+                  "\"format\":\"unknown\",\"index\":0}]");
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+    remove(FIXTURE);
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
+}
+
+/* One carrier element in the array is enough to keep the whole array
+ * riding: a plain text fragment alongside a thought signature still
+ * counts as a carrier. */
+static void test_agent_signature_mixed_details_echoed(void)
+{
+    reset_capture();
+    write_fixture();
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 2;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
+        "\"reasoning_details\":["
+        "{\"type\":\"reasoning.text\",\"text\":\"think\","
+        "\"format\":\"unknown\",\"index\":0},"
+        "{\"type\":\"reasoning.text\",\"signature\":\"sig-mixed\","
+        "\"format\":\"google-gemini-v1\"}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_mx1\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
+        "\\\"}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
+             nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+    nm_agent_on_tool(agent, cap_tool);
+    nm_agent_on_state(agent, cap_state);
+
+    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
+              0);
+    nm_agent_start(agent, "read it", NULL, 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+    ASSERT_EQ(g_n_requests, 2);
+
+    ASSERT_TRUE(strstr(g_requests[1], "reasoning_details") != NULL);
+    ASSERT_TRUE(strstr(g_requests[1], "sig-mixed") != NULL);
+    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+    remove(FIXTURE);
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
+}
+
 /* `tools` is a SCOPE, not a global switch: an ANSWER round's array stays
  * home under `tools`; `all` sends it too. Two agents, the same script. */
 static void test_agent_signature_tools_scope(void)
@@ -7418,6 +7561,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_signature_echoed_under_tools);
     RUN_TEST(test_agent_signature_not_echoed_when_off);
     RUN_TEST(test_agent_signature_echoed_by_default);
+    RUN_TEST(test_agent_signature_plain_text_details_not_echoed);
+    RUN_TEST(test_agent_signature_mixed_details_echoed);
     RUN_TEST(test_agent_signature_tools_scope);
     RUN_TEST(test_agent_signature_freezes_once_sent);
     RUN_TEST(test_agent_signature_replay_is_byte_stable);

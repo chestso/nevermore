@@ -430,6 +430,13 @@ Some wires need the echo: `opencode:go`'s deepseek endpoint returns an
 intermittent 400 on a tool round missing `reasoning_content`, and OpenRouter's
 Gemini models require their thought signature back with the tool result. If
 nothing is failing and you pay per token on a long session, `off` is cheaper.
+The structured carrier is strict on both ends: it only rides when its array
+carries something beyond plain `reasoning.text` fragments — a signature, an
+encrypted or summary element, a non-`unknown` format. Plain text wrappers
+(e.g. DeepSeek via Fireworks, whose elements are just
+`{"type":"reasoning.text",...,"format":"unknown"}`) are kept in the session
+but stay off the wire: the model does not need them, and replaying them on
+older assistant messages trips an upstream newline-injection artifact.
 Each knob freezes for the rest of a chat once a request has carried its field
 (changing it mid-chat would invalidate the prompt cache), and `/config` shows
 what the next request will actually send. The turn boundary is the user's

@@ -144,7 +144,13 @@ extern "C" {
  * itself sent in this conversation — never synthesized, never an empty
  * placeholder (contrast the trace echo's `""`, which DeepSeek's replay
  * check demands). So a model that never speaks `reasoning_details`
- * never receives the field, whatever this says.
+ * never receives the field, whatever this says. And only a CARRIER
+ * array rides: one with at least one element beyond a plain
+ * reasoning.text fragment (a signature, an encrypted payload, a summary,
+ * a non-"unknown" format). Plain text wrappers (DeepSeek via Fireworks:
+ * {"type":"reasoning.text","text":…,"format":"unknown"}) stay in the
+ * session and off the wire — the model does not need them, and replaying
+ * them on older assistant messages trips an upstream newline artifact.
  *
  * THE KEY IS THE WHOLE CONTROL — exactly the trace echo's rule: the
  * built-in default above applies unless a layer sets the key, and

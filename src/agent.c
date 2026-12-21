@@ -1661,12 +1661,64 @@ static const char *echo_trace(NmReasoningEcho mode, int calls, int in_turn,
     return NULL;
 }
 
+/* A plain reasoning-text fragment: the array element is only the trace
+ * text wrapped for transport — type reasoning.text, no signature, no
+ * opaque data payload, and no special format. DeepSeek via Fireworks
+ * sends exactly this per chunk: {"type":"reasoning.text","text":"…",
+ * "format":"unknown","index":0}. */
+static int details_element_is_plain_text(const NmJson *el)
+{
+    if (nm_json_type(el) != NM_JSON_OBJECT)
+        return 0;
+    const char *type = nm_json_str(nm_json_get(el, "type"));
+    if (!type || strcmp(type, "reasoning.text") != 0)
+        return 0;
+    if (nm_json_get(el, "signature") || nm_json_get(el, "data"))
+        return 0;
+    const char *format = nm_json_str(nm_json_get(el, "format"));
+    if (format && *format && strcmp(format, "unknown") != 0)
+        return 0;
+    return 1;
+}
+
+/* 1 when a round's reasoning_details array carries a structured carrier
+ * the model needs back — any element that is not just a signature-less
+ * reasoning.text fragment (a thought signature, an encrypted blob, a
+ * summary, a non-"unknown" format). Plain-text wrappers are kept in the
+ * session but never echoed: the model has no use for them, and replaying
+ * them on older assistant messages trips an upstream token-boundary
+ * newline artifact (DeepSeek/Fireworks, 2026-12-21). An unparseable
+ * array keeps the old behavior (the wire client omits it anyway); an
+ * empty array carries nothing and is not sent. */
+static int details_has_carrier(const char *details_json)
+{
+    const char *err = NULL;
+    NmJson *arr = nm_json_parse(details_json, strlen(details_json), &err);
+    if (!arr)
+        return 1;
+    int carrier = 1;
+    if (nm_json_type(arr) == NM_JSON_ARRAY) {
+        carrier = 0;
+        size_t n = nm_json_len(arr);
+        for (size_t i = 0; i < n; i++) {
+            if (!details_element_is_plain_text(nm_json_at(arr, i))) {
+                carrier = 1;
+                break;
+            }
+        }
+    }
+    nm_json_free(arr);
+    return carrier;
+}
+
 /* The reasoning_details array, with STRICT echo-back: only a message
  * whose round actually delivered an array ever carries one — the knob
  * never fabricates the field, so no mode produces a placeholder here.
- * Otherwise the same table: an older message loses its array under
- * `turn`, `tools` keeps it on tool-call messages only, `all` keeps
- * every array there is. */
+ * And only an array that carries something beyond plain text fragments
+ * rides (details_has_carrier): a pure text wrapper has nothing the model
+ * needs back. Otherwise the same table: an older message loses its
+ * array under `turn`, `tools` keeps it on tool-call messages only,
+ * `all` keeps every carrier array there is. */
 static const char *echo_details(NmReasoningEcho mode, int calls, int in_turn,
                                 const char *details_json)
 {
@@ -1674,13 +1726,16 @@ static const char *echo_details(NmReasoningEcho mode, int calls, int in_turn,
         return NULL;
     if (!details_json || !*details_json)
         return NULL; /* strict echo-back: never a placeholder */
-    if (calls)
-        return (in_turn || mode != NM_REASONING_ECHO_TURN) ? details_json
-                                                           : NULL;
-    return (mode == NM_REASONING_ECHO_ALL ||
-            (mode == NM_REASONING_ECHO_TURN && in_turn))
-               ? details_json
-               : NULL;
+    if (calls) {
+        if (mode == NM_REASONING_ECHO_TURN && !in_turn)
+            return NULL;
+    } else if (!(mode == NM_REASONING_ECHO_ALL ||
+                 (mode == NM_REASONING_ECHO_TURN && in_turn))) {
+        return NULL;
+    }
+    if (!details_has_carrier(details_json))
+        return NULL;
+    return details_json;
 }
 
 static int begin_round(NmAgent *a)
