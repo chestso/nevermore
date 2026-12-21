@@ -4009,7 +4009,15 @@ static void test_exec_command_yields_job_id(void)
  * still running) has no readiness handle left: nothing can announce its
  * exit. The declared wait becomes a short poll cadence — not 0 (a tick
  * spin) and not the whole yield window (an exit reported seconds
- * late). The drive then still sees the real exit. */
+ * late). The drive then still sees the real exit.
+ *
+ * Neither platform half can build that state everywhere: on Darwin the
+ * PTY master does not read EOF when the last slave fd closes while the
+ * session leader lives (measured 2026-12-21: the handle stayed open and
+ * the step reported the child's exit instead), so the case runs where
+ * the OS retires the handle (Linux). Windows covers its retired reader
+ * separately. */
+#ifndef __APPLE__
 static void test_exec_retired_handle_polls_for_exit(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
@@ -4093,6 +4101,7 @@ static void test_exec_retired_handle_polls_for_exit(void)
     nm_proc_close_all();
     nm_toolset_free(ts);
 }
+#endif /* !__APPLE__ */
 #endif /* !_WIN32 */
 
 /* yield_time_ms arrives as a decimal STRING too (models emit both forms
@@ -5052,20 +5061,43 @@ static void test_kill_job_unknown(void)
 static void test_exec_job_lifecycle(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
-    /* Echo off: the PTY's echo of our input would otherwise be the
-     * drive's first "spoken" byte, and the loaded-runner delay before the
-     * shell's own `got ...` line could outlast the quiet window. */
+    /* Echo off, and a READY line after it: the PTY's echo of our input
+     * would otherwise be the drive's first "spoken" byte, and the loaded
+     * runner can lag the shell's own `got ...` line past the quiet window.
+     * READY proves the echo is off BEFORE the input goes in — either the
+     * exec's own report already carried it, or one poll reads it out. */
     char *args = exec_args(
-        "stty -echo; while read line; do echo \"got $line\"; done", 300);
+        "stty -echo; printf 'READY\\n'; "
+        "while read line; do echo \"got $line\"; done",
+        300);
     NmToolResult r = exec_virtual("exec_command", args, 0);
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     int sid = reported_job_id(r.output);
     ASSERT_TRUE(sid > 0);
+    int ready_seen = r.output && strstr(r.output, "READY");
     nm_tool_result_free(&r);
+    if (!ready_seen) {
+        NmJson *jr = nm_json_new_object();
+        nm_json_set(jr, "job_id", nm_json_new_number(sid));
+        nm_json_set(jr, "yield_time_ms", nm_json_new_number(300));
+        args = args_dump(jr);
+        r = exec_virtual("write_stdin", args, 1);
+        free(args);
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        if (!r.output || !strstr(r.output, "READY")) {
+            fprintf(stderr,
+                    "  [write_stdin_ready] the poll lacks the READY line:\n"
+                    "      report: \"%s\"\n",
+                    r.output ? r.output : "(null)");
+            tools_dump_jobs("write_stdin_ready");
+        }
+        ASSERT_NOT_NULL(strstr(r.output, "READY"));
+        nm_tool_result_free(&r);
+    }
 
     args = stdin_args(sid, "one\n");
-    r = exec_virtual("write_stdin", args, 1); /* the echo must be in it */
+    r = exec_virtual("write_stdin", args, 1); /* the shell's answer */
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     if (!r.output || !strstr(r.output, "got one")) {
@@ -5889,7 +5921,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_exec_command_is_a_pty_with_merged_streams);
     RUN_TEST(test_exec_command_yields_job_id);
 #ifndef _WIN32
+#ifndef __APPLE__
     RUN_TEST(test_exec_retired_handle_polls_for_exit);
+#endif
 #endif
     RUN_TEST(test_exec_command_yield_string_form);
     RUN_TEST(test_exec_command_yield_garbage_string_uses_default);
