@@ -135,19 +135,22 @@ PKG_PROG_PKG_CONFIG
 # the code and the workflow pins together. The API probe below keeps its
 # job: it catches an install NEWER than the floor that dropped something
 # this tree calls.
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.1],
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.2],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.1): pkg-config found no
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.2): pkg-config found no
   nacre.pc that satisfies it. nacre is a separate project — a sibling
   checkout built and installed on its own (see README.md's Dependencies),
   then found through pkg-config
   (PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig").
-  A distro package providing nacre.pc works the same way. 0.17.1 is the
-  floor because it ships the OSC 5522 clipboard read API (paste events,
-  read requests, TuiClipboardMsg) this tree now uses, and defers the
-  live frame's row wrap: a row that fills exactly to the width stays
-  open until tui_row_end, so a full-width app-rendered row is one row
-  rather than a row plus a phantom blank.])])
+  A distro package providing nacre.pc works the same way. 0.17.1 shipped
+  the OSC 5522 clipboard read API (paste events, read requests,
+  TuiClipboardMsg) this tree uses and deferred the live frame's row wrap:
+  a row that fills exactly to the width stays open until tui_row_end, so
+  a full-width app-rendered row is one row rather than a row plus a
+  phantom blank. 0.17.2 is the floor because it brackets each paint in
+  synchronized-output markers (DECSET 2026) on terminals that support the
+  mode, so a wide table frame leaves as one unit instead of tearing
+  mid-write.])])
 AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
 NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
 AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])

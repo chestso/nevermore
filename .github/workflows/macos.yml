@@ -225,7 +225,10 @@ jobs:
           # full-width app-rendered row is ONE row, not a row plus a
           # phantom blank. A streaming wide table lands on that boundary
           # on every row, so the floor moves with it.
-          ref: v0.17.1
+          # v0.17.2 brackets each paint in synchronized-output markers
+          # (DECSET 2026) on terminals that support the mode, so a wider
+          # table frame leaves as one unit instead of tearing mid-write.
+          ref: v0.17.2
           path: nacre
           fetch-depth: 0
 
@@ -254,7 +257,7 @@ jobs:
           # Pinned: tests/e2e_portty drives the BUILT binary through
           # coffer's `coffer` CLI, so a coffer change to the script
           # vocabulary or the grid/scrollback queries can break this
-          # repo's e2e. v0.26.0 is the latest coffer release, and it
+          # repo's e2e. v0.26.1 is the latest coffer release, and it
           # carries the inspector as the `coffer` binary (it was
           # `contrib/cfr-debug` before) with the vocabulary the harness
           # needs: wait-for, await-exit/assert-exit, the unified-buffer
@@ -281,12 +284,15 @@ jobs:
           # adds the OSC 5522 clipboard host and a `paste-event` command
           # beside them, which the clip_term scenario drives; every
           # command the harness already used stays.
+          # v0.26.1 corrects UTF-8 decoding so a malformed or aborted byte
+          # sequence becomes U+FFFD where it occurs instead of stitching
+          # across controls, escapes or line breaks.
           # A TAG and not a SHA, so the
           # pin reads as the release it is. The same tag lives in
           # linux.yml; Windows does not build coffer yet (its e2e
           # reports SKIP). The coffer release must be PUBLISHED before
           # nevermore, or CI cannot fetch it.
-          ref: v0.26.0
+          ref: v0.26.1
           path: coffer
           fetch-depth: 0
 

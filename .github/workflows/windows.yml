@@ -223,7 +223,10 @@ jobs:
           # full-width app-rendered row is ONE row, not a row plus a
           # phantom blank. A streaming wide table lands on that boundary
           # on every row, so the floor moves with it.
-          ref: v0.17.1
+          # v0.17.2 brackets each paint in synchronized-output markers
+          # (DECSET 2026) on terminals that support the mode, so a wider
+          # table frame leaves as one unit instead of tearing mid-write.
+          ref: v0.17.2
           path: nacre
           fetch-depth: 0
 
