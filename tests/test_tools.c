@@ -304,7 +304,9 @@ static int drive_virtual(const NmTool *t, NmToolExec *e, NmToolResult *out,
              * to be silent, longer when its bytes are the point. A PTY
              * echoes our own input first, so "readable" is not yet "the
              * child answered" — the loop takes every window until one
-             * comes up empty. */
+             * comes up empty. A case whose answer follows an echo turns
+             * echo OFF in its child so the first bytes are the answer
+             * (a loaded runner can lag the answer past this window). */
             int grace = want_output ? 50 : 2;
             if (source_ready(&src, grace)) {
                 spoken = 1;
@@ -4012,7 +4014,10 @@ static void test_exec_retired_handle_polls_for_exit(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     const NmTool *t = nm_toolset_find(ts, "exec_command");
-    char *args = exec_args("exec 0<&- 1>&- 2>&-; sleep 0.4", 2000);
+    /* `exec` replaces the shell with sleep in one builtin: the redirections
+     * close every slave fd AND the shell that might hold one of its own is
+     * gone, so the master reads EOF while the child still runs. */
+    char *args = exec_args("exec 0<&- 1>&- 2>&- sleep 0.4", 2000);
     NmToolExec *e = t->begin(t, args, NULL);
     free(args);
     ASSERT_NOT_NULL(e);
@@ -5047,7 +5052,11 @@ static void test_kill_job_unknown(void)
 static void test_exec_job_lifecycle(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
-    char *args = exec_args("while read line; do echo \"got $line\"; done", 300);
+    /* Echo off: the PTY's echo of our input would otherwise be the
+     * drive's first "spoken" byte, and the loaded-runner delay before the
+     * shell's own `got ...` line could outlast the quiet window. */
+    char *args = exec_args(
+        "stty -echo; while read line; do echo \"got $line\"; done", 300);
     NmToolResult r = exec_virtual("exec_command", args, 0);
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
@@ -5059,6 +5068,13 @@ static void test_exec_job_lifecycle(void)
     r = exec_virtual("write_stdin", args, 1); /* the echo must be in it */
     free(args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
+    if (!r.output || !strstr(r.output, "got one")) {
+        fprintf(stderr,
+                "  [write_stdin_echo] the report lacks the child's line:\n"
+                "      report: \"%s\"\n",
+                r.output ? r.output : "(null)");
+        tools_dump_jobs("write_stdin_echo");
+    }
     ASSERT_NOT_NULL(strstr(r.output, "got one"));
     nm_tool_result_free(&r);
 
