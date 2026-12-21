@@ -722,6 +722,28 @@ static void ka_blob_arm(void)
  * step machine, the JSON parse) reading a REAL gzip body off the scripted peer.
  * The wire carried compressed octets; the parser received plain text — anything
  * less fails here, by construction. */
+/* The failure dump for the gzipped-body drive. The flake this answers:
+ * the drive ended with a status other than NM_CATALOG_OK (or the wait
+ * timed out with the compressed body pending). The facts that tell a
+ * server flush state from a client-side stall: the server's diag, the
+ * request count, the last wait answer and the fetch's own declared
+ * deadline. */
+static void gz_fetch_dump(NmTsServer *s, NmFetchStream *f, intptr_t client_fd,
+                          int st, int spins, long long elapsed_ms,
+                          int last_ready, int last_flags)
+{
+    char diag[256];
+    nm_ts_diag(s, diag, sizeof(diag));
+    fprintf(stderr,
+            "  [gz_fetch] the gzipped fetch drive ended st=%d after %d "
+            "spins over %lld ms\n"
+            "      server: %s\n"
+            "      requests=%d client_fd=%lld last_flags=%d last_ready=%d "
+            "fetch_wait_left_ms=%d\n",
+            st, spins, elapsed_ms, diag, nm_ts_requests(s), (long long)client_fd,
+            last_flags, last_ready, nm_fetch_wait_ms(f));
+}
+
 static void test_fetch_consumes_a_gzipped_body(void)
 {
     ka_blob_arm();
@@ -748,28 +770,41 @@ static void test_fetch_consumes_a_gzipped_body(void)
                                       0, NULL);
     ASSERT_NOT_NULL(f);
     NmCatalogStatus st = NM_CATALOG_PENDING;
-    for (int spins = 0; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
+    long long t0 = test_wall_ms();
+    intptr_t client_fd = -1;
+    int last_ready = -2;
+    int last_flags = 0;
+    int spins = 0;
+    for (; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
         st = nm_fetch_step(f);
         if (st != NM_CATALOG_PENDING)
             break;
         NmSource src = nm_fetch_source(f);
+        last_flags = (int)src.flags;
         if (src.handle >= 0 && src.flags) {
+            client_fd = src.handle;
             /* The peer holds the connection open and its whole reply
              * is already delivered: a quiet slice here is a STALL, not
              * a step. A loopback event lands in microseconds; 2 s is
              * generous and still below the 5 s fetch idle deadline the
              * stall used to hide behind (the drive loop re-stepped
              * after the quiet timeout and completed anyway). */
-            int ready = nm_ts_wait(s, src.handle, src.flags, 2000);
-            if (ready == 0)
+            last_ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+            if (last_ready == 0) {
+                gz_fetch_dump(s, f, client_fd, (int)st, spins,
+                              test_wall_ms() - t0, last_ready, last_flags);
                 fprintf(stderr,
-                        "  gzip fetch stalled: the driver waited with the "
-                        "head parsed and its compressed body pending\n");
-            ASSERT_TRUE(ready > 0);
+                        "      gzip fetch stalled: the driver waited with "
+                        "the head parsed and its compressed body pending\n");
+            }
+            ASSERT_TRUE(last_ready > 0);
         } else {
             nm_ts_pump(s);
         }
     }
+    if (st != NM_CATALOG_OK)
+        gz_fetch_dump(s, f, client_fd, (int)st, spins, test_wall_ms() - t0,
+                      last_ready, last_flags);
     ASSERT_EQ(st, NM_CATALOG_OK);
 
     NmJson *doc = nm_fetch_take(f);

@@ -258,14 +258,43 @@ static int source_ready(const NmSource *s, int ms)
  * so, the loop waits (real time, generously) for the child to speak
  * before closing the window; a silent child (`cat` before its input, a
  * `sleep 30`) closes the window on the first quiet pass. */
+/* The job registry's observation hook for the drive: how many bytes
+ * every registered job has produced in total. A step DRAINS the job's
+ * output, so a child's line can arrive between the readiness wait's
+ * timeout and the next step: the bytes are then gone from the fd and the
+ * drive must still know the child spoke. The monotonic total_out keeps
+ * that fact visible after the drain. */
+static size_t jobs_total_output(void)
+{
+    size_t total = 0;
+    for (int i = 0; i < nm_proc_count(); i++) {
+        NmProc *p = nm_proc_at(i);
+        if (p)
+            total += nm_proc_total_output(p);
+    }
+    return total;
+}
+
+static void tools_dump_jobs(const char *tag);
+
 static int drive_virtual(const NmTool *t, NmToolExec *e, NmToolResult *out,
                          int budget_ms, int want_output)
 {
     long long t0 = wall_ms();
     int spoken = 0; /* the child has produced bytes at least once */
+    size_t seen_out = jobs_total_output();
+    int iters = 0;
     for (;;) {
+        iters++;
         if (t->step(e, out) != NM_TOOL_RUNNING)
             return 0;
+        if (want_output && !spoken) {
+            size_t now = jobs_total_output();
+            if (now > seen_out) {
+                spoken = 1; /* the step just drained the child's line */
+                seen_out = now;
+            }
+        }
         NmSource src = { -1, NM_INTEREST_READ, NM_SRC_FD };
         if (t->source)
             t->source(e, &src);
@@ -288,8 +317,25 @@ static int drive_virtual(const NmTool *t, NmToolExec *e, NmToolResult *out,
             int dl = t->wait_ms ? t->wait_ms(e) : -1;
             nm_test_clock_advance_ms(dl > 0 ? dl : 1);
         }
-        if (wall_ms() - t0 > (long long)budget_ms)
+        if (wall_ms() - t0 > (long long)budget_ms) {
+            /* Failure evidence: the call never reached a terminal status
+             * within the wall budget. The facts that tell a silent-child
+             * stall from a clock that never moved: whether the child has
+             * spoken, what the tool declares as its wait target and
+             * deadline, and the job's own output counters. */
+            NmSource ds = { -1, 0, NM_SRC_FD };
+            if (t->source)
+                t->source(e, &ds);
+            fprintf(stderr,
+                    "  [drive_virtual] budget %d ms elapsed with the call "
+                    "still RUNNING:\n"
+                    "      iters=%d spoken=%d want_output=%d "
+                    "source_handle=%lld source_flags=%u wait_ms=%d\n",
+                    budget_ms, iters, spoken, want_output, (long long)ds.handle,
+                    ds.flags, t->wait_ms ? t->wait_ms(e) : -9999);
+            tools_dump_jobs("drive_virtual");
             return -1;
+        }
     }
 }
 
@@ -3974,13 +4020,23 @@ static void test_exec_retired_handle_polls_for_exit(void)
     NmToolResult r = { 0 };
     long long t0 = wall_ms();
     int polled = 0;
+    int iters = 0;
+    NmToolStatus step_st = NM_TOOL_RUNNING;
+    int last_have = -1;
+    intptr_t last_h = -1;
+    int last_wait = -9999;
     for (int i = 0; i < 400 && wall_ms() - t0 < 2000; i++) {
-        if (t->step(e, &r) != NM_TOOL_RUNNING)
+        iters++;
+        step_st = t->step(e, &r);
+        if (step_st != NM_TOOL_RUNNING)
             break;
         NmSource src = nm_source_none();
         int have = t->source(e, &src) && src.handle >= 0;
+        last_have = have;
+        last_h = src.handle;
         if (!have) {
             int w = t->wait_ms(e);
+            last_wait = w;
             if (w >= 0 && w <= NM_PROC_IDLE_POLL_MS) {
                 polled = 1;
                 break;
@@ -3989,6 +4045,30 @@ static void test_exec_retired_handle_polls_for_exit(void)
             continue;
         }
         source_ready(&src, 5);
+    }
+    if (!polled) {
+        /* Failure evidence: why the retired-handle poll was never seen —
+         * the child ended before its stream closed, the master stayed a
+         * declared wait target while the child lived, or the wait
+         * cadence came back outside NM_PROC_IDLE_POLL_MS. */
+        fprintf(stderr,
+                "  [retired_handle] the retired-handle poll was never "
+                "observed:\n"
+                "      iters=%d elapsed_ms=%lld step_status=%d result=%d "
+                "have=%d handle=%lld wait_ms=%d\n",
+                iters, wall_ms() - t0, (int)step_st, r.status, last_have,
+                (long long)last_h, last_wait);
+        tools_dump_jobs("retired_handle");
+        fprintf(stderr,
+                "      verdict: %s\n",
+                step_st != NM_TOOL_RUNNING
+                    ? "the call finished (child exited) before the handle "
+                      "was seen retired"
+                    : (last_have
+                           ? "the master stayed a wait target while the "
+                             "child lived (no EOF arrived from the closed "
+                             "slave fds)"
+                           : "wait_ms came back outside the poll cadence"));
     }
     ASSERT_TRUE(polled);
 
