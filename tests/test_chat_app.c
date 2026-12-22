@@ -4570,6 +4570,37 @@ static void test_tool_runs_async_and_spinner_ticks(void)
 }
 #endif /* !_WIN32 */
 
+/* A one-step async tool (begin is already done; the next step hands out
+ * the result) has no fd and no deadline to wake it. The event loop must
+ * see it as due NOW: reporting -1 ("purely readiness-driven") left the
+ * turn parked in RUNNING_TOOL forever with the spinner still turning —
+ * a live kill_job call sat that way all night. The unknown-job-id path
+ * is the same done_exec shape without needing a real child. Drive it the
+ * way the real loop does (events only), where a step nobody makes is a
+ * hang rather than a hidden repair. */
+static void test_one_step_tool_round_completes_on_the_event_loop(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_k\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"kill_job\",\"arguments\":\"{\\\"job_id\\\":4242}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"job gone\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    harness_submit(h, "stop it");
+    ASSERT_EQ(harness_drive_events(h, 5000), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    NmTranscript *t = rec(h);
+    ASSERT_TRUE(rec_says(t, "unknown job id 4242"));
+    ASSERT_TRUE(rec_says(t, "job gone"));
+    harness_free(h);
+}
+
 #ifndef _WIN32
 /* Cancel while an async tool is mid-run: the announced plan never gets
  * its END, so the block never emitted its own blank line. The marker
@@ -12308,6 +12339,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_escape_cancels_the_running_tool);
     RUN_TEST(test_tool_runs_async_and_spinner_ticks);
 #endif
+    RUN_TEST(test_one_step_tool_round_completes_on_the_event_loop);
     RUN_TEST(test_streaming_multiline_no_duplicate_transcript);
     RUN_TEST(test_fence_line_not_split_by_reasoning_stream_end);
     RUN_TEST(test_submit_echoes_once);

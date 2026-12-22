@@ -1113,12 +1113,26 @@ int nm_agent_wait_ms(const NmAgent *a)
 
     int best = -1;
 
-    /* A live async tool that declares a deadline (web_search's request
-     * timeout, exec_command/write_stdin's job yield window). */
-    if (a->exec && a->exec_tool && a->exec_tool->wait_ms) {
-        int t = a->exec_tool->wait_ms(a->exec);
-        if (t >= 0)
-            best = t;
+    /* A live async tool: its own deadline (web_search's request
+     * timeout, exec_command/write_stdin's job yield window) or, with
+     * none, readiness on its source. An exec with NEITHER is due now:
+     * -1 means "purely readiness-driven" (the source is the only wake),
+     * and with no source that would park the event loop on a call whose
+     * next step simply hands out the result — kill_job's one-step
+     * drive. The blocking pump only masked this by polling every 10 ms. */
+    if (a->exec && a->exec_tool) {
+        if (a->exec_tool->wait_ms) {
+            int t = a->exec_tool->wait_ms(a->exec);
+            if (t >= 0)
+                best = t;
+        }
+        if (best < 0) {
+            NmSource s = nm_source_none();
+            NmToolExec *ex = a->exec;
+            if (!a->exec_tool->source || !a->exec_tool->source(ex, &s) ||
+                s.handle < 0 || !s.flags)
+                best = 0;
+        }
     }
 
     /* The open stream's own deadline (the connect walk's per-address

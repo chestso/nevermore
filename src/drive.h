@@ -12,7 +12,8 @@
  *             drivers wait on (nm_source_wait_any).
  *   wait_ms() ms until a step is due with NO source ready:
  *               -1 = purely readiness-driven (the source is the only
- *                    wake),
+ *                    wake; an operation with no source cannot use this —
+ *                    with no deadline either it is due now),
  *                0 = due now: the next step makes progress or ends the
  *                    operation,
  *               >0 = a deadline (or a poll cadence) to wake at.
