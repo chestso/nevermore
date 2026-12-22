@@ -877,16 +877,33 @@ int nm_socket_connect_probe(NmConnection *conn)
         errno = soerr;
         return -1; /* the attempt failed; SO_ERROR has the reason */
     }
-    /* The hint: the re-connect separates "connected" from "in flight". */
+    /* The hint: the re-connect separates "connected" from "in flight".
+     * Its positive answer is not trusted on its own: macOS 26 answers a
+     * re-connect on a socket whose refusal landed AFTER the SO_ERROR
+     * read above with 0 (or EISCONN) — "connected" — instead of the
+     * refusal, so a probe that only asks connect() hands a dead dial to
+     * SEND (the walk's notice never fires and the exchange fails). The
+     * PEER is the ground truth: a socket with no peer is not connected,
+     * whatever connect() answered, and the attempt fails here so the
+     * walk moves on to the next address. */
     int rc = connect(conn->fd,
                      (struct sockaddr *)&conn->conn_addrs[conn->conn_addr_idx],
                      conn->addr_len);
-    if (rc == 0)
-        return 1;
-    int err = errno;
-    if (err == EISCONN)
-        return 1;
-    if (err != EALREADY)
+    if (rc == 0 || errno == EISCONN) {
+        struct sockaddr_storage peer;
+        socklen_t plen = sizeof(peer);
+        if (getpeername(conn->fd, (struct sockaddr *)&peer, &plen) == 0)
+            return 1;
+        /* No peer: the refusal raced the probe. Report its own reason
+         * (SO_ERROR may still carry it) rather than getpeername's
+         * ENOTCONN, so the failure detail names the refusal. */
+        int after = 0;
+        socklen_t al = sizeof(after);
+        getsockopt(conn->fd, SOL_SOCKET, SO_ERROR, &after, &al);
+        errno = after ? after : ECONNREFUSED;
+        return -1;
+    }
+    if (errno != EALREADY)
         return -1; /* POSIX: the re-connect carries the failure */
     return 0;      /* genuinely still in flight */
 #endif

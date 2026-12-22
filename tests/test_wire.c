@@ -1482,14 +1482,32 @@ static int seed_walk_listener(int *port)
  * open until the server has it. Returns 0 on a clean "hello". */
 static int walk_exchange(NmConnection *c)
 {
-    if (test_conn_request(c, "GET", "/", NULL, 0, NULL, 0) != NM_TRANSPORT_OK)
-        return -1;
     char buf[64];
-    long n = test_conn_read_body(c, buf, sizeof(buf));
-    if (n != 5)
+    NmTransportStatus s =
+        test_conn_request(c, "GET", "/", NULL, 0, NULL, 0);
+    if (s != NM_TRANSPORT_OK) {
+        fprintf(stderr,
+                "  [walk_exchange] the request/head failed: status=%d "
+                "detail=\"%s\"\n",
+                (int)s, nm_connection_last_error(c));
         return -1;
+    }
+    long n = test_conn_read_body(c, buf, sizeof(buf));
+    if (n != 5) {
+        fprintf(stderr,
+                "  [walk_exchange] the body read returned %ld (want 5): "
+                "detail=\"%s\"\n",
+                n, nm_connection_last_error(c));
+        return -1;
+    }
     buf[n] = '\0';
-    return strcmp(buf, "hello") == 0 ? 0 : -1;
+    if (strcmp(buf, "hello") != 0) {
+        fprintf(stderr, "  [walk_exchange] the body was \"%s\" (want "
+                        "\"hello\")\n",
+                buf);
+        return -1;
+    }
+    return 0;
 }
 
 /* One accept, one drain, one canned answer — and a count of how many
