@@ -48,7 +48,8 @@
  * cost is the degenerate band: a floor box is 5n+1 columns, so enough
  * columns exceed the terminal and their rows frame-wrap (nacre's
  * deferred wrap makes that correct; portty reflows the committed box). */
-#define MIN_COL_WIDTH 2
+#define MIN_COL_WIDTH     2
+#define NM_TABLE_MAX_ROWS 256
 
 /* Per-cell prep scratch: the display text (delimiters stripped, `\|`
  * unescaped) and a bounded run overlay. A cell beyond either cap renders
@@ -821,7 +822,7 @@ typedef struct
 
 typedef struct
 {
-    TableRow rows[256];
+    TableRow rows[NM_TABLE_MAX_ROWS];
     int nrows;
     int ncols;
     int align[NM_TABLE_MAX_COLS]; /* 0 left, 1 center, 2 right */
@@ -1157,40 +1158,125 @@ static int cell_line_count(const Cell *c, int w)
 /* Geometry                                                           */
 /* ---------------------------------------------------------------- */
 
-/* Widths from the HEADER ROW ONLY: natural display widths of the header
- * cells, floor MIN_COL_WIDTH, then shrink the widest until the bordered
- * box fits `width`. Body rows never move a border — a late wide cell
- * wraps vertically instead of pushing every column, so horizontal churn
- * is gone by design. Alignment still comes from the delimiter row. */
-static void table_widths(const Table *t, int *w, int width, NmColorDepth depth)
+/* The one layout shared by every border, cell and window decision.
+ * Measurement includes rows the live viewport will clip; only emission
+ * is windowed. Committed and live tables therefore use the same rules. */
+typedef struct
 {
-    const TableRow *h = &t->rows[0];
-    for (int c = 0; c < t->ncols; c++) {
+    int col_width[NM_TABLE_MAX_COLS];
+    int row_height[NM_TABLE_MAX_ROWS];
+    int total_rows;
+} TableLayout;
+
+/* Natural display width of each column over the header and EVERY body
+ * row. Measure the flattened cell, never its Markdown source bytes. */
+static void table_measure(const Table *t, int *w, NmColorDepth depth)
+{
+    for (int c = 0; c < t->ncols; c++)
         w[c] = MIN_COL_WIDTH;
-        if (c < h->ncols) {
+    for (int r = 0; r < t->nrows; r++) {
+        const TableRow *row = &t->rows[r];
+        for (int c = 0; c < row->ncols && c < t->ncols; c++) {
             CellPrep p;
-            cell_prep(h->cells[c], h->clens[c], depth, &p);
-            Cell cv = cell_view(&p, h->cells[c], h->clens[c]);
+            cell_prep(row->cells[c], row->clens[c], depth, &p);
+            Cell cv = cell_view(&p, row->cells[c], row->clens[c]);
             int cw = tui_utf8_display_width_n(cv.text, cv.len);
             if (cw > w[c])
                 w[c] = cw;
         }
     }
-    /* total = (ncols + 1) borders + sum(w + 2) */
-    int total = t->ncols + 1;
-    for (int c = 0; c < t->ncols; c++)
-        total += w[c] + 2;
-    while (total > width && t->ncols > 0) {
-        int widest = 0;
-        for (int c = 1; c < t->ncols; c++) {
-            if (w[c] > w[widest])
-                widest = c;
+}
+
+/* Shrink the widest columns until the bordered box fits `width`. Work a
+ * whole level at a time: the result and source-order tie breaking match
+ * one-column decrements, but the cost depends on the column count, not
+ * on a pathologically wide cell. `total` is 64-bit so an oversized
+ * literal cell cannot overflow the budget arithmetic. */
+static void table_fit_widths(int *w, int ncols, int width)
+{
+    long long total = (long long)ncols + 1;
+    for (int c = 0; c < ncols; c++)
+        total += (long long)w[c] + 2;
+    long long excess = total - width;
+    while (excess > 0) {
+        int hi = MIN_COL_WIDTH;
+        for (int c = 0; c < ncols; c++) {
+            if (w[c] > hi)
+                hi = w[c];
         }
-        if (w[widest] <= MIN_COL_WIDTH)
+        if (hi <= MIN_COL_WIDTH)
             break;
-        w[widest]--;
-        total--;
+
+        int lo = MIN_COL_WIDTH;
+        int count = 0;
+        for (int c = 0; c < ncols; c++) {
+            if (w[c] == hi)
+                count++;
+            else if (w[c] > lo)
+                lo = w[c];
+        }
+        long long level = (long long)count * (hi - lo);
+        if (excess > level) {
+            for (int c = 0; c < ncols; c++) {
+                if (w[c] == hi)
+                    w[c] = lo;
+            }
+            excess -= level;
+            continue;
+        }
+
+        /* Finish within this level. The old one-column walk cycles over
+         * tied columns in source order, so the remainder goes to the
+         * first `extra` members of the tied group. */
+        long long drop = excess / count;
+        int extra = (int)(excess % count);
+        int seen = 0;
+        for (int c = 0; c < ncols; c++) {
+            if (w[c] != hi)
+                continue;
+            w[c] -= (int)(drop + (seen < extra));
+            seen++;
+        }
+        break;
     }
+}
+
+/* Total FRAME rows: 3 borders (top, after-header, bottom) + the sum of
+ * the row heights + an inner separator between each pair of body rows
+ * + the trailing blank's own row. Unconditional — the full grid. */
+static int table_total_rows(const Table *t, const int *heights)
+{
+    int sum = 0;
+    for (int r = 0; r < t->nrows; r++)
+        sum += heights[r];
+    int inner = t->nrows > 2 ? t->nrows - 2 : 0;
+    return 3 + sum + inner + (t->trailing_blank ? 1 : 0);
+}
+
+/* Resolve every layout input before painting anything: all-cell natural
+ * widths, terminal fitting, then each logical row's tallest wrapped
+ * cell. A late body row may reflow the LIVE box; finalization freezes
+ * this geometry for the one committing render. */
+static void table_layout(const Table *t, int width, NmColorDepth depth,
+                         TableLayout *layout)
+{
+    table_measure(t, layout->col_width, depth);
+    table_fit_widths(layout->col_width, t->ncols, width);
+
+    for (int r = 0; r < t->nrows; r++) {
+        const TableRow *row = &t->rows[r];
+        int h = 1;
+        for (int c = 0; c < row->ncols && c < t->ncols; c++) {
+            CellPrep p;
+            cell_prep(row->cells[c], row->clens[c], depth, &p);
+            Cell cv = cell_view(&p, row->cells[c], row->clens[c]);
+            int n = cell_line_count(&cv, layout->col_width[c]);
+            if (n > h)
+                h = n;
+        }
+        layout->row_height[r] = h;
+    }
+    layout->total_rows = table_total_rows(t, layout->row_height);
 }
 
 /* Emit a run of spaces (padding) under `cell`. */
@@ -1330,18 +1416,6 @@ static int emit_table_row(NmRowOut *out, const Table *t, const int *w,
     return idx;
 }
 
-/* Total FRAME rows: 3 borders (top, after-header, bottom) + the sum of
- * the row heights + an inner separator between each pair of body rows
- * + the trailing blank's own row. Unconditional — the full grid. */
-static int table_total_rows(const Table *t, const int *heights)
-{
-    int sum = 0;
-    for (int r = 0; r < t->nrows; r++)
-        sum += heights[r];
-    int inner = t->nrows > 2 ? t->nrows - 2 : 0;
-    return 3 + sum + inner + (t->trailing_blank ? 1 : 0);
-}
-
 /* One empty row under `base` — the separator a block carried. */
 static void emit_empty_row(NmRowOut *out, TuiAttr base)
 {
@@ -1349,37 +1423,17 @@ static void emit_empty_row(NmRowOut *out, TuiAttr base)
     end_row(out, base);
 }
 
-/* Render the table, optionally windowing to the last `rows_cap` FRAME
- * rows (render_live). `rows_cap <= 0` means all rows. The skip is
+/* Emit a resolved layout, optionally windowing to the last `rows_cap`
+ * FRAME rows (render_live). `rows_cap <= 0` means all rows. The skip is
  * LINE-granular: the tail may start mid-logical-row, and the settled box
- * carries everything. Both call sites share this one geometry pass, so
- * live == settled. A block that carries the blank line that ended it
+ * carries everything. A block that carries the blank line that ended it
  * renders that blank as its own row. */
-static void table_render(const Table *t, int width, int rows_cap,
-                         NmRowOut *out, TuiAttr base, NmColorDepth depth)
+static void table_emit(const Table *t, const TableLayout *layout, int rows_cap,
+                       NmRowOut *out, TuiAttr base, NmColorDepth depth)
 {
-    if (t->nrows <= 0 || t->ncols <= 0)
-        return;
-    int w[NM_TABLE_MAX_COLS];
-    table_widths(t, w, width, depth);
-
-    /* geometry pass: each row's height is its tallest wrapped cell */
-    int heights[256];
-    for (int r = 0; r < t->nrows; r++) {
-        const TableRow *row = &t->rows[r];
-        int h = 1;
-        for (int c = 0; c < row->ncols && c < t->ncols; c++) {
-            CellPrep p;
-            cell_prep(row->cells[c], row->clens[c], depth, &p);
-            Cell cv = cell_view(&p, row->cells[c], row->clens[c]);
-            int n = cell_line_count(&cv, w[c]);
-            if (n > h)
-                h = n;
-        }
-        heights[r] = h;
-    }
-
-    int total = table_total_rows(t, heights);
+    const int *w = layout->col_width;
+    const int *heights = layout->row_height;
+    int total = layout->total_rows;
     int skip = (rows_cap > 0 && rows_cap < total) ? total - rows_cap : 0;
     int idx = 0;
 
@@ -1404,6 +1458,17 @@ static void table_render(const Table *t, int width, int rows_cap,
                     "\xe2\x94\x98", base, depth); /* └ ┴ ┘ */
     if (t->trailing_blank && idx >= skip)
         emit_empty_row(out, base);
+}
+
+/* Both callback sites share this exact measure -> layout -> emit path. */
+static void table_render(const Table *t, int width, int rows_cap,
+                         NmRowOut *out, TuiAttr base, NmColorDepth depth)
+{
+    if (t->nrows <= 0 || t->ncols <= 0)
+        return;
+    TableLayout layout;
+    table_layout(t, width, depth, &layout);
+    table_emit(t, &layout, rows_cap, out, base, depth);
 }
 
 /* ---------------------------------------------------------------- */

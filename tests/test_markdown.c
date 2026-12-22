@@ -1119,9 +1119,9 @@ static void test_table_width_grows_then_final_box_aligned(void)
     H *h = h_new_render();
     ASSERT_NOT_NULL(h);
 
-    /* A narrow first body row commits nothing (block granularity) and a
-     * wider later row cannot retroactively widen anything: the box is
-     * computed once, from the whole table, at finalize. */
+    /* Body rows reflow the live box but commit nothing (block
+     * granularity). Finalization measures the whole table once; no
+     * committed bytes need retroactive repair. */
     h_send(h, tui_msg_stream_delta(0, "| a | b |\n",
                                    strlen("| a | b |\n")));
     h_flush(h);
@@ -1145,7 +1145,8 @@ static void test_table_width_grows_then_final_box_aligned(void)
     /* Every committed box row has the same DISPLAY width. */
     int widths[32];
     int nrows = last_box_row_widths(h, widths, 32);
-    ASSERT_TRUE(nrows >= 5); /* top, header, sep, body, bottom */
+    ASSERT_TRUE(nrows >= 5);  /* top, header, sep, body, bottom */
+    ASSERT_EQ(widths[0], 19); /* ten-column body + the other floor cell */
     for (int r = 1; r < nrows; r++)
         ASSERT_EQ(widths[r], widths[0]);
 
@@ -1227,6 +1228,15 @@ static void test_table_cell_width_is_cluster_based(void)
     int cluster_ascii = one_col_box_width("yyx", "y");
     ASSERT_TRUE(cluster_sym > 0);
     ASSERT_EQ(cluster_sym, cluster_ascii);
+
+    /* The same width model applies when the cluster, rather than the
+     * header, is the column's widest content. Compare against the
+     * header-driven references so ignoring both body cells cannot pass. */
+    int body_narrow = one_col_box_width("x", "\xE2\x9C\x93\xE2\x9C\x93\xE2\x9C\x93");
+    int body_cluster = one_col_box_width("x", "\xE2\x9C\x8F\xEF\xB8\x8F"
+                                              "x");
+    ASSERT_EQ(body_narrow, narrow_ascii);
+    ASSERT_EQ(body_cluster, cluster_ascii);
 }
 
 /* A harness with an explicit stream count and a caller-supplied
@@ -1945,10 +1955,9 @@ static void test_table_full_grid(void)
     ASSERT_EQ(log_rows_containing("\xe2\x94\x94"), 1); /* └ */
 }
 
-/* Header-derived widths: a late wide body cell wraps vertically and
- * never moves a border. The live top border is the same width before
- * and after the wide row lands. */
-static void test_table_header_widths_stable(void)
+/* Body-derived widths reflow only the live table. The committing render
+ * uses the same geometry as the last live view of the same rows. */
+static void test_table_body_rows_reflow_live_widths(void)
 {
     H *h = h_new_render_log(1);
     ASSERT_NOT_NULL(h);
@@ -1956,18 +1965,50 @@ static void test_table_header_widths_stable(void)
     const char *hdr = "| a | b |\n| - | - |\n";
     h_send(h, tui_msg_stream_delta(0, hdr, strlen(hdr)));
     h_flush(h);
+    ASSERT_EQ(tui_transcript_commit_count(h->t), 0u);
     nm_row_log_reset(&g_log);
     h_view(h, 40, 40);
     int before = log_row_width(0); /* the live top border */
-    ASSERT_TRUE(before > 0);
-    const char *wide = "| widercell | x |\n";
+    ASSERT_EQ(before, 11);         /* two floor-width cells + the box */
+
+    const char *wide = "| wider cell | x |\n";
     h_send(h, tui_msg_stream_delta(0, wide, strlen(wide)));
     h_flush(h);
+    ASSERT_EQ(tui_transcript_commit_count(h->t), 0u);
     nm_row_log_reset(&g_log);
     h_view(h, 40, 40);
     int after = log_row_width(0);
-    ASSERT_EQ(after, before); /* the border did not move */
+    ASSERT_EQ(after, 19); /* ten-column body + the other floor column */
+    ASSERT_TRUE(after > before);
+    int body = nm_row_log_row_index(&g_log, "wider cell");
+    ASSERT_TRUE(body >= 0); /* not wrapped to the old one-column width */
+    ASSERT_EQ(log_row_width((size_t)body), after);
+
+    nm_row_log_reset(&g_log);
+    h_send(h, tui_msg_stream_end(0));
+    h_flush(h);
+    ASSERT_EQ(tui_transcript_commit_count(h->t), 1u);
+    ASSERT_EQ(log_row_width(0), after);
     h_free(h);
+}
+
+/* Each column takes the maximum over ALL rows, not the latest row or
+ * the header. At this width neither five- nor six-column cell wraps. */
+static void test_table_widths_use_widest_cell_per_column(void)
+{
+    render_settled("| a | b |\n"
+                   "| - | - |\n"
+                   "| first | x |\n"
+                   "| y | second |\n\n",
+                   40);
+    ASSERT_FALSE(g_log.overflow);
+    ASSERT_EQ(log_row_width(0), 18); /* widths 5 and 6 + the box */
+    int first = nm_row_log_row_index(&g_log, "first");
+    int second = nm_row_log_row_index(&g_log, "second");
+    ASSERT_TRUE(first >= 0);
+    ASSERT_TRUE(second >= 0);
+    ASSERT_EQ(log_row_width((size_t)first), 18);
+    ASSERT_EQ(log_row_width((size_t)second), 18);
 }
 
 /* Word-break preference: a space inside the fitted prefix is the cut,
@@ -2120,6 +2161,72 @@ static void test_table_rows_cap_tail_equals_settled(void)
     }
 }
 
+/* A body-only natural width also drives terminal fitting: the first
+ * column finishes at 3, so its eight-cell value wraps abc/def/gh. */
+static void test_table_body_width_participates_in_terminal_fit(void)
+{
+    render_settled("| a | b |\n"
+                   "| - | - |\n"
+                   "| abcdefgh | x |\n\n",
+                   12);
+    ASSERT_FALSE(g_log.overflow);
+    ASSERT_EQ(log_row_width(0), 12);
+    int abc = nm_row_log_row_index(&g_log, "abc");
+    int def = nm_row_log_row_index(&g_log, "def");
+    int gh = log_row_last("gh");
+    ASSERT_TRUE(abc >= 0);
+    ASSERT_TRUE(def > abc);
+    ASSERT_TRUE(gh > def);
+}
+
+/* Windowing clips emission, never measurement: an early wide row that
+ * has left the live viewport still determines every visible row's box. */
+static void test_table_windowing_does_not_narrow_measurement(void)
+{
+    H *h = h_new_render_log(1);
+    ASSERT_NOT_NULL(h);
+    tui_runtime_send(h->rt, tui_msg_window_size(40, 40));
+    const char *table = "| h |\n"
+                        "| - |\n"
+                        "| wide early value |\n"
+                        "| a |\n"
+                        "| b |\n"
+                        "| c |\n";
+    h_send(h, tui_msg_stream_delta(0, table, strlen(table)));
+    h_flush(h);
+    nm_row_log_reset(&g_log);
+    h_view(h, 40, 4);
+    ASSERT_EQ(g_log.n_rows, 4u);
+    ASSERT_EQ(nm_row_log_row_index(&g_log, "wide early value"), -1);
+    ASSERT_EQ(nm_row_log_row_index(&g_log, "h"), -1);
+    for (size_t i = 0; i < g_log.n_rows; i++)
+        ASSERT_EQ(log_row_width(i), 20); /* sixteen columns + the box */
+    h_free(h);
+}
+
+/* Widest-first fitting drops tied columns in source order. Two natural
+ * widths of 10 in a 20-column box finish at 6 and 7, not by drifting to
+ * a different balance when fitting is done a level at a time. */
+static void test_table_fit_tied_columns_balances_in_source_order(void)
+{
+    render_settled("| aaaaaaaaaa | bbbbbbbbbb |\n"
+                   "| - | - |\n"
+                   "| x | y |\n\n",
+                   20);
+    ASSERT_FALSE(g_log.overflow);
+    ASSERT_EQ(log_row_width(0), 20);
+    int first = nm_row_log_row_index(&g_log, "aaaaaa");
+    ASSERT_TRUE(first >= 0);
+    char text[128];
+    nm_row_log_row_text(&g_log, (size_t)first, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "aaaaaa \xe2\x94\x82 bbbbbbb") != NULL);
+    int continuation = log_row_last("aaaa");
+    ASSERT_TRUE(continuation > first);
+    nm_row_log_row_text(&g_log, (size_t)continuation, text, sizeof(text));
+    ASSERT_TRUE(strstr(text, "aaaa") != NULL);
+    ASSERT_TRUE(strstr(text, "bbb") != NULL);
+}
+
 /* Span attrs ride cell rows: code, bold, italic, strike, link — asserted
  * on the row log (the renderer's declaration), not on SGR bytes. */
 static void test_table_cell_span_attrs(void)
@@ -2137,11 +2244,11 @@ static void test_table_cell_span_attrs(void)
     ASSERT_TRUE(nm_row_log_has_attr(&g_log, (size_t)hdr, hc));
 }
 
-/* Width is measured on the RENDERED text: `**bar**` is 3 columns, not
- * the 7 source bytes. */
+/* Body width is measured on the RENDERED text too: `**bar**` is 3
+ * columns, not the 7 source bytes, and the short header does not cap it. */
 static void test_table_cell_width_is_rendered_text(void)
 {
-    render_settled("| **bar** |\n| - |\n| x |\n\n", 40);
+    render_settled("| x |\n| - |\n| **bar** |\n\n", 40);
     ASSERT_FALSE(g_log.overflow);
     ASSERT_EQ(log_row_width(0), 7); /* box = 3 + 4, not 7 + 4 */
     int bar = nm_row_log_row_index(&g_log, "bar");
@@ -2286,12 +2393,16 @@ int main(void)
     RUN_TEST(test_table_cell_width_is_cluster_based);
     RUN_TEST(test_table_wide_cell_clips_on_a_cluster);
     RUN_TEST(test_table_full_grid);
-    RUN_TEST(test_table_header_widths_stable);
+    RUN_TEST(test_table_body_rows_reflow_live_widths);
+    RUN_TEST(test_table_widths_use_widest_cell_per_column);
     RUN_TEST(test_table_wrap_word_break);
     RUN_TEST(test_table_wrap_long_word_hard_break);
     RUN_TEST(test_table_per_line_alignment);
     RUN_TEST(test_table_height_is_max_cell_lines);
     RUN_TEST(test_table_rows_cap_tail_equals_settled);
+    RUN_TEST(test_table_body_width_participates_in_terminal_fit);
+    RUN_TEST(test_table_windowing_does_not_narrow_measurement);
+    RUN_TEST(test_table_fit_tied_columns_balances_in_source_order);
     RUN_TEST(test_table_cell_span_attrs);
     RUN_TEST(test_table_cell_width_is_rendered_text);
     RUN_TEST(test_table_wrap_span_attr_carries);

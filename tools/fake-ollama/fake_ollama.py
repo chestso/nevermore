@@ -236,12 +236,11 @@ SCENARIOS = {
         {"reasoning": "Let me line up the regions and check the counts.\n"},
         {"reasoning": "The table needs a numeric column, so 2025 it is.\n"},
         {"content": "Here are the regions:\n\n"},
-        {
-            "content": "| Region | 2025 |\n"
-            "| ------ | ---: |\n"
-            "| North  | 1234 |\n"
-            "| South  |   56 |\n\n"
-        },
+        {"content": "| Region | 2025 |\n| ------ | ---: |\n"},
+        # A body value wider than its header makes whole-table live
+        # layout visible; separate deltas give the frame time to reflow.
+        {"content": "| North Atlantic | 1234 |\n"},
+        {"content": "| South |   56 |\n\n"},
         {"content": "And the loader:\n\n"},
         {"content": "```c\nstatic int load(void)\n{\n    return 0;\n}\n```\n\n"},
         {"content": "That is all.\n\n"},

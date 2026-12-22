@@ -167,8 +167,9 @@ void nm_markdown_render_block(const TuiBlock *blk, const char *text,
                               size_t len, int width, TuiRowSink *sink,
                               void *user_data);
 
-/* Provisional block-granular content (tables), windowed to the last
- * `rows_cap` frame rows. Must be idempotent. */
+/* Provisional block-granular content (tables), emitted as the last
+ * `rows_cap` frame rows. Table measurement and layout still cover the
+ * whole block, including rows above that window. Must be idempotent. */
 void nm_markdown_render_live(const TuiBlock *live, const char *text,
                              size_t len, int width, int rows_cap,
                              TuiRowSink *sink, void *user_data);

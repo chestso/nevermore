@@ -42,9 +42,10 @@ like an app bug. `--both` avoids the whole class.
 
 ## The scenarios
 
-- **`table-fence`** — phase-sequential reasoning, a markdown table, a
-  fenced code block, trailing prose. Exercises the classifier, the
-  plain renderer, block-granular table commit, and stream phase order
+- **`table-fence`** — phase-sequential reasoning, a markdown table whose
+  body is wider than its header, a fenced code block, trailing prose.
+  Separate table deltas exercise body-driven live reflow, the classifier,
+  the plain renderer, block-granular table commit, and stream phase order
   in one turn.
 - **`prose`** — paragraphs and a list, for line-granular lookahead and
   loose-list behavior.

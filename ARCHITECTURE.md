@@ -1520,10 +1520,16 @@ still commits our rows.
   inline walker flattens a cell into display text (delimiters stripped,
   `\|` unescaped) plus a run overlay, and the width and wrap walks see
   only those plain bytes — no SGR byte ever reaches a measurement walk.
-  Column widths come from the header row alone (floor 2, widest-shrink
-  to fit), so body rows never move a border; cells wrap vertically on
-  cluster boundaries, a full grid separates every row, and `rows_cap`
-  windows the live tail by frame row.
+  Column widths are the maximum rendered display width over the header
+  and every parsed body cell (floor 2, widest-shrink to fit), so a late
+  body row may reflow the LIVE table. Measurement, fitting and row
+  heights form one `TableLayout`; `rows_cap` windows EMISSION only, so
+  rows clipped out of the live tail still move the borders. Finalization
+  freezes that geometry for the complete committing table, whose bytes
+  are never revised afterwards. Cells wrap vertically on cluster
+  boundaries and a full grid separates every row. The widest-first fit
+  works a level at a time, with source-order tie breaking, so its cost
+  depends on the column count rather than a cell's natural width.
   - **A blank line the model wrote is content.** nacre draws no row for a `BLANK`
     verdict, so the first blank of a run continues its block and the renderer
     draws the empty row; the second blank is a separator. Tables and images are
