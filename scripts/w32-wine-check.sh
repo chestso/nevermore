@@ -141,10 +141,10 @@ else
 		"$nacre_src/configure" --host=x86_64-w64-mingw32 \
 			--prefix="$nacre_prefix" --enable-release) \
 		>"$builddir/nacre-configure.log" 2>&1 || {
-		echo "FAIL: nacre configure (see $builddir/nacre-configure.log)"
-		tail -20 "$builddir/nacre-configure.log"
-		exit 1
-	}
+			echo "FAIL: nacre configure (see $builddir/nacre-configure.log)"
+			tail -20 "$builddir/nacre-configure.log"
+			exit 1
+		}
 	if ! make -C "$nacre_build" -j"$(nproc)" >"$builddir/nacre-make.log" 2>&1 ||
 		! make -C "$nacre_build" install >"$builddir/nacre-install.log" 2>&1 ||
 		[ ! -f "$nacre_prefix/lib/libnacre.a" ]; then
@@ -198,10 +198,10 @@ echo "==> nevermore: configure (--host=x86_64-w64-mingw32)"
 	PKG_CONFIG_LIBDIR="$pkg_libdir" \
 	"$srcdir/configure" --host=x86_64-w64-mingw32) \
 	>"$builddir/configure.log" 2>&1 || {
-	echo "FAIL: configure (see $builddir/configure.log)"
-	tail -20 "$builddir/configure.log"
-	exit 1
-}
+		echo "FAIL: configure (see $builddir/configure.log)"
+		tail -20 "$builddir/configure.log"
+		exit 1
+	}
 grep -E '^  (compiler|TLS backend|nacre|test runner):' "$builddir/configure.log" || true
 
 echo "==> nevermore: make (the app; src/nevermore.rc rides along)"
@@ -276,10 +276,10 @@ if [ "$DO_ZIP" = 1 ]; then
 		PKG_CONFIG_LIBDIR="$pkg_libdir" \
 		"$srcdir/configure" --host=x86_64-w64-mingw32 --enable-release) \
 		>"$relbuild/configure.log" 2>&1 || {
-		echo "FAIL: release configure (see $relbuild/configure.log)"
-		tail -20 "$relbuild/configure.log"
-		exit 1
-	}
+			echo "FAIL: release configure (see $relbuild/configure.log)"
+			tail -20 "$relbuild/configure.log"
+			exit 1
+		}
 	if ! make -C "$relbuild" -j"$(nproc)" >"$relbuild/build.log" 2>&1 ||
 		! make -C "$relbuild" dist-portable DIST_TARGET=windows \
 			>"$relbuild/zip.log" 2>&1; then
