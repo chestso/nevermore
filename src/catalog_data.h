@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 389 models.
+/* openrouter: 397 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -45,10 +45,12 @@ static const NmModel nm_catalog_openrouter[] = {
     { "anthropic/claude-opus-4.8", "Anthropic: Claude Opus 4.8", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "anthropic/claude-opus-5", "Anthropic: Claude Opus 5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "anthropic/claude-opus-5.5", "Anthropic: Claude Opus 5.5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "anthropic/claude-opus-5.6", "Anthropic: Claude Opus 5.6", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "anthropic/claude-sonnet-4.6", "Anthropic: Claude Sonnet 4.6", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "anthropic/claude-sonnet-5.5", "Anthropic: Claude Sonnet 5.5", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "anthropic/claude-sonnet-5.6", "Anthropic: Claude Sonnet 5.6", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "baidu/ernie-5.5-flash-preview", "Baidu: ERNIE-5.5-Flash-Preview", 0, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "baidu/ernie-light-dt-1.0-intl", "Baidu: ERNIE-Light-DT-1.0", 0, 0, 1024000, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "bytedance-seed/seed-2-1-turbo", "ByteDance Seed: Seed 2.1 Turbo", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -177,6 +179,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "moonshotai/kimi-k2.7-code", "MoonshotAI: Kimi K2.7 Code", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "moonshotai/kimi-k3.1-pro:tee", "MoonshotAI: Kimi K3.1 Pro (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3:tee", "MoonshotAI: Kimi K3 (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "morph/morph-v3-fast", "Morph: Morph V3 Fast", 0, 0, 262144, -1, NULL, NULL },
     { "morph/morph-v3-large", "Morph: Morph V3 Large", 0, 0, 262144, -1, NULL, NULL },
@@ -240,6 +243,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "openai/gpt-6.1-terra-pro", "OpenAI: GPT-6.1 Terra Pro", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.2-astra", "OpenAI: GPT-6.2 Astra", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.2-astra-pro", "OpenAI: GPT-6.2 Astra Pro", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
+    { "openai/gpt-6.2-cyber", "OpenAI: GPT-6.2 Cyber", 0, 0, 1050000, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openai/gpt-6.2-sol", "OpenAI: GPT-6.2 Sol", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.2-sol-pro", "OpenAI: GPT-6.2 Sol Pro", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-6.3-astra", "OpenAI: GPT-6.3 Astra", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -331,6 +335,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "scaledown/toolcall:free", "ScaleDown: Toolcall (free)", 0, 0, 1000000, 1, NULL, NULL },
     { "stepfun/step-3.7-flash", "StepFun: Step 3.7 Flash", 1, 0, 256000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "stepfun/step-5", "StepFun: Step 5", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "subquadratic/subq-savant-1.5", "Subquadratic: SubQ Savant 1.5", 1, 0, 4194304, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "tencent/hy-mt2-1.8b", "Tencent: Hy-MT2-1.8B", 0, 0, 8192, -1, NULL, NULL },
     { "tencent/hy-mt2-30b-a3b", "Tencent: Hy-MT2-30B-A3B", 0, 0, 8192, -1, NULL, NULL },
     { "tencent/hy-mt2-7b", "Tencent: Hy-MT2-7B", 0, 0, 8192, -1, NULL, NULL },
@@ -377,12 +382,13 @@ static const NmModel nm_catalog_openrouter[] = {
     { "z-ai/glm-5.3-flashx-legal", "Z.ai: GLM 5.3 FlashX Legal", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.3-prime", "Z.ai: GLM 5.3 Prime", 0, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.3:free", "Z.ai: GLM 5.3 (free)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "z-ai/glm-5.3:tee", "Z.ai: GLM 5.3 (TEE)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5.4", "Z.ai: GLM 5.4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "z-ai/glm-5v-turbo", "Z.ai: GLM 5V Turbo", 1, 0, 202752, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "~anthropic/claude-fable-latest", "Anthropic: Claude Fable Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "~anthropic/claude-haiku-latest", "Anthropic: Claude Haiku Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
-    { "~anthropic/claude-opus-latest", "Anthropic: Claude Opus Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
-    { "~anthropic/claude-sonnet-latest", "Anthropic: Claude Sonnet Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "~anthropic/claude-opus-latest", "Anthropic: Claude Opus Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
+    { "~anthropic/claude-sonnet-latest", "Anthropic: Claude Sonnet Latest", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "~deepseek/deepseek-flash-latest", "DeepSeek: DeepSeek Flash Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "~deepseek/deepseek-flash-latest:tee", "DeepSeek: DeepSeek Flash Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "~deepseek/deepseek-pro-latest", "DeepSeek: DeepSeek Pro Latest", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
@@ -395,6 +401,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "~moonshotai/kimi-latest", "MoonshotAI: Kimi Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~moonshotai/kimi-latest:tee", "MoonshotAI: Kimi Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~moonshotai/kimi-pro-latest", "MoonshotAI: Kimi Pro Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "~moonshotai/kimi-pro-latest:tee", "MoonshotAI: Kimi Pro Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~openai/gpt-astra-latest", "OpenAI: GPT Astra Latest", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "~openai/gpt-luna-latest", "OpenAI: GPT Luna Latest", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "~openai/gpt-mini-latest", "OpenAI: GPT Mini Latest", 1, 0, 400000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -407,6 +414,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "~z-ai/glm-flash-latest:tee", "Z.ai: GLM Flash Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~z-ai/glm-latest", "Z.ai: GLM Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~z-ai/glm-latest:free", "Z.ai: GLM Latest (free)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "~z-ai/glm-latest:tee", "Z.ai: GLM Latest (TEE)", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { 0 }
 };
 
@@ -485,7 +493,7 @@ static const NmModel nm_catalog_opencode_go[] = {
     { 0 }
 };
 
-/* opencode-zen: 92 models.
+/* opencode-zen: 94 models.
  * Source: GET https://opencode.ai/zen/v1/models (the tier's own catalog, full first-party metadata, type=chat entries)
  */
 static const NmModel nm_catalog_opencode_zen[] = {
@@ -502,9 +510,11 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "claude-opus-4-8", "Claude Opus 4.8", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-opus-5", "Claude Opus 5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-opus-5-5", "Claude Opus 5.5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
+    { "claude-opus-5-6", "Claude Opus 5.6", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-sonnet-4-6", "Claude Sonnet 4.6", 1, 0, 1000000, 1, "low|medium|high|max", NULL },
     { "claude-sonnet-5", "Claude Sonnet 5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "claude-sonnet-5-5", "Claude Sonnet 5.5", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
+    { "claude-sonnet-5-6", "Claude Sonnet 5.6", 1, 0, 1000000, 1, "low|medium|high|xhigh|max", NULL },
     { "deepseek-v4-pro", "DeepSeek V4 Pro", 0, 0, 1000000, 1, "high|max", NULL },
     { "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214", 1, 0, 1000000, 1, "low|high|max", NULL },
     { "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast", 1, 0, 1000000, 1, "low|high|max", NULL },
