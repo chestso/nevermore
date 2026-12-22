@@ -440,6 +440,14 @@ const char *nm_tool_command_arg(const NmJson *args)
     return NULL;
 }
 
+const char *nm_tool_workdir_arg(const NmJson *args, const NmToolCtx *ctx)
+{
+    const char *cwd = args ? nm_json_str(nm_json_get(args, "workdir")) : NULL;
+    if (!cwd || !*cwd)
+        cwd = ctx ? ctx->workdir : NULL;
+    return (cwd && *cwd) ? cwd : NULL;
+}
+
 char *nm_tool_arg_keys(const NmJson *args)
 {
     size_t nk = nm_json_len(args);

@@ -113,6 +113,33 @@ static char *scratch_in(const char *dir, const char *name)
     return p;
 }
 
+/* The shell tests below prove a child's cwd by the marker file it
+ * writes there. Both helpers remove the file so no fixture outlives the
+ * case. */
+static int marker_says(const char *path, const char *want)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    char buf[128];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    int ok = strstr(buf, want) != NULL;
+    remove(path);
+    return ok;
+}
+
+static int file_was_there(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    fclose(f);
+    remove(path);
+    return 1;
+}
+
 /* The worker-backed tools spawn the helper built next to this binary;
  * test_set_prog_path (main) captured the binary's own directory, so
  * the launch cwd does not matter. */
@@ -3050,6 +3077,180 @@ static void test_run_command_refusal_names_expected_key(void)
     nm_toolset_free(ts);
 }
 
+/* The workdir argument decides where run_command's child runs, exactly
+ * as it does for exec_command; an ignored argument would leave the
+ * marker in the worker's inherited cwd instead. */
+static void test_run_command_workdir(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    char *dir = strdup(scratch_dir());
+    ASSERT_NOT_NULL(dir);
+    char *marker = scratch_in(dir, "run-workdir-marker.txt");
+    ASSERT_NOT_NULL(marker);
+    remove(marker);
+
+    NmJson *j = nm_json_new_object();
+    nm_json_set(j, "command",
+                nm_json_new_string("echo mark>run-workdir-marker.txt"));
+    nm_json_set(j, "workdir", nm_json_new_string(dir));
+    char *args = nm_json_dump(j);
+    nm_json_free(j);
+    NmToolResult r = nm_toolset_execute(ts, "run_command", args, NULL);
+    free(args);
+
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(marker_says(marker, "mark"));
+    nm_tool_result_free(&r);
+    free(marker);
+    free(dir);
+    nm_toolset_free(ts);
+}
+
+/* The call context's workdir is the fallback when the call names none
+ * (NmToolCtx.workdir crosses the worker request), and an explicit call
+ * argument wins over it — exec_command's resolution order. */
+static void test_run_command_workdir_from_context(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    char *ctx_dir = scratch_sub_dir("run-ctx-workdir");
+    char *arg_dir = scratch_sub_dir("run-arg-workdir");
+    ASSERT_NOT_NULL(ctx_dir);
+    ASSERT_NOT_NULL(arg_dir);
+    char *ctx_marker = scratch_in(ctx_dir, "marker.txt");
+    char *arg_marker = scratch_in(arg_dir, "marker.txt");
+    ASSERT_NOT_NULL(ctx_marker);
+    ASSERT_NOT_NULL(arg_marker);
+    remove(ctx_marker);
+    remove(arg_marker);
+
+    NmToolCtx ctx = { 0 };
+    ctx.workdir = ctx_dir;
+
+    NmJson *j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string("echo ctx>marker.txt"));
+    char *args = nm_json_dump(j);
+    nm_json_free(j);
+    NmToolResult r = nm_toolset_execute(ts, "run_command", args, &ctx);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(marker_says(ctx_marker, "ctx"));
+    nm_tool_result_free(&r);
+
+    j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string("echo arg>marker.txt"));
+    nm_json_set(j, "workdir", nm_json_new_string(arg_dir));
+    args = nm_json_dump(j);
+    nm_json_free(j);
+    r = nm_toolset_execute(ts, "run_command", args, &ctx);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_TRUE(marker_says(arg_marker, "arg"));
+    ASSERT_EQ(file_was_there(ctx_marker), 0);
+    nm_tool_result_free(&r);
+
+    free(ctx_marker);
+    free(arg_marker);
+    free(ctx_dir);
+    free(arg_dir);
+    nm_toolset_free(ts);
+}
+
+/* A workdir that cannot be entered is refused by name before any child
+ * runs — never silently replaced by the agent's own cwd. */
+static void test_run_command_invalid_workdir_refused(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    char *dir = strdup(scratch_dir());
+    char *missing = scratch_in(dir, "run-no-such-workdir");
+    char *file = scratch_path("run-workdir-file.txt");
+    char *marker = scratch_path("run-workdir-ran.txt");
+    ASSERT_NOT_NULL(dir);
+    ASSERT_NOT_NULL(missing);
+    ASSERT_NOT_NULL(file);
+    ASSERT_NOT_NULL(marker);
+    remove(missing);
+    remove(marker);
+    FILE *f = fopen(file, "wb");
+    if (f) {
+        fputs("not a dir\n", f);
+        fclose(f);
+    }
+    char cmd[640];
+    snprintf(cmd, sizeof(cmd), "echo ran>%s", marker);
+
+    /* A missing directory. */
+    NmJson *j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string(cmd));
+    nm_json_set(j, "workdir", nm_json_new_string(missing));
+    char *args = nm_json_dump(j);
+    nm_json_free(j);
+    NmToolResult r = nm_toolset_execute(ts, "run_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "cannot enter workdir"));
+    ASSERT_NOT_NULL(strstr(r.output, missing));
+    ASSERT_EQ(file_was_there(marker), 0);
+    nm_tool_result_free(&r);
+
+    /* A regular file is not a directory. */
+    j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string(cmd));
+    nm_json_set(j, "workdir", nm_json_new_string(file));
+    args = nm_json_dump(j);
+    nm_json_free(j);
+    r = nm_toolset_execute(ts, "run_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "not a directory"));
+    ASSERT_EQ(file_was_there(marker), 0);
+    nm_tool_result_free(&r);
+
+    remove(file);
+    free(marker);
+    free(file);
+    free(missing);
+    free(dir);
+    nm_toolset_free(ts);
+}
+
+/* exec_command refuses the same unenterable workdir by name, before any
+ * job is registered (its POSIX proc layer used to chdir best-effort). */
+static void test_exec_command_invalid_workdir_refused(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    char *dir = strdup(scratch_dir());
+    char *missing = scratch_in(dir, "exec-no-such-workdir");
+    ASSERT_NOT_NULL(dir);
+    ASSERT_NOT_NULL(missing);
+    remove(missing);
+    int before = nm_proc_count();
+
+    NmJson *j = nm_json_new_object();
+    nm_json_set(j, "command", nm_json_new_string("echo hi"));
+    nm_json_set(j, "workdir", nm_json_new_string(missing));
+    nm_json_set(j, "yield_time_ms", nm_json_new_number(5000));
+    char *args = nm_json_dump(j);
+    nm_json_free(j);
+    NmToolResult r = nm_toolset_execute(ts, "exec_command", args, NULL);
+    free(args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(r.output);
+    ASSERT_NOT_NULL(strstr(r.output, "exec_command:"));
+    ASSERT_NOT_NULL(strstr(r.output, "cannot enter workdir"));
+    ASSERT_NOT_NULL(strstr(r.output, missing));
+    ASSERT_EQ(nm_proc_count(), before);
+    nm_tool_result_free(&r);
+
+    free(missing);
+    free(dir);
+    nm_toolset_free(ts);
+}
+
 static void test_spawn_capture_api(void)
 {
     /* The raw seam: argv, capture, exit code. On Windows the helper
@@ -5892,6 +6093,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_run_command_exit_nonzero);
     RUN_TEST(test_run_command_accepts_command_aliases);
     RUN_TEST(test_run_command_refusal_names_expected_key);
+    RUN_TEST(test_run_command_workdir);
+    RUN_TEST(test_run_command_workdir_from_context);
+    RUN_TEST(test_run_command_invalid_workdir_refused);
+    RUN_TEST(test_exec_command_invalid_workdir_refused);
     RUN_TEST(test_every_tool_result_has_one_shape);
     RUN_TEST(test_spawn_capture_api);
 #ifndef _WIN32

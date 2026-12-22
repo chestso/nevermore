@@ -489,9 +489,15 @@ static NmToolExec *exec_command_begin(const NmTool *tool,
     }
     /* The workdir arg, else the call context's working directory, else
      * inherit ours. */
-    const char *cwd = nm_json_str(nm_json_get(args, "workdir"));
-    if (!cwd || !*cwd)
-        cwd = ctx ? ctx->workdir : NULL;
+    const char *cwd = nm_tool_workdir_arg(args, ctx);
+    char wdwhy[320] = "";
+    if (!nm_tool_workdir_ok(cwd, wdwhy, sizeof(wdwhy))) {
+        char msg[384];
+        snprintf(msg, sizeof(msg), "exec_command: %s",
+                 wdwhy[0] ? wdwhy : "cannot enter workdir");
+        nm_json_free(args);
+        return done_exec(nm_tool_result_error(msg));
+    }
     int provided = 0;
     long req = requested_yield_ms(args, NM_EXEC_YIELD_DEFAULT_MS, &provided);
     int lo = NM_EXEC_YIELD_MIN_MS;

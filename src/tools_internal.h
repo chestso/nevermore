@@ -117,6 +117,19 @@ void nm_tool_fmt_ms(char *out, size_t cap, int ms);
  * recognised key is present. */
 const char *nm_tool_command_arg(const NmJson *args);
 
+/* The call's working directory (tools.c): the "workdir" argument when
+ * present and non-empty, else the call context's workdir, else NULL
+ * (inherit the process cwd). One rule for the command tools; borrowed
+ * from the args arena or the context. */
+const char *nm_tool_workdir_arg(const NmJson *args, const NmToolCtx *ctx);
+
+/* Per-OS (tools_spawn_posix.c / tools_spawn_w32.c): is `cwd` (NULL/empty
+ * = inherit) an enterable directory? On failure writes the refusal into
+ * `err` and returns 0. The command tools check it before spawning, so an
+ * unusable workdir is refused by name instead of leaving the command in
+ * the worker's own cwd. */
+int nm_tool_workdir_ok(const char *cwd, char *err, size_t errsz);
+
 /* The argument object's keys, quoted and comma-separated, for a
  * refusal ("shell_command", "workdir"). Heap text (caller frees); NULL
  * on OOM or an empty object. */

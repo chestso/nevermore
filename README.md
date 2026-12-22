@@ -547,6 +547,9 @@ the live chat untouched. It is refused while a turn or a shell command runs.
   test watcher). It returns the exit status, or a job id once its yield window
   (capped at 30 s) closes. `shell` and `login` arguments choose the interpreter
   and whether to source your profile (`login_shell` gates the latter).
+- Both command tools take `workdir` for the directory the command runs in
+  (default: the agent's working directory); a directory that cannot be entered
+  is refused before any command runs.
 - The model drives a job with `write_stdin` (feed input, read new output; an
   empty poll waits up to 5 minutes) and `kill_job`. Job output is buffered for
   the model and never streamed into the transcript.

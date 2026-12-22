@@ -11,7 +11,9 @@
  * command's process group so a cancel does not orphan a pipeline.
  */
 
-#define _POSIX_C_SOURCE 200809L /* posix_spawn */
+#define _POSIX_C_SOURCE  200809L /* posix_spawn */
+#define _DEFAULT_SOURCE  1       /* posix_spawn_file_actions_addchdir_np */
+#define _DARWIN_C_SOURCE 1       /* the same extension on macOS */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -253,30 +256,34 @@ int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code)
     return 0;
 }
 
-/* Parse the args and build the /bin/sh -c argv. Returns the heap cmd
- * (caller frees) via *cmd_out, or NULL on bad args (the worker body
- * refuses with the exact sentence). */
-static const char *run_command_argv(const char *args_json, char **cmd_out)
+/* The call's workdir must be enterable before the spawn: a directory
+ * the child cannot enter would leave the command in the worker's own
+ * cwd — an argument the spawn ignores is worse than an omitted one
+ * (the same rule resolve_shell keeps in tools_exec.c). */
+int nm_tool_workdir_ok(const char *cwd, char *err, size_t errsz)
 {
-    *cmd_out = NULL;
-    const char *jerr = NULL;
-    NmJson *args = nm_json_parse(args_json, strlen(args_json), &jerr);
-    if (!args)
-        return NULL;
-    const char *cmd_raw = nm_tool_command_arg(args);
-    char *cmd = cmd_raw ? strdup(cmd_raw) : NULL;
-    nm_json_free(args);
-    if (!cmd)
-        return NULL; /* malformed args, no command key, or OOM */
-    if (!*cmd) {
-        /* An EMPTY command is not a malformed argument object: hand it
-         * back so the caller refuses by name (the Windows twin already
-         * does). */
-        *cmd_out = cmd;
-        return NULL;
+    if (!cwd || !*cwd)
+        return 1;
+    struct stat st;
+    if (stat(cwd, &st) != 0) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': %s", cwd,
+                     strerror(errno));
+        return 0;
     }
-    *cmd_out = cmd;
-    return "/bin/sh";
+    if (!S_ISDIR(st.st_mode)) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': not a directory",
+                     cwd);
+        return 0;
+    }
+    if (access(cwd, X_OK) != 0) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': %s", cwd,
+                     strerror(errno));
+        return 0;
+    }
+    return 1;
 }
 
 /* ---------------------------------------------------------------- */
@@ -328,8 +335,10 @@ static int exec_reserve(NmToolExec *e, size_t extra)
 }
 
 /* posix_spawn + pipe (NULL on failure); the read end is non-blocking so
- * the worker's pump drains only what has arrived. */
-static NmToolExec *spawn_begin(const char *const *argv)
+ * the worker's pump drains only what has arrived. `cwd` (NULL =
+ * inherit) rides the spawn's own chdir file action, so no process-global
+ * chdir is needed and the worker's cwd is never touched. */
+static NmToolExec *spawn_begin(const char *const *argv, const char *cwd)
 {
     NmToolExec *e = calloc(1, sizeof(*e));
     if (!e)
@@ -345,6 +354,17 @@ static NmToolExec *spawn_begin(const char *const *argv)
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     spawn_wire_stdio(&fa, fds);
+    if (cwd) {
+        int crc = posix_spawn_file_actions_addchdir_np(&fa, cwd);
+        if (crc != 0) {
+            posix_spawn_file_actions_destroy(&fa);
+            close(fds[0]);
+            close(fds[1]);
+            free(e);
+            errno = crc;
+            return NULL;
+        }
+    }
 
     char pathbuf[4096];
     const char *prog = resolve_prog(argv[0], pathbuf, sizeof(pathbuf));
@@ -408,28 +428,45 @@ static NmToolExec *spawn_begin(const char *const *argv)
     return e;
 }
 
-static NmToolExec *run_command_begin(const NmTool *tool,
-                                     const char *args_json, const NmToolCtx *ctx)
+static NmToolExec *run_command_begin(const NmTool *tool, const char *args_json,
+                                     const NmToolCtx *ctx, char *err,
+                                     size_t errsz)
 {
     (void)tool;
-    (void)ctx;
-    char *cmd = NULL;
-    const char *prog = run_command_argv(args_json, &cmd);
-    if (!prog) {
-        free(cmd); /* the worker body refuses with the exact sentence */
+    NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
+    if (!args) {
+        if (err && errsz)
+            snprintf(err, errsz, "arguments are not a JSON object");
+        return NULL; /* the worker body refuses with the exact sentence */
+    }
+    const char *cmd = nm_tool_command_arg(args);
+    if (!cmd || !*cmd) {
+        if (err && errsz)
+            snprintf(err, errsz, "missing or empty command");
+        nm_json_free(args);
         return NULL;
     }
-    const char *argv[] = { prog, "-c", cmd, NULL };
-    NmToolExec *e = spawn_begin(argv);
-    free(cmd); /* posix_spawn copied argv before returning */
-    if (e) {
-        /* Arm the inactivity deadline (a no-op when disabled). */
-        e->budget_ms = nm_tool_run_command_timeout_ms();
-        if (e->budget_ms > 0)
-            e->deadline = nm_monotonic_seconds() +
-                          (double)e->budget_ms / 1000.0;
+    const char *cwd = nm_tool_workdir_arg(args, ctx);
+    if (!nm_tool_workdir_ok(cwd, err, errsz)) {
+        nm_json_free(args);
+        return NULL;
     }
-    return e; /* NULL = spawn failure; the worker body reports it */
+    const char *argv[] = { "/bin/sh", "-c", cmd, NULL };
+    NmToolExec *e = spawn_begin(argv, cwd);
+    int spawn_errno = errno;
+    nm_json_free(args); /* posix_spawn consumed argv and cwd already */
+    if (!e) {
+        if (err && errsz)
+            snprintf(err, errsz, "failed to start command: %s",
+                     strerror(spawn_errno));
+        return NULL;
+    }
+    /* Arm the inactivity deadline (a no-op when disabled). */
+    e->budget_ms = nm_tool_run_command_timeout_ms();
+    if (e->budget_ms > 0)
+        e->deadline = nm_monotonic_seconds() +
+                      (double)e->budget_ms / 1000.0;
+    return e;
 }
 
 /* Stop the child — and, when it leads its own group (the spawn sets
@@ -741,10 +778,14 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, &old);
 
-    NmToolExec *e = run_command_begin(NULL, args_json, ctx);
+    char err[320] = "";
+    NmToolExec *e = run_command_begin(NULL, args_json, ctx, err, sizeof(err));
     if (!e) {
         sigaction(SIGTERM, &old, NULL);
-        return nm_tool_result_error("failed to start command");
+        char msg[384];
+        snprintf(msg, sizeof(msg), "run_command: %s",
+                 err[0] ? err : "failed to start command");
+        return nm_tool_result_error(msg);
     }
     NmToolResult r = { 0 };
     RunCommandDrive rd = { e, &r };
@@ -771,7 +812,7 @@ static const char run_command_schema[] =
     "interactive shell command to execute (runs under /bin/sh -c, with no "
     "terminal and no stdin).\"},"
     "\"workdir\":{\"type\":\"string\",\"description\":\"Working directory "
-    "(reserved; the agent's working directory applies).\"}},"
+    "(defaults to the agent's working directory).\"}},"
     "\"required\":[\"command\"]}";
 
 const NmTool nm_tool_run_command = {

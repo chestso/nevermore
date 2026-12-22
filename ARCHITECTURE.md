@@ -1010,11 +1010,15 @@ registry is global because `NmToolCtx` carries no manager.
   the exit and returns one result; `exec_command` returns a job id the model
   must poll and kill, and only it gets a PTY on POSIX. Merging them was
   re-examined against ~5000 recorded calls and rejected (one genuine mis-route).
-  `run_command` waits for the **child's own exit**, not pipe EOF: the pipe can
-  close while the child is still exiting, and a SIGKILL there would turn a
-  normal exit into 137. It reaps with `waitpid(WNOHANG)`; a child that closed
-  its output and kept working is stopped after a short grace, and the stop rides
-  the note.
+  Both resolve `workdir` the same way — the call's argument, else
+  `NmToolCtx.workdir`, else inherit the agent's cwd — and refuse a directory
+  that cannot be entered before spawning (`run_command` reaches it through
+  `posix_spawn_file_actions_addchdir_np` on POSIX and `CreateProcessW`'s
+  `lpCurrentDirectory` on Windows). `run_command` waits for the **child's own
+  exit**, not pipe EOF: the pipe can close while the child is still exiting,
+  and a SIGKILL there would turn a normal exit into 137. It reaps with
+  `waitpid(WNOHANG)`; a child that closed its output and kept working is
+  stopped after a short grace, and the stop rides the note.
 - **Job-pair invariants** (`tools_exec.c`): (1) the exec handle holds the job
   **id, never an `NmProc *`** (`kill_job` and teardown free jobs), `step`
   re-resolves with `nm_proc_find`, and `end` must not close the job; (2)

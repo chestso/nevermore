@@ -195,26 +195,72 @@ static NmToolStatus take(NmToolExec *e, NmToolResult *out)
     return out->status;
 }
 
-static NmToolExec *run_command_begin(const NmTool *tool,
-                                     const char *args_json, const NmToolCtx *ctx)
+/* The call's workdir must be enterable before the spawn: a directory
+ * that cannot be entered would otherwise leave the command in the
+ * worker's own cwd — an argument the spawn ignores is worse than an
+ * omitted one (the POSIX twin checks stat/access for the same reason). */
+int nm_tool_workdir_ok(const char *cwd, char *err, size_t errsz)
+{
+    if (!cwd || !*cwd)
+        return 1;
+    wchar_t *w = utf8_to_wide(cwd);
+    if (!w) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': invalid path",
+                     cwd);
+        return 0;
+    }
+    DWORD attr = GetFileAttributesW(w);
+    LocalFree(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': no such directory",
+                     cwd);
+        return 0;
+    }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (err && errsz)
+            snprintf(err, errsz, "cannot enter workdir '%s': not a directory",
+                     cwd);
+        return 0;
+    }
+    return 1;
+}
+
+static NmToolExec *run_command_begin(const NmTool *tool, const char *args_json,
+                                     const NmToolCtx *ctx, char *err,
+                                     size_t errsz)
 {
     (void)tool;
-    (void)ctx; /* workdir arg is reserved: the child inherits our cwd */
     NmJson *args = nm_json_parse(args_json, strlen(args_json), NULL);
-    if (!args)
+    if (!args) {
+        if (err && errsz)
+            snprintf(err, errsz, "arguments are not a JSON object");
         return NULL; /* the worker body refuses with the exact sentence */
-    const char *cmd_raw = nm_tool_command_arg(args);
-    char *cmd = (cmd_raw && *cmd_raw) ? strdup(cmd_raw) : NULL;
-    nm_json_free(args);
-    if (!cmd)
+    }
+    const char *cmd = nm_tool_command_arg(args);
+    if (!cmd || !*cmd) {
+        if (err && errsz)
+            snprintf(err, errsz, "missing or empty command");
+        nm_json_free(args);
         return NULL;
+    }
+    const char *cwd = nm_tool_workdir_arg(args, ctx);
+    if (!nm_tool_workdir_ok(cwd, err, errsz)) {
+        nm_json_free(args);
+        return NULL;
+    }
 
-    char err[256];
+    char perr[256] = "";
     int id = -1;
-    NmProc *p = nm_proc_start(cmd, NULL, NULL, &id, err, sizeof(err));
-    free(cmd);
-    if (!p)
+    NmProc *p = nm_proc_start(cmd, cwd, NULL, &id, perr, sizeof(perr));
+    nm_json_free(args); /* nm_proc_start consumed cmd and cwd already */
+    if (!p) {
+        if (err && errsz)
+            snprintf(err, errsz, "%s",
+                     perr[0] ? perr : "failed to start command");
         return NULL; /* spawn failed; the worker body reports it */
+    }
     /* Hidden: this job lives in the WORKER's own registry (the parent
      * sees only the worker); marking it hidden keeps /ps clean if a
      * worker ever renders one. A run_command is the tool's machinery,
@@ -432,9 +478,14 @@ NmToolResult nm_tool_run_command_run(const char *args_json, NmToolCtx *ctx)
     }
     nm_json_free(args);
 
-    NmToolExec *e = run_command_begin(NULL, args_json, ctx);
-    if (!e)
-        return nm_tool_result_error("failed to start command");
+    char err[320] = "";
+    NmToolExec *e = run_command_begin(NULL, args_json, ctx, err, sizeof(err));
+    if (!e) {
+        char msg[384];
+        snprintf(msg, sizeof(msg), "run_command: %s",
+                 err[0] ? err : "failed to start command");
+        return nm_tool_result_error(msg);
+    }
     NmToolResult r = { 0 };
     RunCommandDrive rd = { e, &r };
     NmDrive drive = { &rd, run_drive_step, run_drive_fill, run_drive_wait_ms,
@@ -459,7 +510,7 @@ static const char run_command_schema[] =
     "interactive shell command to execute (runs under cmd.exe /c, with no "
     "console and no stdin).\"},"
     "\"workdir\":{\"type\":\"string\",\"description\":\"Working directory "
-    "(reserved; the agent's working directory applies).\"}},"
+    "(defaults to the agent's working directory).\"}},"
     "\"required\":[\"command\"]}";
 
 /* The worker body drives the capture; the parent points the vtable at the
