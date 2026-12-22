@@ -6976,8 +6976,10 @@ static TuiView chat_app_view(const TuiModel *model, DynamicBuffer *out)
      * first row, which is what keeps a phantom row out of the paint. No
      * layer opens with a carriage return: the frame's row-0 column
      * return is the runtime plan's (nacre 0.14.1 moved it there). */
-    int rows = tui_transcript_live_rows(app->transcript, width, budget);
-    tui_transcript_view(app->transcript, out, width, budget);
+    /* The view returns the rows from the SAME plan as its bytes: one
+     * block-renderer pass per frame, not a count pass followed by a
+     * second layout of every live table cell. */
+    int rows = tui_transcript_view(app->transcript, out, width, budget);
     if (rows > 0)
         dynamic_buffer_append_str(out, "\r\n");
     dynamic_buffer_append_str(out, EL_TO_END);

@@ -29,7 +29,8 @@ jobs:
         with:
           repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
-          # new nacre API or behavior (currently the keyboard protocol:
+          # new nacre API or behavior (currently the transcript view's row return
+          # and the keyboard protocol:
           # TuiKeyboardEnhancements carries the flag set, the inline
           # render mode reconciles it, Ctrl+C/Ctrl+D keep their
           # INTERRUPT/EOF verdicts under the protocol, the probe
@@ -228,7 +229,9 @@ jobs:
           # v0.17.2 brackets each paint in synchronized-output markers
           # (DECSET 2026) on terminals that support the mode, so a wider
           # table frame leaves as one unit instead of tearing mid-write.
-          ref: v0.17.2
+          # v0.17.3 returns the transcript view's row count from the same
+          # plan as its bytes, removing the app's count/view double layout.
+          ref: v0.17.3
           path: nacre
           fetch-depth: 0
 

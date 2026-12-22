@@ -135,9 +135,9 @@ PKG_PROG_PKG_CONFIG
 # the code and the workflow pins together. The API probe below keeps its
 # job: it catches an install NEWER than the floor that dropped something
 # this tree calls.
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.2],
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.3],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.2): pkg-config found no
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.3): pkg-config found no
   nacre.pc that satisfies it. nacre is a separate project — a sibling
   checkout built and installed on its own (see README.md's Dependencies),
   then found through pkg-config
@@ -147,10 +147,12 @@ PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.2],
   TuiClipboardMsg) this tree uses and deferred the live frame's row wrap:
   a row that fills exactly to the width stays open until tui_row_end, so
   a full-width app-rendered row is one row rather than a row plus a
-  phantom blank. 0.17.2 is the floor because it brackets each paint in
-  synchronized-output markers (DECSET 2026) on terminals that support the
-  mode, so a wide table frame leaves as one unit instead of tearing
-  mid-write.])])
+  phantom blank. 0.17.2 brackets each paint in synchronized-output
+  markers (DECSET 2026) on terminals that support the mode, so a wide
+  table frame leaves as one unit instead of tearing mid-write. 0.17.3
+  is the floor because tui_transcript_view returns the row count from
+  the same live plan as its bytes, letting the app lay out a streaming
+  table once per frame instead of once for counting and once for bytes.])])
 AC_DEFINE([HAVE_NACRE], [1], [nacre TUI library is available])
 NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
 AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])
@@ -201,6 +203,8 @@ AC_COMPILE_IFELSE(
                      tui_list_popup_set_footer(0, "x");
                      (void)tui_list_popup_set_selected(0, 0);
                      (void)tui_msg_stream_text(-1, "x", 1, TUI_STREAM_TERMINAL);
+                     int transcript_rows = tui_transcript_view(0, 0, 0, 0);
+                     (void)transcript_rows;
                      (void)tui_runtime_input_timeout_ms(0);
                      (void)TUI_ESC_TIMEOUT_MS;]])],
   [AC_MSG_RESULT([yes])],
@@ -212,7 +216,8 @@ AC_COMPILE_IFELSE(
   tui_textinput_visible_rows/tui_textinput_total_rows,
   tui_list_popup_set_empty_text, tui_list_popup_set_footer,
   tui_list_popup_set_selected, tui_msg_stream_text with
-  TUI_STREAM_TERMINAL, and the lone-Esc timeout
+  TUI_STREAM_TERMINAL, a row-returning tui_transcript_view,
+  and the lone-Esc timeout
   (tui_runtime_input_timeout_ms, TUI_ESC_TIMEOUT_MS).
   Rebuild and install the nacre checkout (`make install` in its build
   dir), then re-run configure here.])])
