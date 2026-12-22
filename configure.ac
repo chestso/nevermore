@@ -135,9 +135,9 @@ PKG_PROG_PKG_CONFIG
 # the code and the workflow pins together. The API probe below keeps its
 # job: it catches an install NEWER than the floor that dropped something
 # this tree calls.
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.3],
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.18.0],
     [have_nacre=yes],
-    [AC_MSG_ERROR([nacre TUI library is required (>= 0.17.3): pkg-config found no
+    [AC_MSG_ERROR([nacre TUI library is required (>= 0.18.0): pkg-config found no
   nacre.pc that satisfies it. nacre is a separate project — a sibling
   checkout built and installed on its own (see README.md's Dependencies),
   then found through pkg-config
@@ -149,7 +149,7 @@ PKG_CHECK_MODULES([NACRE], [nacre >= 0.17.3],
   a full-width app-rendered row is one row rather than a row plus a
   phantom blank. 0.17.2 brackets each paint in synchronized-output
   markers (DECSET 2026) on terminals that support the mode, so a wide
-  table frame leaves as one unit instead of tearing mid-write. 0.17.3
+  table frame leaves as one unit instead of tearing mid-write. 0.18.0
   is the floor because tui_transcript_view returns the row count from
   the same live plan as its bytes, letting the app lay out a streaming
   table once per frame instead of once for counting and once for bytes.])])

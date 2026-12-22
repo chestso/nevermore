@@ -238,9 +238,10 @@ jobs:
           # v0.17.2 brackets each paint in synchronized-output markers
           # (DECSET 2026) on terminals that support the mode, so a wider
           # table frame leaves as one unit instead of tearing mid-write.
-          # v0.17.3 returns the transcript view's row count from the same
-          # plan as its bytes, removing the app's count/view double layout.
-          ref: v0.17.3
+          # v0.18.0 returns the transcript view's row count from the same
+          # plan as its bytes (removing the app's count/view double layout)
+          # and clips inline components to the terminal width.
+          ref: v0.18.0
           path: nacre
           fetch-depth: 0
 
@@ -391,9 +392,10 @@ jobs:
           # v0.17.2 brackets each paint in synchronized-output markers
           # (DECSET 2026) on terminals that support the mode, so a wider
           # table frame leaves as one unit instead of tearing mid-write.
-          # v0.17.3 returns the transcript view's row count from the same
-          # plan as its bytes, removing the app's count/view double layout.
-          ref: v0.17.3
+          # v0.18.0 returns the transcript view's row count from the same
+          # plan as its bytes (removing the app's count/view double layout)
+          # and clips inline components to the terminal width.
+          ref: v0.18.0
           path: nacre
           fetch-depth: 0
 
