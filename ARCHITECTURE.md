@@ -1010,7 +1010,12 @@ the ledger answers. It lives and dies with the agent.
   HTML5 named and numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,
   relative links resolved against the final URL, early stop at the output
-  cap); other text types and JSON/XML pass through verbatim; any other
+  cap). A page whose converted text comes back empty or heading-only under
+  256 bytes earns ONE retry with the landmark drop turned off
+  (`opts->keep_landmarks`): some sites keep their content in an `<aside>`,
+  and the retry keeps the larger product while the link-farm rule still
+  drops a menu-only page. Other text types and JSON/XML pass through
+  verbatim; any other
   content type is refused by name instead of dumping binary. Every decoded
   body is normalized to valid UTF-8 first (`charset.c`): a BOM beats the
   Content-Type charset, which beats an HTML `<meta>` declaration (first

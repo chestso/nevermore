@@ -85,17 +85,25 @@ static void test_url_refusals(void)
     nm_strbuf_free(&o);
 }
 
-static char *conv(const char *html, const char *base, size_t max_out,
-                  int *trunc)
+static char *conv_keep(const char *html, const char *base, size_t max_out,
+                       int keep_landmarks, int *trunc)
 {
     NmStrBuf out = { 0 };
-    NmHtmlTextOpts o = { base, max_out };
+    NmHtmlTextOpts o = { .base_url = base,
+                         .max_out = max_out,
+                         .keep_landmarks = keep_landmarks };
     int t = nm_html_text(html, strlen(html), &o, &out);
     if (trunc)
         *trunc = t;
     char *r = out.p ? strdup(out.p) : strdup("");
     nm_strbuf_free(&out);
     return r;
+}
+
+static char *conv(const char *html, const char *base, size_t max_out,
+                  int *trunc)
+{
+    return conv_keep(html, base, max_out, 0, trunc);
 }
 
 static void test_html_blocks_and_entities(void)
@@ -312,6 +320,55 @@ static void test_html_boilerplate_landmarks(void)
     free(s);
 }
 
+/* keep_landmarks: the retry a caller runs when the page's whole visible
+ * text lived inside dropped landmark markup. It turns off the landmark
+ * drop ONLY — the raw-text tags and the link-farm heuristic still apply,
+ * so a menu-only page is still empty. */
+static void test_html_keep_landmarks(void)
+{
+    const char *page = "<header><h1>Site</h1></header>"
+                       "<nav><a href=\"/a\">Menu</a><ul><li>One</li></ul></nav>"
+                       "<aside><h2>Other resources</h2><p>Table</p></aside>"
+                       "<footer>Foot</footer>";
+    /* 0 (the default): boilerplate gone, nothing content-shaped left. */
+    char *s = conv(page, "https://example.com/", 0, NULL);
+    ASSERT_STR_EQ(s, "# Site");
+    free(s);
+
+    /* 1: the landmarks come back, links resolved. */
+    s = conv_keep(page, "https://example.com/", 0, 1, NULL);
+    ASSERT_NOT_NULL(strstr(s, "## Other resources"));
+    ASSERT_NOT_NULL(strstr(s, "Table"));
+    ASSERT_NOT_NULL(strstr(s, "[Menu](https://example.com/a)"));
+    ASSERT_NOT_NULL(strstr(s, "Foot"));
+    free(s);
+
+    /* ARIA landmark roles follow the same switch. */
+    s = conv_keep("<div role=\"navigation\">menu</div><p>Body</p>", NULL, 0,
+                  1, NULL);
+    ASSERT_NOT_NULL(strstr(s, "menu"));
+    ASSERT_NOT_NULL(strstr(s, "Body"));
+    free(s);
+
+    /* The raw-text tags are never content, switch or no switch. */
+    s = conv_keep("<aside><script>alert(1)</script><p>kept</p></aside>",
+                  NULL, 0, 1, NULL);
+    ASSERT_STR_EQ(s, "kept");
+    free(s);
+
+    /* A menu-only page is still dropped by the link-farm rule. */
+    char menu[2048];
+    size_t off = (size_t)snprintf(menu, sizeof(menu), "<nav><ul>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(menu + off, sizeof(menu) - off,
+                                "<li><a href=\"/l%d\">Language %d</a></li>", i,
+                                i);
+    snprintf(menu + off, sizeof(menu) - off, "</ul></nav>");
+    s = conv_keep(menu, "https://example.com/", 0, 1, NULL);
+    ASSERT_STR_EQ(s, "");
+    free(s);
+}
+
 static void test_html_boilerplate_link_farms(void)
 {
     const char *base = "https://example.com/";
@@ -417,6 +474,7 @@ int main(void)
     RUN_TEST(test_html_malformed_input);
     RUN_TEST(test_html_max_out_truncates);
     RUN_TEST(test_html_boilerplate_landmarks);
+    RUN_TEST(test_html_keep_landmarks);
     RUN_TEST(test_html_boilerplate_link_farms);
     RUN_TEST(test_html_linkfarm_capture_bounded);
     TEST_SUMMARY();

@@ -11,7 +11,9 @@
  * elements, landmark markup (nav/aside/footer and the ARIA
  * navigation/banner/contentinfo/complementary roles) and link-farm
  * containers (a div/section/ul/ol with no heading or <pre> and at least
- * 80 bytes of at least 85% link text) are dropped; <header> is kept.
+ * 80 bytes of at least 85% link text) are dropped; <header> is kept and
+ * opts->keep_landmarks turns the landmark drop off for a caller that
+ * wants a second look at a page whose visible text lived in there.
  * Whitespace outside <pre> collapses; relative links are resolved
  * against opts->base_url through url.h.
  *
@@ -37,6 +39,11 @@ typedef struct NmHtmlTextOpts
     const char *base_url; /* borrowed; resolves relative links; NULL = only
                            * absolute http(s) links resolve */
     size_t max_out;       /* stop once out->len reaches this; 0 = no cap */
+    int keep_landmarks;   /* 0 = drop nav/aside/footer + the ARIA landmark
+                           * roles (boilerplate); 1 = keep them. The caller
+                           * retries with 1 when the first pass came back
+                           * nearly empty: some pages keep their content
+                           * inside a landmark. */
 } NmHtmlTextOpts;
 
 /* Convert html[0..len) and append the text to `out` (existing content is

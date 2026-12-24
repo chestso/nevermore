@@ -645,6 +645,59 @@ static void test_web_fetch_unsupported_charset_note(void)
     nm_ts_stop(s4);
 }
 
+/* A page whose whole visible text sat inside dropped landmark markup
+ * converts to almost nothing on the first pass; the tool retries once
+ * with landmarks kept and returns that product (instead of a bare
+ * heading). A page with real body content is untouched: the landmarks
+ * stay dropped. */
+static void test_web_fetch_landmark_retry(void)
+{
+    char resp[2048];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<header><h1>Site</h1></header>"
+              "<aside id=\"featured\"><h2>Other resources</h2>"
+              "<table><tr><td>Protocol</td><td>Location</td></tr></table>"
+              "</aside>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/aside\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "# Site"));
+    ASSERT_NOT_NULL(strstr(r.output, "## Other resources"));
+    ASSERT_NOT_NULL(strstr(r.output, "Protocol"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* Real body content: the aside stays dropped (no retry). */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<aside>Sidebar</aside><main><p>Article text, long enough to "
+              "clear the retry threshold comfortably: this paragraph is the "
+              "page's content and runs on for a while so the converter "
+              "product is well past two hundred and fifty-six bytes.</p>"
+              "</main>");
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/article\"}", base);
+    NmToolset *ts2 = nm_toolset_new_defaults();
+    NmToolResult r2 = wf_drive(s2, ts2, args);
+    ASSERT_EQ(r2.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r2.output, "Article text"));
+    ASSERT_NULL(strstr(r2.output, "Sidebar"));
+    nm_tool_result_free(&r2);
+    nm_toolset_free(ts2);
+    nm_ts_stop(s2);
+}
+
 /* Missing Content-Type: a NUL in the head says binary, clean text is
  * taken as text. */
 static void test_web_fetch_missing_content_type(void)
@@ -1258,6 +1311,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
     RUN_TEST(test_web_fetch_charset_decode);
     RUN_TEST(test_web_fetch_unsupported_charset_note);
+    RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
     RUN_TEST(test_web_fetch_follows_relative_redirect);

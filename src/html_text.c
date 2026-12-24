@@ -473,6 +473,26 @@ static int is_landmark_role(const char *role)
            strcmp(role, "complementary") == 0;
 }
 
+/* The landmark TAGS: the boilerplate half of SKIP_TAGS, the half
+ * opts->keep_landmarks turns off (the rest — script, style, head — is
+ * never content). */
+static int is_landmark_tag(const char *name)
+{
+    return strcmp(name, "nav") == 0 || strcmp(name, "aside") == 0 ||
+           strcmp(name, "footer") == 0;
+}
+
+/* Should opening `name` (with ARIA role `role`) start a skip? Landmarks
+ * are skipped unless the caller asked to keep them; the raw-text and
+ * invisible-element tags always are. */
+static int open_is_skipped(const Html *h, const char *name, const char *role)
+{
+    int keep = h->opts && h->opts->keep_landmarks;
+    if (is_landmark_tag(name) || is_landmark_role(role))
+        return !keep;
+    return is_skip_tag(name);
+}
+
 /* Container candidates for the link-farm heuristic: `table` is left out
  * (data tables are linky), `header` is content. */
 static int is_candidate_tag(const char *name)
@@ -850,7 +870,7 @@ static void open_tag(Html *h, const Tag *t)
             hard_break(h);
         return;
     }
-    if ((is_skip_tag(n) || is_landmark_role(t->role)) && !is_void_tag(n)) {
+    if (open_is_skipped(h, n, t->role) && !is_void_tag(n)) {
         enter_skip(h, n);
         return;
     }
