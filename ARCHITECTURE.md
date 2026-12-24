@@ -996,10 +996,13 @@ the ledger answers. It lives and dies with the agent.
   empty the call is refused: `web_fetch: offset <N> is past the end of the
   page text (<M> bytes).` IS the status line (no `Fetched`, no `Output:`
   section, no notice — nothing was produced); a body that was fetched and
-  decodes to no readable text says
-  `web_fetch: no readable text in the page body (<N> bytes fetched).` in
-  the result body (that call did produce a result), and offset 0 on a
-  zero-byte body stays the structural `(empty)` marker. One
+  decodes to no readable text keeps the result shape (`NM_TOOL_OK` per the
+  status rule below) and says
+  `Note: no readable text in the page body (<N> bytes fetched).` in the
+  result body — an app-authored note in the unsupported-charset note's
+  voice, never the `web_fetch: ` prefix, which is the refusal voice only —
+  and offset 0 on a zero-byte body stays the structural `(empty)` marker.
+  One
   `web_fetch_timeout` deadline covers the whole
   call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
   by the pure `url.c` resolver — absolute, scheme-relative, root-relative,

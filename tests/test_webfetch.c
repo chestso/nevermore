@@ -1988,9 +1988,10 @@ static void test_web_fetch_empty_body_status_shapes(void)
 }
 
 /* A body that had bytes and decodes to no readable text says so instead of
- * looking like a zero-byte response: the tool-authored sentence replaces
- * the empty product, and the untrusted notice stays absent because no page
- * text is shown. */
+ * looking like a zero-byte response: an app-authored "Note: " sentence
+ * replaces the empty product in the result body (the call is a result, so
+ * OK, and never the refusal prefix), and the untrusted notice stays absent
+ * because no page text is shown. */
 static void test_web_fetch_page_without_text(void)
 {
     char resp[1024];
@@ -2010,8 +2011,10 @@ static void test_web_fetch_page_without_text(void)
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, text/html)"));
-    ASSERT_NOT_NULL(strstr(r.output, "no readable text in the page body"));
+    ASSERT_NOT_NULL(
+        strstr(r.output, "Note: no readable text in the page body ("));
     ASSERT_NOT_NULL(strstr(r.output, "bytes fetched)."));
+    ASSERT_NULL(strstr(r.output, "web_fetch:"));
     ASSERT_NULL(strstr(r.output, "External web content follows."));
     ASSERT_NULL(strstr(r.output, "offset "));
     nm_tool_result_free(&r);

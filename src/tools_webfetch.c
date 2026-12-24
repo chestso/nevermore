@@ -757,13 +757,17 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             nm_strbuf_reset(&out);
             if (body_n > 0) {
                 /* Bytes were fetched and nothing readable came out of
-                 * them (a script-only shell, a challenge page). Say so in
-                 * the tool's own voice; a zero-byte body keeps the
-                 * structural empty product below. */
+                 * them (a script-only shell, a challenge page). The call
+                 * did produce a result (the status line still gives the
+                 * code), so the sentence is an app-authored note, in the
+                 * unsupported-charset note's voice — never the
+                 * "web_fetch: " refusal prefix, which is for NM_TOOL_ERR.
+                 * A zero-byte body keeps the structural empty product
+                 * below. */
                 char line[160];
                 snprintf(line, sizeof(line),
-                         "web_fetch: no readable text in the page body "
-                         "(%zu bytes fetched).",
+                         "Note: no readable text in the page body (%zu "
+                         "bytes fetched).",
                          body_n);
                 nm_strbuf_puts(&out, line);
             }
