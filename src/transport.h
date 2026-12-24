@@ -47,8 +47,11 @@ typedef struct NmRequestHeader
 /* ---------------------------------------------------------------- */
 
 /* Error-detail cap: failure reasons are short strings (errno text,
- * TLS backend messages, framing notes). Fixed-size, never heap. */
-#define NM_ERR_DETAIL_MAX 192
+ * TLS backend messages, framing notes). Fixed-size, never heap. The
+ * walk's exhaustion summary joins one cause per address, so the cap
+ * carries a couple of attempts (address + family + cause) before the
+ * tail truncates — a single-attempt reason still reads in full. */
+#define NM_ERR_DETAIL_MAX 320
 
 typedef enum
 {

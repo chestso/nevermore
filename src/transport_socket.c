@@ -403,6 +403,7 @@ int nm_socket_resolve_addrs(NmConnection *conn, const char *host, int port)
      * discipline enforced before). */
     conn->conn_abandoned_fams = 0;
     conn->conn_deferred_addrs = 0;
+    memset(conn->conn_attempt_reason, 0, sizeof(conn->conn_attempt_reason));
 
     int n_list =
         nm_addr_cache_get(host, port, list, list_lens, NM_ADDR_CACHE_MAX_ADDRS);
@@ -552,6 +553,45 @@ static void target_text(const NmConnection *conn, char *out, size_t cap)
     }
 }
 
+/* Numeric text of attempt `idx`: "104.18.2.3 (IPv4)". The exhaustion
+ * summary needs this — two A records of one family are distinguished by
+ * their address, which target_text's "<host> (IPv4)" cannot do. */
+static void attempt_text(const NmConnection *conn, int idx, char *out,
+                         size_t cap)
+{
+    if (idx < 0 || idx >= conn->conn_n_addrs) {
+        snprintf(out, cap, "%s", conn->tls_host[0] ? conn->tls_host : "?");
+        return;
+    }
+    char addr[64];
+    addr[0] = '\0';
+    const struct sockaddr_storage *a = &conn->conn_addrs[idx];
+    if (getnameinfo((const struct sockaddr *)a, (socklen_t)conn->conn_addr_lens[idx],
+                    addr, (socklen_t)sizeof(addr), NULL, 0,
+                    NI_NUMERICHOST) != 0)
+        addr[0] = '\0';
+    if (addr[0])
+        snprintf(out, cap, "%s (%s)", addr, addr_family_name(a));
+    else
+        snprintf(out, cap, "%s (%s)",
+                 conn->tls_host[0] ? conn->tls_host : "?", addr_family_name(a));
+}
+
+/* Remember why attempt `idx` was abandoned, for walk_fail's summary.
+ * `reason` is the bare cause (errno text, the budget verdict), never the
+ * "connect host: " prefix. */
+static void record_attempt_reason(NmConnection *conn, int idx,
+                                  const char *reason)
+{
+    if (!conn || idx < 0 || idx >= NM_CONNECT_MAX_ADDRS)
+        return;
+    char at[96];
+    attempt_text(conn, idx, at, sizeof(at));
+    snprintf(conn->conn_attempt_reason[idx],
+             sizeof(conn->conn_attempt_reason[idx]), "%s: %s", at,
+             reason && *reason ? reason : "failed");
+}
+
 /* A dead peer reached AFTER the connect probe said "connected" (macOS
  * 26's re-connect hint can answer 0/EISCONN before SO_ERROR carries the
  * RST) fails in SEND or READ, not in the walk. Such a failure is still
@@ -578,26 +618,48 @@ static int attempt_family_bit(const NmConnection *conn, int idx)
     return family_bit(conn->conn_addrs[idx].ss_family);
 }
 
-/* Exhaustion report: every address in the walk failed or went
- * silent. The detail names the host and the number of attempts (the
- * per-attempt reason was already reported by the walk's notice /
- * err_detail as it happened; this is the summary the UI prints). A
- * walk that consisted ENTIRELY of the latch's fallback tail says so:
- * "the host is down" and "the host is reachable only over the family
- * you told me to skip" are different stories, and the second one is
- * the user's own setting talking. */
+/* Exhaustion report: every address in the walk failed or went silent.
+ * The detail names the host, the number of attempts and EACH attempt's
+ * address, family and cause (record_attempt_reason). The per-attempt
+ * notices only reach the UI wire tap, so a tool worker's error text —
+ * this string — must carry the whole walk on its own. A walk that
+ * consisted ENTIRELY of the latch's fallback tail says so: "the host is
+ * down" and "the host is reachable only over the family you told me to
+ * skip" are different stories, and the second one is the user's own
+ * setting talking. */
 static void walk_fail(NmConnection *conn)
 {
     char target[300];
     target_text(conn, target, sizeof(target));
-    /* COPY the reason out first. Composing the summary into err_detail
-     * while passing err_detail as a %s argument is UB — source and
-     * destination overlap, so vsnprintf overwrites the text it is
-     * about to read: every walk failure printed the new prefix followed
-     * by the tail of the clobbered string (a self-referential "all 1
-     * attempt failed — … 0 ms" that hid the real reason entirely). */
-    char last[NM_ERR_DETAIL_MAX];
-    snprintf(last, sizeof(last), "%s", conn->err_detail);
+    /* Join the recorded reasons in address order (the walk visits them
+     * so). A list that will not fit ends with a marker instead of a
+     * silently cut reason. */
+    char list[200];
+    size_t used = 0;
+    list[0] = '\0';
+    int cut = 0;
+    for (int i = 0; i < conn->conn_n_addrs && i < NM_CONNECT_MAX_ADDRS; i++) {
+        const char *r = conn->conn_attempt_reason[i];
+        if (!r[0])
+            continue;
+        const char *sep = used ? "; " : "";
+        size_t sl = strlen(sep);
+        size_t rl = strlen(r);
+        if (used + sl + rl + 5 > sizeof(list)) { /* "; ..." + NUL */
+            cut = 1;
+            break;
+        }
+        memcpy(list + used, sep, sl);
+        used += sl;
+        memcpy(list + used, r, rl);
+        used += rl;
+        list[used] = '\0';
+    }
+    if (cut) {
+        memcpy(list + used, "; ...", 5);
+        used += 5;
+        list[used] = '\0';
+    }
     /* The latch's own tail, named when it was the whole walk. */
     char note[96];
     note[0] = '\0';
@@ -607,13 +669,11 @@ static void walk_fail(NmConnection *conn)
                  nm_family_name(nm_connection_skipped_families()));
     /* Compose through the capped store helper: a long host or reason is
      * expected to overrun NM_ERR_DETAIL_MAX, and conn_set_err_detail's
-     * vsnprintf truncates the tail by contract (a diagnostic, not data).
-     * Spelling the append as an explicit snprintf here is what made gcc
-     * read the deliberate cap as a -Wformat-truncation bug. */
-    if (last[0])
+     * vsnprintf truncates the tail by contract (a diagnostic, not data). */
+    if (list[0])
         conn_set_err_detail(conn, "connect %s: all %d attempt%s failed — %s%s",
                             target, conn->conn_n_addrs,
-                            conn->conn_n_addrs == 1 ? "" : "s", last, note);
+                            conn->conn_n_addrs == 1 ? "" : "s", list, note);
     else
         conn_set_err_detail(conn, "connect %s: all %d attempt%s failed%s",
                             target, conn->conn_n_addrs,
@@ -714,6 +774,7 @@ int nm_socket_connect_walk(NmConnection *conn)
             char target[300];
             target_text(conn, target, sizeof(target));
             conn_set_err_detail(conn, "socket for %s: %s", target, reason);
+            record_attempt_reason(conn, conn->conn_addr_idx, reason);
             if (walk_next(conn) == 0)
                 continue;
             walk_fail(conn);
@@ -736,6 +797,7 @@ int nm_socket_connect_walk(NmConnection *conn)
             char target[300];
             target_text(conn, target, sizeof(target));
             conn_set_err_detail(conn, "connect %s: %s", target, reason);
+            record_attempt_reason(conn, conn->conn_addr_idx, reason);
             if (walk_next(conn) == 0)
                 continue;
             walk_fail(conn);
@@ -751,8 +813,14 @@ int nm_socket_connect_walk(NmConnection *conn)
                 (unsigned)attempt_family_bit(conn, conn->conn_addr_idx);
             char target[300];
             target_text(conn, target, sizeof(target));
-            conn_set_err_detail(conn, "connect %s: timed out after %d ms",
-                                target, nm_connection_connect_timeout_ms());
+            /* Name the knob: the budget is per address and configurable,
+             * and a tool worker sees only this line — "timed out after
+             * 750 ms" alone reads like the request's own deadline. */
+            char why[80];
+            snprintf(why, sizeof(why), "timed out after %d ms (connect_timeout)",
+                     nm_connection_connect_timeout_ms());
+            conn_set_err_detail(conn, "connect %s: %s", target, why);
+            record_attempt_reason(conn, conn->conn_addr_idx, why);
             if (walk_next(conn) == 0)
                 continue;
             walk_fail(conn);

@@ -489,9 +489,14 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
 - **Connect is a bounded address walk** in the step machine. Addresses are
   dialled one at a time and a black-holed
   one (the v6-first address on a v4-only network) is abandoned after
-  `connect_timeout` (default 750 ms) instead of the OS's ~130 s. The last
-  failure is process-global (`nm_connection_connect_error`) for the app's error
-  line.
+  `connect_timeout` (default 750 ms) instead of the OS's ~130 s. Each abandoned
+  attempt's address, family and cause are recorded as it happens, so the
+  exhaustion summary names every dial (`all 2 attempts failed — <addr>
+  (<family>): <cause>; …`) rather than only the last; a budget timeout names
+  its knob (`(connect_timeout)`). The failure is process-global
+  (`nm_connection_connect_error`) for the app's error line, and the summary is
+  the one string a tool worker sees (the per-attempt notices reach the UI wire
+  tap only).
 - **Two tap seams, deliberately separate slots:** the wire tap's
   `on_connect_retry` (the recorder) and the UI's connect notice
   (`nm_transport_set_connect_notice`, installed by the agent around each round

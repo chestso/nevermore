@@ -1508,6 +1508,19 @@ static int seed_walk_listener(int *port)
     return lfd;
 }
 
+/* A localhost port with nothing listening on it: bind a listener, then
+ * close it (a listening socket that never accepted releases its port at
+ * once). */
+static int closed_localhost_port(void)
+{
+    int port = 0;
+    int lfd = test_bind_loopback(8, &port);
+    if (lfd < 0)
+        return 0;
+    close(lfd);
+    return port;
+}
+
 /* Complete one request/response exchange on a freshly connected walk
  * socket BEFORE the caller closes it. The reply is the positive event
  * that the server thread has ACCEPTED: closing right after connect
@@ -1684,6 +1697,9 @@ static void test_connect_budget_bounds_a_black_hole(void)
     /* Always-set contract still holds: the failure names the target. */
     ASSERT_TRUE(ci.detail[0] != '\0');
     ASSERT_TRUE(strstr(ci.detail, "192.0.2.1") != NULL);
+    /* And it names the knob: the budget is per address and configurable,
+     * so a bare "timed out after 50 ms" would read as the request's. */
+    ASSERT_TRUE(strstr(ci.detail, "(connect_timeout)") != NULL);
     /* The walk's bound: 1 address x 50 ms, with slack for a slow
      * runner. The pre-walk behavior (the OS's ~130 s) fails here. */
     ASSERT_TRUE(dt <= 5);
@@ -1692,6 +1708,57 @@ static void test_connect_budget_bounds_a_black_hole(void)
      * notice path reads it). */
     ASSERT_NOT_NULL(nm_connection_connect_error());
     ASSERT_TRUE(strstr(nm_connection_connect_error(), "192.0.2.1") != NULL);
+}
+
+/* The exhaustion summary names EVERY attempt: its numeric address, its
+ * family and its own cause. The per-attempt notices go to the UI wire
+ * tap, so a tool worker sees only this one string — "all 2 attempts
+ * failed — <last>" hid the first dial. Seeded, so the walk is exactly
+ * the two addresses planted here and nothing listens on either. */
+static void test_walk_summary_names_every_attempt(void)
+{
+    knobs_clear_skip_families();
+    knobs_clear_family_policy();
+    knobs_clear_timeout();
+    int port = closed_localhost_port();
+    if (!port) {
+        fprintf(stderr, "  note: no loopback port to close; summary not "
+                        "exercised\n");
+        return;
+    }
+    struct sockaddr_storage list[2];
+    unsigned lens[2];
+    memset(list, 0, sizeof(list));
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&list[0];
+    v6->sin6_family = AF_INET6;
+    v6->sin6_addr = in6addr_loopback;
+    v6->sin6_port = htons((unsigned short)port);
+    lens[0] = (unsigned)sizeof(*v6);
+    struct sockaddr_in *v4 = (struct sockaddr_in *)&list[1];
+    v4->sin_family = AF_INET;
+    v4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    v4->sin_port = htons((unsigned short)port);
+    lens[1] = (unsigned)sizeof(*v4);
+    nm_addr_cache_put("walk-two", port, list, lens, 2);
+
+    NmConnectInfo ci = { 0 };
+    NmConnection *c =
+        test_conn_connect("walk-two", port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NULL(c);
+    ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_SOCKET);
+    ASSERT_TRUE(strstr(ci.detail, "all 2 attempts failed — ") != NULL);
+    /* Both dials are named, in walk order, each with its own cause
+     * (errno text differs by box: refused, or no IPv6 at all). */
+    const char *first = strstr(ci.detail, "::1 (IPv6): ");
+    ASSERT_NOT_NULL(first);
+    ASSERT_TRUE(first[12] != '\0');
+    const char *second = strstr(ci.detail, "; 127.0.0.1 (IPv4): ");
+    ASSERT_NOT_NULL(second);
+    ASSERT_TRUE(second[2] != '\0');
+    ASSERT_TRUE(second > first);
+    /* The reason each attempt records is the cause alone — never the
+     * "connect host: " prefix repeated inside the list. */
+    ASSERT_NULL(strstr(ci.detail, "::1 (IPv6): connect "));
 }
 
 /* The walk's notice: fired once per address abandoned in favour of the
@@ -1838,19 +1905,6 @@ static void test_async_black_hole_reports_a_deadline(void)
 /* ---------------------------------------------------------------- */
 /* The family latch: a hint, never a veto                            */
 /* ---------------------------------------------------------------- */
-
-/* A localhost port with nothing listening on it: bind a listener, then
- * close it (a listening socket that never accepted releases its port at
- * once). */
-static int closed_localhost_port(void)
-{
-    int port = 0;
-    int lfd = test_bind_loopback(8, &port);
-    if (lfd < 0)
-        return 0;
-    close(lfd);
-    return port;
-}
 
 /* The walk PREFERS the un-latched family: with the FIRST (dead IPv6)
  * address's family latched and the listener on the IPv4 tail, the
@@ -2545,6 +2599,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_wire_long_request_line_and_header);
     RUN_TEST(test_async_connect_walks_to_reachable_address);
     RUN_TEST(test_connect_budget_bounds_a_black_hole);
+    RUN_TEST(test_walk_summary_names_every_attempt);
     RUN_TEST(test_connect_walk_notice_reports_the_next_address);
     RUN_TEST(test_async_black_hole_reports_a_deadline);
     RUN_TEST(test_family_skip_prefers_the_unlatched_family);

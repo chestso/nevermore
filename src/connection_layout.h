@@ -149,6 +149,13 @@ struct NmConnection
      * resolve time (the invariant is "this walk", not "this
      * connection"). */
     unsigned conn_abandoned_fams;
+    /* One failure line per walk address, filled as the walk abandons that
+     * attempt (slot = the address index), so the exhaustion summary names
+     * EVERY attempt and its address. The per-attempt notices reach the UI
+     * wire tap only; a tool worker's error text is just the summary, so
+     * "all 2 attempts failed" has to say what each one said. Reset with
+     * the rest of the walk state at resolve. */
+    char conn_attempt_reason[NM_CONNECT_MAX_ADDRS][96];
 
     /* Owned request buffer (memory-reuse principle: one allocation
      * per connection, grown geometrically, reused across request
