@@ -901,7 +901,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_TOOL_TIMEOUT);
     ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_CLIPBOARD_IMAGE_CMD);
     ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_TERMINAL_CLIPBOARD);
-    ASSERT_NULL(nm_config_key_at(30));
+    ASSERT_STR_EQ(nm_config_key_at(30), NM_CFG_KEY_WEB_FETCH_TIMEOUT);
+    ASSERT_NULL(nm_config_key_at(31));
     /* Every key owns its user-facing words: a desc (one line, present
      * for every key) and a vals grammar that restates the
      * normalize_value branch that enforces it. A new key appended to
@@ -932,6 +933,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SEARXNG_ENABLED),
                   "on|off");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SEARXNG_TIMEOUT),
+                  "milliseconds (whole number >= 1)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_WEB_FETCH_TIMEOUT),
                   "milliseconds (whole number >= 1)");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_RUN_COMMAND_TIMEOUT),
                   "milliseconds, or off = no limit");
@@ -1007,6 +1010,8 @@ static void test_key_vocabulary(void)
                   "NEVERMORE_SEARXNG_ENABLED");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_SEARXNG_TIMEOUT),
                   "NEVERMORE_SEARXNG_TIMEOUT_MS");
+    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_WEB_FETCH_TIMEOUT),
+                  "NEVERMORE_WEB_FETCH_TIMEOUT_MS");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TEMPERATURE),
                   "NEVERMORE_TEMPERATURE");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_MAX_TOKENS),
@@ -1376,6 +1381,10 @@ static void test_defaults_and_resolve(void)
      * (the tool's own macro), so it too never resolves to "-". */
     ASSERT_EQ(nm_config_resolve_int(c, NM_CFG_KEY_SEARXNG_TIMEOUT, -1),
               10000);
+    /* web_fetch's total deadline is the same shape of key: a built-in
+     * default that never resolves to "-". */
+    ASSERT_EQ(nm_config_resolve_int(c, NM_CFG_KEY_WEB_FETCH_TIMEOUT, -1),
+              30000);
     /* The duration keys resolve to their built-in defaults (ms) when
      * unset — no `off` unless the user asks for it. */
     ASSERT_EQ(nm_config_resolve_duration_ms(c, NM_CFG_KEY_TIMEOUT, -1),
@@ -1398,6 +1407,7 @@ static void test_defaults_and_resolve(void)
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_CONNECT_TIMEOUT), "750");
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_HANDSHAKE_TIMEOUT), "10000");
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_SEARXNG_TIMEOUT), "10000");
+    ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_WEB_FETCH_TIMEOUT), "30000");
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_PROVIDER), "ollama:local");
     ASSERT_NULL(nm_config_default(NM_CFG_KEY_MODEL));
     nm_config_free(c);

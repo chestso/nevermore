@@ -316,6 +316,8 @@ variable says so with an `_MS` suffix.
 - `searxng_enabled` (default on): set to off at runtime when the instance is
   unreachable; `/config reset searxng_enabled` re-arms it
 - `searxng_timeout` (default 10000 ms): per-query budget
+- `web_fetch_timeout` (default 30000 ms): total deadline for one
+  `web_fetch` request, redirect hops included
 - `reasoning_echo`, `signature_echo` (default `all`): what reasoning data is
   sent back to the provider: `off`, `tools` or `all` (see below)
 - `login_shell` (default off): let `exec_command` run a login shell that sources

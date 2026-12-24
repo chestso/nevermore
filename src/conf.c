@@ -178,6 +178,10 @@ static const struct
       "3 none)" },
     { NM_CFG_KEY_TERMINAL_CLIPBOARD, "NEVERMORE_TERMINAL_CLIPBOARD",
       "auto", "terminal clipboard paste events (OSC 5522)", "auto|off" },
+    { NM_CFG_KEY_WEB_FETCH_TIMEOUT, "NEVERMORE_WEB_FETCH_TIMEOUT_MS",
+      NM_STR(NM_WEBFETCH_DEFAULT_TIMEOUT_MS),
+      "the web_fetch request's ceiling",
+      "milliseconds (whole number >= 1)" },
 };
 
 #define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
@@ -1100,6 +1104,7 @@ static int normalize_value(const char *key, const char *raw, char *out,
     } else if (strcmp(key, NM_CFG_KEY_ROUNDS) == 0 ||
                strcmp(key, NM_CFG_KEY_CONNECT_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_SEARXNG_TIMEOUT) == 0 ||
+               strcmp(key, NM_CFG_KEY_WEB_FETCH_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_MAX_TOKENS) == 0) {
         if (!nm_config_valid_positive_int(raw))
             return 0;

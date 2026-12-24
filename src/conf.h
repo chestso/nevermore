@@ -228,6 +228,12 @@ extern "C" {
  * NmTool.wait_ms seam gives the agent. Env spelling:
  * NEVERMORE_SEARXNG_TIMEOUT_MS. */
 #define NM_CFG_KEY_SEARXNG_TIMEOUT "searxng_timeout"
+/* Total request deadline for the web_fetch tool, in ms (a positive
+ * decimal, default NM_WEBFETCH_DEFAULT_TIMEOUT_MS). One deadline covers
+ * the whole call — every redirect hop's connect, handshake, send,
+ * response head and body — and the tool resolves it at the point of
+ * use. Env spelling: NEVERMORE_WEB_FETCH_TIMEOUT_MS. */
+#define NM_CFG_KEY_WEB_FETCH_TIMEOUT "web_fetch_timeout"
 /* run_command's inactivity budget, in ms: a child that produces no
  * output for this long is stopped (group-kill) and its partial output
  * returned, so a wedged command cannot hold the turn — Ctrl+C is the

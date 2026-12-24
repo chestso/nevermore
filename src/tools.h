@@ -329,6 +329,23 @@ int nm_tool_web_search_enabled(void);
 int nm_tool_web_search_timeout_ms(void);
 
 /* ---------------------------------------------------------------- */
+/* web_fetch runtime knobs (process-global, like the above)          */
+/* ---------------------------------------------------------------- */
+
+/* Total request deadline in ms — the tool's built-in default, and the
+ * `web_fetch_timeout` key's default text (the macro lives here, the
+ * tool owns the value, the store's key table stringizes it). One
+ * deadline covers the whole call: every redirect hop's connect,
+ * handshake, send, response head and body. The tool resolves the key
+ * from the store at the point of use. */
+#define NM_WEBFETCH_DEFAULT_TIMEOUT_MS 30000
+
+/* The effective deadline in ms, resolved from the store's
+ * `web_fetch_timeout` key at the point of use: the built-in default
+ * when the key is unset or no store is installed. */
+int nm_tool_web_fetch_timeout_ms(void);
+
+/* ---------------------------------------------------------------- */
 /* run_command inactivity budget (process-global, like the above)    */
 /* ---------------------------------------------------------------- */
 
