@@ -24,12 +24,15 @@
  * latch: a dead host is a fact about that URL, not the tool's health.
  *
  * Decoding: text/html goes through the pure one-pass converter
- * (html_text.c); other text types and JSON/XML pass through verbatim;
- * anything else is refused by content type (no binary dumping; remote
- * images belong to the deferred image-fetch tier). A conversion that
- * comes back nearly empty climbs WF_RETRY_RUNGS (landmarks kept, then
- * link farms kept too) so a page that is all boilerplate still yields its
- * text. Relative links resolve against the final URL after redirects.
+ * (html_text.c); JSON types (application/json, *+json) are reflowed by
+ * nm_json_pretty (json.c) — 2-space indent, one value per line — so a
+ * single-line API reply has lines to read and page on; other text types
+ * and XML pass through verbatim; anything else is refused by content type
+ * (no binary dumping; remote images belong to the deferred image-fetch
+ * tier). A conversion that comes back nearly empty climbs WF_RETRY_RUNGS
+ * (landmarks kept, then link farms kept too) so a page that is all
+ * boilerplate still yields its text. Relative links resolve against the
+ * final URL after redirects.
  *
  * Memory: one body buffer reused across redirect hops (httpget resets
  * it, capacity kept), one output buffer, and fixed request/response
@@ -176,6 +179,14 @@ static int is_text_type(const char *mt)
     return strncmp(mt, "text/", 5) == 0 || strcmp(mt, "application/json") == 0 ||
            strcmp(mt, "application/xml") == 0 || ends_with(mt, "+json") ||
            ends_with(mt, "+xml");
+}
+
+/* JSON-flavoured types: their page text is the reflowed form (see
+ * nm_json_pretty) so a single-line API body has line structure to read
+ * and to page on. */
+static int is_json_type(const char *mt)
+{
+    return strcmp(mt, "application/json") == 0 || ends_with(mt, "+json");
 }
 
 /* XML-flavoured types: their body may carry an `<?xml encoding=…?>`
@@ -413,28 +424,73 @@ static const struct
     { 1, 1 },
 };
 
+/* Slice page text tp[0..tn) at `offset`, at most `room` bytes of it into
+ * `out`. `cut` is the converter's/reflow's truncated flag: the text is a
+ * prefix of a longer page. Sets *more / *past / *total as wf_page_text
+ * documents. */
+static int wf_slice_text(const char *tp, size_t tn, size_t offset,
+                         size_t room, int cut, NmStrBuf *out, int *more,
+                         int *past, size_t *total)
+{
+    size_t start = utf8_align_forward(tp, tn, offset);
+    if (offset > 0 && !cut && start >= tn) {
+        *past = 1;
+        *total = tn;
+        return 0;
+    }
+    size_t avail = tn - start;
+    size_t n = avail < room ? avail : room;
+    n = nm_utf8_clamp_len(tp + start, avail, n);
+    if (n > 0)
+        nm_strbuf_add(out, tp + start, n);
+    *more = (start + n < tn) || cut;
+    return nm_strbuf_ok(out) ? 0 : -1;
+}
+
 /* The page text at `offset`, at most `room` bytes of it, in `out`.
- * `html` selects the converter path; for HTML the converter renders the
- * prefix through offset + room and the slice is taken from that text
- * (so a resumed page re-runs the whole document, the only way the
- * one-pass converter can know what the offset means). Sets *more when
- * page text remains past the returned slice, *past when offset is at or
- * beyond the end of the page text (with *total filled), and returns 0 or
- * -1 on OOM. The tool's own paging cut (wf_snap_cut) pulls the slice back
- * to a line boundary when one is close, so the next offset it names is a
- * line start while staying byte-exact. */
-static int wf_page_text(const char *body, size_t body_n, int html,
+ * `html` selects the converter path; `json` the reflow path. For both
+ * the page text is rendered through offset + room and the slice is taken
+ * from it (so a resumed page re-runs the whole document — the only way a
+ * one-pass converter can know what the offset means — and JSON offsets
+ * name the reflowed text, which depends only on the body). Sets *more
+ * when page text remains past the returned slice, *past when offset is
+ * at or beyond the end of the page text (with *total filled), and returns
+ * 0 or -1 on OOM. The tool's own paging cut (wf_snap_cut) pulls the
+ * slice back to a line boundary when one is close, so the next offset it
+ * names is a line start while staying byte-exact. */
+static int wf_page_text(const char *body, size_t body_n, int html, int json,
                         const char *base_url, size_t offset, size_t room,
                         NmStrBuf *out, int *more, int *past, size_t *total)
 {
     *more = 0;
     *past = 0;
     *total = 0;
+    /* The offset ceiling (NM_WEBFETCH_MAX_OFFSET) and the output ceiling
+     * bound this sum well inside size_t. */
+    size_t cap = offset + room;
+    if (json) {
+        NmStrBuf text = { 0 };
+        char *pb = NULL;
+        size_t plen = 0, pcap = 0;
+        int cut = nm_json_pretty(body, body_n, cap, &pb, &plen, &pcap);
+        if (cut < 0) {
+            free(pb);
+            return -1;
+        }
+        if (plen > 0)
+            nm_strbuf_add(&text, pb, plen);
+        free(pb);
+        if (!nm_strbuf_ok(&text)) {
+            nm_strbuf_free(&text);
+            return -1;
+        }
+        int rc = wf_slice_text(text.p ? text.p : "", text.len, offset, room,
+                               cut, out, more, past, total);
+        nm_strbuf_free(&text);
+        return rc;
+    }
     if (html) {
         NmStrBuf text = { 0 };
-        /* The offset ceiling (NM_WEBFETCH_MAX_OFFSET) and the output
-         * ceiling bound this sum well inside size_t. */
-        size_t cap = offset + room;
         int cut = 0;
         size_t nrungs = sizeof(WF_RETRY_RUNGS) / sizeof(WF_RETRY_RUNGS[0]);
         /* The ladder is a page-shape heuristic and runs at every offset
@@ -471,36 +527,13 @@ static int wf_page_text(const char *body, size_t body_n, int html,
         }
         const char *tp = text.p ? text.p : "";
         size_t tn = text.len;
-        size_t start = utf8_align_forward(tp, tn, offset);
-        if (offset > 0 && !cut && start >= tn) {
-            *past = 1;
-            *total = tn;
-            nm_strbuf_free(&text);
-            return 0;
-        }
-        size_t avail = tn - start;
-        size_t n = avail < room ? avail : room;
-        n = nm_utf8_clamp_len(tp + start, avail, n);
-        if (n > 0)
-            nm_strbuf_add(out, tp + start, n);
-        *more = (start + n < tn) || cut;
-        int ok = nm_strbuf_ok(out);
+        int rc = wf_slice_text(tp, tn, offset, room, cut, out, more, past,
+                               total);
         nm_strbuf_free(&text);
-        return ok ? 0 : -1;
+        return rc;
     }
-    size_t start = utf8_align_forward(body, body_n, offset);
-    if (offset > 0 && start >= body_n) {
-        *past = 1;
-        *total = body_n;
-        return 0;
-    }
-    size_t avail = body_n - start;
-    size_t n = avail < room ? avail : room;
-    n = nm_utf8_clamp_len(body + start, avail, n);
-    if (n > 0)
-        nm_strbuf_add(out, body + start, n);
-    *more = start + n < body_n;
-    return nm_strbuf_ok(out) ? 0 : -1;
+    return wf_slice_text(body, body_n, offset, room, 0, out, more, past,
+                         total);
 }
 
 /* ---------------------------------------------------------------- */
@@ -670,9 +703,11 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     media_type_of(res.content_type, mt, sizeof(mt));
     int html = 0;
     int text = 0;
+    int json = 0;
     if (res.body.len > 0) {
         html = is_html_type(mt);
         text = !html && is_text_type(mt);
+        json = text && is_json_type(mt);
         if (!html && !text) {
             char bom[32];
             int utf16 = nm_charset_bom(res.body.p, res.body.len, bom,
@@ -732,8 +767,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         size_t prefix_len = out.len;
         size_t room_full = max_out > prefix_len ? max_out - prefix_len : 0;
         size_t total = 0;
-        if (wf_page_text(body_p, body_n, html, final_url, offset, room_full,
-                         &page, &more, &past, &total) != 0) {
+        if (wf_page_text(body_p, body_n, html, json, final_url, offset,
+                         room_full, &page, &more, &past, &total) != 0) {
             nm_strbuf_free(&page);
             nm_strbuf_free(&out);
             nm_strbuf_free(&decoded);

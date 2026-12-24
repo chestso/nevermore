@@ -1076,8 +1076,13 @@ the ledger answers. It lives and dies with the agent.
   page of boilerplate-only content finds its text instead of reporting
   past-end. A heading line repeated verbatim right after
   itself (desktop + mobile banners carrying the same title) collapses
-  into one; a fenced pre block is never touched. Other text types and
-  JSON/XML pass through verbatim; any other
+  into one; a fenced pre block is never touched. JSON types
+  (`application/json`, `*+json`) are reflowed by `nm_json_pretty` (2-space
+  indent, one value per line, `": "` after a key, empty `{}`/`[]` compact;
+  no parse, no validation, bounded by the page budget) before the slice, so
+  a single-line API reply has lines to read and page on — offsets name the
+  reflowed text, which depends only on the body; other text types and XML
+  pass through verbatim; any other
   content type is refused by name instead of dumping binary. Every decoded
   body is normalized to valid UTF-8 first (`charset.c`): labels are
   lowercased, trimmed and alias-resolved (`utf8`, `latin1`/`cp1252`,

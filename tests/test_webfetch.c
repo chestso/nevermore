@@ -454,6 +454,9 @@ static void test_web_fetch_plain_and_json_passthrough(void)
     nm_toolset_free(ts);
     nm_ts_stop(s);
 
+    /* JSON is reflowed (nm_json_pretty): one value per line, ": " after a
+     * key — a single-line API reply gets line structure to read and page
+     * on. */
     set_reply(resp, sizeof(resp), 200, "OK", "application/json",
               "{\"a\":1}");
     const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
@@ -465,7 +468,151 @@ static void test_web_fetch_plain_and_json_passthrough(void)
     NmToolResult r2 = wf_drive(s2, ts2, args);
     ASSERT_EQ(r2.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(strstr(r2.output, "(HTTP 200 OK, application/json)"));
-    ASSERT_NOT_NULL(strstr(r2.output, "{\"a\":1}"));
+    ASSERT_NOT_NULL(strstr(r2.output, "{\n  \"a\": 1\n}"));
+    ASSERT_NULL(strstr(r2.output, "{\"a\":1}"));
+    nm_tool_result_free(&r2);
+    nm_toolset_free(ts2);
+    nm_ts_stop(s2);
+
+    /* A text/plain body that happens to look like JSON is not touched. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", "{\"a\":1}");
+    const NmTsRound rs3[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s3 = wf_start(rs3, 1);
+    ASSERT_NOT_NULL(s3);
+    base_for(nm_ts_port(s3), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/log\"}", base);
+    NmToolset *ts3 = nm_toolset_new_defaults();
+    NmToolResult r3 = wf_drive(s3, ts3, args);
+    ASSERT_EQ(r3.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r3.output, "{\"a\":1}"));
+    nm_tool_result_free(&r3);
+    nm_toolset_free(ts3);
+    nm_ts_stop(s3);
+}
+
+/* A single-line JSON body is reflowed before slicing, so the paging cut
+ * lands on a line boundary, every resumed page starts a line, and the
+ * stitch equals a single reflowed fetch byte for byte. */
+static void test_web_fetch_json_paging_lands_on_lines(void)
+{
+    static char body[32768];
+    size_t bl = 0;
+    body[bl++] = '[';
+    for (int i = 0; i < 60; i++)
+        bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                               "%s{\"id\":%d,\"name\":\"item %d\","
+                               "\"tags\":[\"a\",\"b\"]}",
+                               i ? "," : "", i, i);
+    body[bl++] = ']';
+    body[bl] = '\0';
+
+    static char resp[32768 + 512];
+    set_reply(resp, sizeof(resp), 200, "OK", "application/json", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    static char joined[32768];
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    int prev_nl = 1;
+    for (;;) {
+        char args[192];
+        snprintf(args, sizeof(args), "{\"url\":\"%s/api\",\"offset\":%zu}",
+                 base, off);
+        wf_set_max_output(512);
+        NmToolset *ts = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts, args);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, application/json"));
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(pl > 0);
+        ASSERT_TRUE(pl <= 512);
+        /* Every resumed page starts on a line: the page before it ended
+         * with '\n'. */
+        ASSERT_TRUE(prev_nl);
+        ASSERT_TRUE(jl + pl < sizeof(joined));
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        prev_nl = part[pl - 1] == '\n';
+        long next = wf_footer_offset(r.output);
+        if (next >= 0) {
+            ASSERT_TRUE((size_t)next > off);
+            ASSERT_EQ((size_t)next, off + pl);
+        }
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 40);
+    }
+    ASSERT_TRUE(pages > 1);
+    joined[jl] = '\0';
+
+    /* The reflowed shape is there, not the single-line source. */
+    static const char prefix[] = "[\n  {\n    \"id\": 0,\n";
+    ASSERT_TRUE(strncmp(joined, prefix, sizeof(prefix) - 1) == 0);
+    ASSERT_NULL(strstr(joined, "[{\"id\""));
+
+    /* The stitch equals one fetch of the whole reflowed page. */
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/api\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    char *whole = wf_page_part(r.output);
+    ASSERT_NOT_NULL(whole);
+    ASSERT_EQ(strlen(whole), jl);
+    ASSERT_TRUE(strcmp(whole, joined) == 0);
+    free(whole);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+/* A vendor JSON type reflows too; application/xml stays verbatim. */
+static void test_web_fetch_json_vendor_type_and_xml_verbatim(void)
+{
+    char resp[512];
+    set_reply(resp, sizeof(resp), 200, "OK", "application/vnd.api+json",
+              "{\"a\":1}");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/v\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output,
+                           "(HTTP 200 OK, application/vnd.api+json)"));
+    ASSERT_NOT_NULL(strstr(r.output, "{\n  \"a\": 1\n}"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    set_reply(resp, sizeof(resp), 200, "OK", "application/xml",
+              "<a><b>1</b></a>");
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x.xml\"}", base);
+    NmToolset *ts2 = nm_toolset_new_defaults();
+    NmToolResult r2 = wf_drive(s2, ts2, args);
+    ASSERT_EQ(r2.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r2.output, "(HTTP 200 OK, application/xml)"));
+    ASSERT_NOT_NULL(strstr(r2.output, "<a><b>1</b></a>"));
     nm_tool_result_free(&r2);
     nm_toolset_free(ts2);
     nm_ts_stop(s2);
@@ -2536,6 +2683,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_args_validation);
     RUN_TEST(test_web_fetch_html_happy_path);
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
+    RUN_TEST(test_web_fetch_json_paging_lands_on_lines);
+    RUN_TEST(test_web_fetch_json_vendor_type_and_xml_verbatim);
     RUN_TEST(test_web_fetch_charset_decode);
     RUN_TEST(test_web_fetch_unsupported_charset_note);
     RUN_TEST(test_web_fetch_shift_jis_decodes);
