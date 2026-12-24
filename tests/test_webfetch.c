@@ -328,6 +328,7 @@ static void test_web_fetch_refuses_loopback_by_default(void)
 
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(strstr(r.output, "non-public address refused"));
+    ASSERT_NOT_NULL(strstr(r.output, "web_fetch_allow_private"));
     ASSERT_EQ(requests, 0);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);

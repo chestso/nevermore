@@ -1127,9 +1127,11 @@ the ledger answers. It lives and dies with the agent.
   `NM_CONNECT_POLICY_PUBLIC_ONLY` filters the resolved address list
   (`addr_policy.h`) and the tool passes it on every redirect hop, so loopback,
   LAN, link-local/cloud-metadata and other non-public ranges are refused with
-  `non-public address refused for <host>`; `web_fetch_allow_private = on`
-  lifts it (the canned loopback tests opt in). `web_search` and the providers
-  pass no policy — their local endpoints stay reachable.
+  `non-public address refused for <host>`, which the tool's message extends
+  with the way out — `web_fetch_allow_private = on` permits them; the
+  transport's detail itself stays generic (the canned loopback tests opt in).
+  `web_search` and the providers pass no policy — their local endpoints stay
+  reachable.
 - **Worker processes are the one tool shape.** A worker-backed tool (every
   thing except the job family) spawns the hidden `nevermore __tool` filter: the
   parent stages the request (tool name, raw args, a context snapshot) in an

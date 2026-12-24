@@ -660,7 +660,18 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                                     "web_fetch: out of memory");
         if (hs != NM_HTTPGET_OK) {
             char msg[256];
-            snprintf(msg, sizeof(msg), "web_fetch: %.200s", res.detail);
+            /* The transport's refusal is generic (it serves every caller);
+             * the tool names the knob that lifts its own public-only
+             * connect policy. */
+            if (res.detail[0] &&
+                strstr(res.detail, "non-public address refused"))
+                snprintf(msg, sizeof(msg),
+                         "web_fetch: %.140s (the connect policy refuses "
+                         "non-public addresses; web_fetch_allow_private = "
+                         "on permits them)",
+                         res.detail);
+            else
+                snprintf(msg, sizeof(msg), "web_fetch: %.200s", res.detail);
             return wf_cleanup_error(&cur, &next, &res, msg);
         }
         if (res.body_truncated)
