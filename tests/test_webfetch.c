@@ -1672,10 +1672,14 @@ static void test_web_fetch_offset_past_end(void)
     snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":11}", base);
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
-    ASSERT_EQ(r.status, NM_TOOL_OK);
+    /* The refusal shape: the sentence IS the status line, with no
+     * `Fetched` head and no `Output:` section (nothing was produced). */
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(strstr(r.output,
                            "web_fetch: offset 11 is past the end of the "
                            "page text (11 bytes)."));
+    ASSERT_NULL(strstr(r.output, "Fetched "));
+    ASSERT_NULL(strstr(r.output, "Output:"));
     ASSERT_NULL(strstr(r.output, "External web content follows."));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -1712,6 +1716,46 @@ static void test_web_fetch_offset_past_end(void)
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s2);
+}
+
+/* The past-end total counts the CONVERTED page text, not the HTML body:
+ * an offset past the rendered text is refused even when the source is
+ * longer, and an offset equal to the converted length is refused too. */
+static void test_web_fetch_offset_past_end_on_html(void)
+{
+    char resp[512];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<html><body><p>hello</p></body></html>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    /* Converted text is "hello" (5 bytes); the HTML body is 40. */
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/h\",\"offset\":30}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output,
+                           "web_fetch: offset 30 is past the end of the "
+                           "page text (5 bytes)."));
+    ASSERT_NULL(strstr(r.output, "Fetched "));
+    ASSERT_NULL(strstr(r.output, "Output:"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+
+    /* Offset equal to the converted length: no text there either. */
+    snprintf(args, sizeof(args), "{\"url\":\"%s/h\",\"offset\":5}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "offset 5 is past the end of the "
+                                     "page text (5 bytes)."));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
 }
 
 /* Absent offset and offset 0 produce byte-identical results. */
@@ -1795,15 +1839,18 @@ static void test_web_fetch_page_without_text(void)
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
 
-    /* An offset past a text-less body keeps the past-end sentence. */
+    /* An offset past a text-less body keeps the past-end refusal (it was
+     * never a result: the page text is 0 bytes, so every offset is past
+     * its end). */
     snprintf(args, sizeof(args),
              "{\"url\":\"%s/shell\",\"offset\":50}", base);
     ts = nm_toolset_new_defaults();
     NmToolResult p = wf_drive(s, ts, args);
-    ASSERT_EQ(p.status, NM_TOOL_OK);
+    ASSERT_EQ(p.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(
         strstr(p.output, "offset 50 is past the end of the page text"));
     ASSERT_NULL(strstr(p.output, "no readable text"));
+    ASSERT_NULL(strstr(p.output, "Fetched "));
     nm_tool_result_free(&p);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -2334,6 +2381,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_paging_without_newlines_raw_cuts);
     RUN_TEST(test_web_fetch_paging_does_not_tear_a_link);
     RUN_TEST(test_web_fetch_offset_past_end);
+    RUN_TEST(test_web_fetch_offset_past_end_on_html);
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_page_without_text);

@@ -993,12 +993,13 @@ the ledger answers. It lives and dies with the agent.
   `NM_WEBFETCH_MAX_OFFSET` (4 MiB) because the converter renders the prefix
   through `offset + room`. A resumed page re-emits the note and notice, so
   every page is framed as untrusted. When the page text at the offset is
-  empty the result says `web_fetch: offset <N> is past the end of the page
-  text (<M> bytes).` in the tool's own voice (no notice: no page text shown);
-  a body that was fetched and decodes to no readable text says
-  `web_fetch: no readable text in the page body (<N> bytes fetched).` the
-  same way, and offset 0 on a zero-byte body stays the structural `(empty)`
-  marker. One
+  empty the call is refused: `web_fetch: offset <N> is past the end of the
+  page text (<M> bytes).` IS the status line (no `Fetched`, no `Output:`
+  section, no notice — nothing was produced); a body that was fetched and
+  decodes to no readable text says
+  `web_fetch: no readable text in the page body (<N> bytes fetched).` in
+  the result body (that call did produce a result), and offset 0 on a
+  zero-byte body stays the structural `(empty)` marker. One
   `web_fetch_timeout` deadline covers the whole
   call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
   by the pure `url.c` resolver — absolute, scheme-relative, root-relative,

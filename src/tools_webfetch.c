@@ -737,15 +737,18 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                                     "web_fetch: out of memory");
         }
         if (past) {
-            /* No page text at this offset: say so in the tool's own
-             * voice (no notice, because no page text is shown). */
-            nm_strbuf_reset(&out);
+            /* No page text at this offset: the call produced nothing, so
+             * this is the refusal (the message IS the status line, no
+             * `Fetched`, no `Output:` section, no notice). */
             char line[192];
             snprintf(line, sizeof(line),
                      "web_fetch: offset %zu is past the end of the page text "
                      "(%zu bytes).",
                      offset, total);
-            nm_strbuf_puts(&out, line);
+            nm_strbuf_free(&page);
+            nm_strbuf_free(&out);
+            nm_strbuf_free(&decoded);
+            return wf_cleanup_error(&cur, &next, &res, line);
         } else if (page.len == 0) {
             nm_strbuf_reset(&out);
             if (body_n > 0) {
