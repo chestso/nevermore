@@ -482,7 +482,7 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
         return nm_tool_result_error("web_search: out of memory");
     }
     if (hs != NM_HTTPGET_OK) {
-        char msg[256];
+        char msg[NM_ERR_DETAIL_MAX + 64];
         snprintf(msg, sizeof(msg), "web_search: SearXNG unreachable: %s",
                  res.detail);
         ws_mark_unreachable();
