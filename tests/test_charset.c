@@ -548,6 +548,44 @@ static void test_charset_decode_big5(void)
     free(s);
 }
 
+static void test_charset_decode_euc_kr(void)
+{
+    /* 가 (0xB0 0xA1). */
+    char *s = dec("\xB0\xA1", 2, "euc-kr");
+    ASSERT_STR_EQ(s, "\xEA\xB0\x80");
+    free(s);
+
+    /* A UHC-only syllable: 갂 (0x81 0x41) is U+AC02. */
+    s = dec("\x81\x41", 2, "cp949");
+    ASSERT_STR_EQ(s, "\xEA\xB0\x82");
+    free(s);
+
+    /* ASCII rides through. */
+    s = dec("hi", 2, "korean");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* An unmapped pair inside the lead/trail space (0x81 0x5B) is
+     * U+FFFD and the trail is consumed with it. */
+    s = dec("\x81\x5B", 2, "euc-kr");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+
+    /* A lead at EOF, and a lead whose next byte is ASCII outside the
+     * trail range (space is handed back, not swallowed). */
+    s = dec("\x81", 1, "euc-kr");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\x81 ", 2, "euc-kr");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD ");
+    free(s);
+
+    /* Bytes that start nothing: 0x80, 0xFF. */
+    s = dec("\x80\xFF", 2, "euc-kr");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\xEF\xBF\xBD");
+    free(s);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -584,6 +622,10 @@ static void test_charset_supported(void)
     ASSERT_EQ(nm_charset_supported("big5"), 1);
     ASSERT_EQ(nm_charset_supported("big5-hkscs"), 1);
     ASSERT_EQ(nm_charset_supported("cn-big5"), 1);
+    /* EUC-KR has its pair table (the UHC superset). */
+    ASSERT_EQ(nm_charset_supported("euc-kr"), 1);
+    ASSERT_EQ(nm_charset_supported("cp949"), 1);
+    ASSERT_EQ(nm_charset_supported("ks_c_5601-1987"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
@@ -605,5 +647,6 @@ int main(void)
     RUN_TEST(test_charset_decode_shift_jis);
     RUN_TEST(test_charset_decode_euc_jp);
     RUN_TEST(test_charset_decode_big5);
+    RUN_TEST(test_charset_decode_euc_kr);
     TEST_SUMMARY();
 }

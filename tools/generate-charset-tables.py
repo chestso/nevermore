@@ -4,8 +4,8 @@
 WHAT IT IS
     src/charset_tables.h holds the byte-to-Unicode maps charset.c decodes:
     every single-byte encoding, the Shift_JIS pair table, the EUC-JP
-    (JIS X 0208 + JIS X 0212) pair tables and the Big5 table. The tables
-    are RESOLVED
+    (JIS X 0208 + JIS X 0212) pair tables, the Big5 table and the EUC-KR
+    table. The tables are RESOLVED
     from Python's codec tables (the Unicode mapping data shipped with the
     interpreter), never hand-written; regenerate with `make charset-tables`
     - a release-time step that `make` and `make check` never run, like the
@@ -158,6 +158,33 @@ def big5_table():
     return t
 
 
+# EUC-KR pair space (WHATWG layout): leads 0x81..0xFE (126), trails
+# 0x41..0xFE (190) -> 23940 pointers, the pointer formula
+# (lead - 0x81) * 190 + (trail - 0x41). Resolved from Python's cp949,
+# the Unified Hangul Code superset browsers decode as EUC-KR.
+EUCKR_LEADS = list(range(0x81, 0xFF))
+EUCKR_TRAILS = list(range(0x41, 0xFF))
+EUCKR_POINTERS = len(EUCKR_LEADS) * len(EUCKR_TRAILS)
+
+
+def euc_kr_table():
+    """The 23940 EUC-KR pointers (0 = unmapped)."""
+    t = [0] * EUCKR_POINTERS
+    for lead in EUCKR_LEADS:
+        for trail in EUCKR_TRAILS:
+            ptr = (lead - 0x81) * 190 + (trail - 0x41)
+            try:
+                s = bytes([lead, trail]).decode("cp949")
+            except UnicodeDecodeError:
+                continue
+            if len(s) != 1:
+                continue
+            cp = ord(s)
+            if 0 < cp <= 0xFFFF and ptr < EUCKR_POINTERS:
+                t[ptr] = cp
+    return t
+
+
 def header_text():
     out = [
         "/* charset_tables.h - GENERATED charset tables.",
@@ -188,6 +215,11 @@ def header_text():
         " * because HKSCS reaches the astral plane; the four WHATWG",
         " * two-codepoint pointers (1133, 1135, 1164, 1166) stay 0 here and",
         " * are mapped by the decoder.",
+        " *",
+        " * nm_euckr_table is the EUC-KR double-byte space (WHATWG pointer",
+        " * layout: leads 0x81..0xFE, trails 0x41..0xFE, 23940 pointers; 0 =",
+        " * unmapped), resolved from cp949 (the Unified Hangul Code superset",
+        " * browsers decode as EUC-KR).",
         " */",
         "",
         "#ifndef NM_CHARSET_TABLES_H",
@@ -244,6 +276,17 @@ def header_text():
     b5 = big5_table()
     for i in range(0, BIG5_POINTERS, 8):
         row = ", ".join("0x%04X" % cp for cp in b5[i : i + 8])
+        out.append("    %s," % row)
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
+    out.append("#define NM_EUCKR_POINTERS %d" % EUCKR_POINTERS)
+    out.append("")
+    out.append("static const unsigned short nm_euckr_table[NM_EUCKR_POINTERS] = {")
+    out.append("    /* clang-format off */")
+    kr = euc_kr_table()
+    for i in range(0, EUCKR_POINTERS, 8):
+        row = ", ".join("0x%04X" % cp for cp in kr[i : i + 8])
         out.append("    %s," % row)
     out.append("    /* clang-format on */")
     out.append("};")

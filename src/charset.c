@@ -617,6 +617,48 @@ static void decode_big5(const char *src, size_t len, NmStrBuf *out)
     }
 }
 
+/* EUC-KR (the WHATWG algorithm, the Unified Hangul Code superset): ASCII
+ * as itself, a lead 0x81..0xFE plus a trail 0x41..0xFE indexes the EUC-KR
+ * table, and anything malformed is U+FFFD (an ASCII byte after a broken
+ * lead is handed back to the loop). */
+static void decode_euc_kr(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80) {
+            put_byte(out, (char)c);
+            i++;
+            continue;
+        }
+        if (c < 0x81 || c > 0xFE) {
+            put_replacement(out);
+            i++;
+            continue;
+        }
+        i++;
+        if (i >= len) {
+            put_replacement(out);
+            break;
+        }
+        unsigned char t = (unsigned char)src[i];
+        if (t < 0x41 || t > 0xFE) {
+            put_replacement(out);
+            if (t >= 0x80)
+                i++;
+            continue;
+        }
+        i++;
+        size_t ptr = (size_t)(c - 0x81) * 190 + (t - 0x41);
+        unsigned long cp =
+            ptr < NM_EUCKR_POINTERS ? nm_euckr_table[ptr] : 0;
+        if (cp)
+            put_utf8(out, cp);
+        else
+            put_replacement(out);
+    }
+}
+
 static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
 {
     size_t i = 0;
@@ -720,8 +762,15 @@ static const struct
     { "csbig5", "big5" },
     { "x-x-big5", "big5" },
     { "euc-kr", "euc-kr" },
+    { "euckr", "euc-kr" },
     { "ks_c_5601-1987", "euc-kr" },
+    { "ks_c_5601-1989", "euc-kr" },
+    { "ksc5601", "euc-kr" },
+    { "ksc_5601", "euc-kr" },
+    { "korean", "euc-kr" },
+    { "csksc56011987", "euc-kr" },
     { "cp949", "euc-kr" },
+    { "windows-949", "euc-kr" },
     { "iso-8859-2", "iso-8859-2" },
     { "iso_8859-2", "iso-8859-2" },
     { "iso8859-2", "iso-8859-2" },
@@ -783,7 +832,7 @@ static int canonical_supported(const char *lab)
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
            strcmp(lab, "us-ascii") == 0 || strcmp(lab, "shift_jis") == 0 ||
            strcmp(lab, "euc-jp") == 0 || strcmp(lab, "big5") == 0 ||
-           singlebyte_map(lab) != NULL;
+           strcmp(lab, "euc-kr") == 0 || singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -824,6 +873,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_euc_jp(src, len, out);
     } else if (strcmp(lab, "big5") == 0) {
         decode_big5(src, len, out);
+    } else if (strcmp(lab, "euc-kr") == 0) {
+        decode_euc_kr(src, len, out);
     } else if (singlebyte_map(lab)) {
         decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {
