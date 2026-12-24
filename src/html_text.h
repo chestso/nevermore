@@ -10,8 +10,10 @@
  * before calling; charset.c owns that). Script/style/head, hidden
  * elements, landmark markup (nav/aside/footer and the ARIA
  * navigation/banner/contentinfo/complementary roles) and link-farm
- * containers (a div/section/ul/ol with no heading or <pre> and at least
- * 80 bytes of at least 85% link text) are dropped; <header> is kept and
+ * containers (a div/section/ul/ol with no heading or <pre>, at least 80
+ * bytes of visible text, at least 85% of it link text, and less than 400
+ * bytes of non-link prose; markdown punctuation and URLs are not text)
+ * are dropped; <header> is kept and
  * opts->keep_landmarks turns the landmark drop off for a caller that
  * wants a second look at a page whose visible text lived in there.
  * Whitespace outside <pre> collapses; relative links are resolved

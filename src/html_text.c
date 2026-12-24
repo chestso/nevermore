@@ -16,10 +16,14 @@
 #define MAX_SKIP_TAG  16
 
 /* Link-farm heuristic: a candidate container is dropped when it has no
- * heading or <pre> and its visible bytes are at least this many and at
- * least this percent link text. */
-#define LINKFARM_MIN   80
-#define LINKFARM_RATIO 85
+ * heading or <pre>, carries at least LINKFARM_MIN bytes of visible text,
+ * at least LINKFARM_RATIO percent of that text is link text, and holds
+ * less than LINKFARM_PROSE_MAX bytes of non-link text. Only document
+ * text counts: markdown punctuation, collapsed whitespace and the
+ * resolved URLs are neither link text nor prose. */
+#define LINKFARM_MIN       80
+#define LINKFARM_RATIO     85
+#define LINKFARM_PROSE_MAX 400
 /* Nested candidate stack limit; a container opened past it is content. */
 #define CAND_MAX_DEPTH 8
 
@@ -132,7 +136,10 @@ static void check_stop(Html *h)
     }
 }
 
-static void emit_bytes(Html *h, const char *s, size_t n)
+/* The one emission funnel. `text` is 1 for bytes that came from the
+ * document's own text (the link-farm ratio's subject) and 0 for markdown
+ * punctuation, collapsed whitespace and URLs. */
+static void emit_bytes(Html *h, const char *s, size_t n, int text)
 {
     if (h->stop || n == 0)
         return;
@@ -171,9 +178,11 @@ static void emit_bytes(Html *h, const char *s, size_t n)
                 h->stop = 1;
                 return;
             }
-            c->total += n;
-            if (h->in_link)
-                c->link += n;
+            if (text) {
+                c->total += n;
+                if (h->in_link)
+                    c->link += n;
+            }
             return;
         }
     }
@@ -188,22 +197,37 @@ static void flush_prefix(Html *h)
     if (h->pending_break > 0 && h->started) {
         int n = h->pending_break > 2 ? 2 : h->pending_break;
         for (int i = 0; i < n; i++)
-            emit_bytes(h, "\n", 1);
+            emit_bytes(h, "\n", 1, 0);
         h->line_start = 1;
         h->pending_space = 0;
     }
     h->pending_break = 0;
     if (h->pending_space && h->started && !h->line_start)
-        emit_bytes(h, " ", 1);
+        emit_bytes(h, " ", 1, 0);
     h->pending_space = 0;
 }
 
+/* Markup: delimiters, bullets, fences, and resolved URLs. Not text, so
+ * the link-farm ratio never sees it. */
 static void emit_inline(Html *h, const char *s, size_t n)
 {
     if (h->stop || n == 0)
         return;
     flush_prefix(h);
-    emit_bytes(h, s, n);
+    emit_bytes(h, s, n, 0);
+    h->started = 1;
+    h->line_start = 0;
+}
+
+/* The document's own text, when it does not arrive one character at a
+ * time (an image's alt attribute). Same emission as emit_inline, but it
+ * counts as text. */
+static void emit_visible(Html *h, const char *s, size_t n)
+{
+    if (h->stop || n == 0)
+        return;
+    flush_prefix(h);
+    emit_bytes(h, s, n, 1);
     h->started = 1;
     h->line_start = 0;
 }
@@ -213,7 +237,7 @@ static void text_char(Html *h, char c)
     if (h->stop)
         return;
     if (h->in_pre) {
-        emit_bytes(h, &c, 1);
+        emit_bytes(h, &c, 1, 1);
         h->started = 1;
         h->line_start = c == '\n';
         return;
@@ -224,7 +248,7 @@ static void text_char(Html *h, char c)
         return;
     }
     flush_prefix(h);
-    emit_bytes(h, &c, 1);
+    emit_bytes(h, &c, 1, 1);
     h->started = 1;
     h->line_start = 0;
 }
@@ -243,7 +267,7 @@ static void hard_break(Html *h)
     if (h->stop)
         return;
     if (h->in_pre) {
-        emit_bytes(h, "\n", 1);
+        emit_bytes(h, "\n", 1, 0);
         h->started = 1;
         h->line_start = 1;
         return;
@@ -251,7 +275,7 @@ static void hard_break(Html *h)
     if (!h->started)
         return;
     flush_prefix(h);
-    emit_bytes(h, "\n", 1);
+    emit_bytes(h, "\n", 1, 0);
     h->line_start = 1;
     h->pending_break = 0;
     h->pending_space = 0;
@@ -564,7 +588,8 @@ static void cand_end(Html *h)
         return;
     Cand *c = &h->cand[h->ncand - 1];
     int discard = !c->veto && c->total >= LINKFARM_MIN &&
-                  c->link * 100 >= c->total * LINKFARM_RATIO;
+                  c->link * 100 >= c->total * LINKFARM_RATIO &&
+                  c->total - c->link < LINKFARM_PROSE_MAX;
     if (discard) {
         cand_restore(h, c);
         nm_strbuf_reset(&c->buf);
@@ -892,13 +917,13 @@ static void open_tag(Html *h, const Tag *t)
                 nm_url_resolve(h->opts ? h->opts->base_url : NULL, t->src,
                                &h->scratch) == 0) {
                 emit_inline(h, "![", 2);
-                emit_inline(h, alt, strlen(alt));
+                emit_visible(h, alt, strlen(alt));
                 emit_inline(h, "](", 2);
                 emit_inline(h, h->scratch.p ? h->scratch.p : "",
                             h->scratch.len);
                 emit_inline(h, ")", 1);
             } else if (alt[0]) {
-                emit_inline(h, alt, strlen(alt));
+                emit_visible(h, alt, strlen(alt));
             }
         }
         return;
@@ -988,7 +1013,7 @@ static void close_tag(Html *h, const Tag *t)
     if (h->in_pre) {
         if (strcmp(n, "pre") == 0) {
             if (!h->line_start)
-                emit_bytes(h, "\n", 1);
+                emit_bytes(h, "\n", 1, 0);
             h->in_pre = 0;
             emit_inline(h, "```", 3);
             block_break(h, 2);

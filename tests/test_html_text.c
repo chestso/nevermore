@@ -437,6 +437,76 @@ static void test_html_boilerplate_link_farms(void)
     free(s);
 }
 
+/* The link-farm ratio measures the document's own text, never the markdown
+ * a link emits: a wrapper container over cards with long URLs and a
+ * paragraph of prose is a page, not a link farm, however much URL bytes
+ * the cards would print. */
+static void test_html_linkfarm_urls_are_not_text(void)
+{
+    const char *base = "https://example.com/";
+    char html[8192];
+    size_t off = (size_t)snprintf(html, sizeof(html), "<div>");
+    for (int i = 0; i < 30; i++)
+        off += (size_t)snprintf(
+            html + off, sizeof(html) - off,
+            "<a href=\"https://cdn.example.com/assets/2026/12/24/"
+            "very-long-resource-path-%02d/image-thumbnail.webp\">Item %d</a>",
+            i, i);
+    snprintf(html + off, sizeof(html) - off,
+             "<p>The editorial team publishes a new briefing every morning, "
+             "and this paragraph is the page's own prose: it carries the "
+             "arguments the cards only point at, in sentences long enough "
+             "that a reader who sees nothing else still learns what happened "
+             "and why it matters to them.</p></div>");
+    char *s = conv(html, base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "editorial team publishes"));
+    ASSERT_NOT_NULL(
+        strstr(s, "[Item 0](https://cdn.example.com/assets/2026/12/24/"));
+    ASSERT_NOT_NULL(strstr(s, "[Item 29]("));
+    free(s);
+}
+
+/* A link-heavy container that carries a real paragraph is content: the
+ * prose floor keeps it even when the link ratio alone would drop it. */
+static void test_html_linkfarm_prose_floor(void)
+{
+    const char *base = "https://example.com/";
+    static char html[24000];
+    static const char *para =
+        "This paragraph is the page's own prose and it says what happened, "
+        "in enough words that a reader who sees nothing else still learns "
+        "the story: the briefing runs every morning, carries the numbers "
+        "behind the headlines, names the people who decided, and closes "
+        "with the dates the next decision is due. ";
+    for (int pass = 0; pass < 2; pass++) {
+        /* 300 short-text links: 3,600 visible bytes of link text. */
+        size_t off = (size_t)snprintf(html, sizeof(html), "<div>");
+        for (int i = 0; i < 300; i++)
+            off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                    "<a href=\"/l%d\">Language %03d</a>", i,
+                                    i);
+        size_t n = pass == 0 ? 600 : 100;
+        size_t plen = strlen(para);
+        off += (size_t)snprintf(html + off, sizeof(html) - off, "<p>");
+        for (size_t i = 0; i < n && off < sizeof(html) - 32; i++)
+            html[off++] = para[i % plen];
+        snprintf(html + off, sizeof(html) - off, "</p></div>");
+
+        char *s = conv(html, base, 0, NULL);
+        if (pass == 0) {
+            /* 3,600 link bytes against 600 prose bytes: 86% link, and the
+             * prose floor (600 >= 400) keeps the div. */
+            ASSERT_NOT_NULL(strstr(s, "Language 299"));
+            ASSERT_NOT_NULL(strstr(s, "This paragraph is the page's own"));
+        } else {
+            /* 3,600 link bytes against 100 prose bytes: the floor is not
+             * met and the ratio is past 85%, so the div is a link farm. */
+            ASSERT_STR_EQ(s, "");
+        }
+        free(s);
+    }
+}
+
 static void test_html_linkfarm_capture_bounded(void)
 {
     char big[2200];
@@ -510,6 +580,8 @@ int main(void)
     RUN_TEST(test_html_keep_landmarks);
     RUN_TEST(test_html_repeated_heading_collapses);
     RUN_TEST(test_html_boilerplate_link_farms);
+    RUN_TEST(test_html_linkfarm_urls_are_not_text);
+    RUN_TEST(test_html_linkfarm_prose_floor);
     RUN_TEST(test_html_linkfarm_capture_bounded);
     TEST_SUMMARY();
 }
