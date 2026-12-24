@@ -25,8 +25,8 @@
 #include "conf.h"
 #include "fake_clock.h" /* this binary IS the clock (see fake_clock.h) */
 #include "json.h"
-#include "net_server.h"    /* the scripted pump: no thread, no timer */
-#include "openai_client.h" /* nm_fetch_begin / step / end: the pool's caller */
+#include "net_server.h" /* the scripted pump: no thread, no timer */
+#include "request.h"    /* nm_fetch_begin / step / end: the pool's caller */
 #include "transport.h"
 #include "transport_internal.h"
 #include "wire_recorder.h"

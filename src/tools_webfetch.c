@@ -41,7 +41,8 @@
  * arrays; the worker exits after the call.
  */
 
-/* winsock2.h must precede <windows.h>, which clock.h pulls in. */
+/* winsock2.h must precede <windows.h>, which a later tool header pulls
+ * in. */
 #ifdef _WIN32
 #include <winsock2.h>
 #else

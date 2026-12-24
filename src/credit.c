@@ -6,8 +6,8 @@
 #include "credit.h"
 #include "clock.h"
 #include "columns.h"
-#include "openai_client.h"
 #include "provider_internal.h"
+#include "request.h" /* the one-shot fetch engine */
 #include "transport.h"
 
 #include <stdio.h>
