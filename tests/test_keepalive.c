@@ -313,7 +313,7 @@ static void test_connected_queue_drains_before_the_wait(void)
      * connection BEFORE any step. */
     NmConnectInfo ci;
     NmConnection *c = nm_connection_acquire("127.0.0.1", nm_ts_port(s),
-                                            NM_TRANSPORT_PLAIN, &ci);
+                                            NM_TRANSPORT_PLAIN, 0, &ci);
     ASSERT_NOT_NULL(c);
     ASSERT_EQ(nm_request_queue(c, "GET", "/models", NULL, 0, NULL, 0),
               NM_TRANSPORT_OK);
@@ -351,6 +351,44 @@ static void test_connected_queue_drains_before_the_wait(void)
     ASSERT_EQ(got, 2);
 
     nm_connection_release(c); /* shelves the reusable one */
+    keepalive_off();
+    ka_stop(s);
+}
+
+/* The connect policy is part of the pool key: a public-only request
+ * must never acquire a connection dialed unrestricted (its resolved
+ * addresses were not filtered), even for the same host and port. */
+static void test_pool_key_includes_connect_policy(void)
+{
+    static const NmTsRound rs[] = { { .reply = RESP_200_CL } };
+    NmTsServer *s = ka_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    keepalive_on();
+
+    /* One successful exchange shelves an unrestricted connection. */
+    ASSERT_EQ(fetch_run(s, base, "/models"), 0);
+    ASSERT_EQ(nm_ts_accepts(s), 1);
+
+    /* Public-only: loopback is non-public, so the acquire must dial
+     * (and be refused) rather than pop the unrestricted pooled one. */
+    NmConnectInfo ci;
+    NmConnection *pub = nm_connection_acquire(
+        "127.0.0.1", nm_ts_port(s), NM_TRANSPORT_PLAIN,
+        NM_CONNECT_POLICY_PUBLIC_ONLY, &ci);
+    ASSERT_NULL(pub);
+    ASSERT_NOT_NULL(strstr(ci.detail, "non-public address refused"));
+    ASSERT_EQ(nm_ts_accepts(s), 1); /* no extra dial, no pool pop */
+
+    /* The unrestricted slot is still there for an unrestricted acquire. */
+    NmConnection *c = nm_connection_acquire("127.0.0.1", nm_ts_port(s),
+                                            NM_TRANSPORT_PLAIN, 0, &ci);
+    ASSERT_NOT_NULL(c);
+    nm_connection_release(c);
+    ASSERT_EQ(nm_ts_accepts(s), 1);
+
     keepalive_off();
     ka_stop(s);
 }
@@ -1029,6 +1067,7 @@ int main(void)
     RUN_TEST(test_reuse_across_two_fetches);
     RUN_TEST(test_reuse_records_one_conn_and_rising_xchg);
     RUN_TEST(test_connected_queue_drains_before_the_wait);
+    RUN_TEST(test_pool_key_includes_connect_policy);
     RUN_TEST(test_peer_close_is_never_reused);
     RUN_TEST(test_http10_without_keepalive_is_never_reused);
     RUN_TEST(test_midstream_drop_is_never_reused);

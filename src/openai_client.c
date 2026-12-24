@@ -1300,7 +1300,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
      * out ready to queue; anything else dials fresh (non-blocking, as
      * before). */
     NmConnectInfo ci;
-    NmConnection *conn = nm_connection_acquire(host, port, mode, &ci);
+    NmConnection *conn = nm_connection_acquire(host, port, mode, 0, &ci);
     if (!conn) {
         nm_request_headers_free(&hs);
         free(body);
@@ -1822,7 +1822,7 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
      * counting); anything else dials fresh. The caller drives it
      * (step + source). */
     NmConnectInfo ci;
-    NmConnection *conn = nm_connection_acquire(host, port, mode, &ci);
+    NmConnection *conn = nm_connection_acquire(host, port, mode, 0, &ci);
     if (!conn)
         return NULL;
 

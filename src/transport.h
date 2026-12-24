@@ -105,9 +105,11 @@ typedef enum
 void nm_connection_close(NmConnection *conn);
 
 /* The idle-connection pool (the keep-alive seam). One idle connection
- * per key (mode + host + port), four slots, process-global,
+ * per key (policy + mode + host + port), four slots, process-global,
  * single-threaded (the app's model; the addr_cache is the lifetime
- * precedent).
+ * precedent). The connect policy is part of the key: a public-only
+ * request never acquires a connection dialed unrestricted (or vice
+ * versa).
  *
  *   acquire: a matching key inside the idle window (`keepalive_idle`,
  *            tightened by the response's `Keep-Alive: timeout` hint)
@@ -131,7 +133,7 @@ void nm_connection_close(NmConnection *conn);
  * driven by the phase machine, so the pool has no second mode to keep
  * out. */
 NmConnection *nm_connection_acquire(const char *host, int port,
-                                    NmTransportMode mode,
+                                    NmTransportMode mode, unsigned policy,
                                     NmConnectInfo *info);
 void nm_connection_release(NmConnection *conn);
 void nm_connection_pool_flush(void);

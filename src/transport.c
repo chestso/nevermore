@@ -629,13 +629,17 @@ static NmPoolSlot g_pool[NM_POOL_SLOTS];
 
 /* The key: the connection's own fields, so no key strings are stored
  * or compared beyond them (mode is the TLS pointer's presence — a TLS
- * connection carries its backend from acquire time). */
+ * connection carries its backend from acquire time). The connect
+ * policy is part of the key: a public-only acquire must never pop a
+ * connection dialed unrestricted (its addresses were not filtered). */
 static int pool_key_matches(const NmConnection *c, const char *host, int port,
-                            NmTransportMode mode)
+                            NmTransportMode mode, unsigned policy)
 {
     if (c->port != port)
         return 0;
     if ((mode == NM_TRANSPORT_TLS) != (c->tls != NULL))
+        return 0;
+    if (c->connect_policy != policy)
         return 0;
     return strcmp(c->tls_host, host ? host : "") == 0;
 }
@@ -655,7 +659,7 @@ static int pool_window_ms(const NmConnection *conn)
 }
 
 NmConnection *nm_connection_acquire(const char *host, int port,
-                                    NmTransportMode mode,
+                                    NmTransportMode mode, unsigned policy,
                                     NmConnectInfo *info)
 {
     if (info) {
@@ -666,7 +670,7 @@ NmConnection *nm_connection_acquire(const char *host, int port,
         double now = nm_monotonic_seconds();
         for (int i = 0; i < NM_POOL_SLOTS; i++) {
             NmConnection *c = g_pool[i].conn;
-            if (!c || !pool_key_matches(c, host, port, mode))
+            if (!c || !pool_key_matches(c, host, port, mode, policy))
                 continue;
             double idle_ms = (now - g_pool[i].idle_at) * 1000.0;
             if (idle_ms > (double)pool_window_ms(c))
@@ -679,9 +683,9 @@ NmConnection *nm_connection_acquire(const char *host, int port,
             return c;
         }
     }
-    /* Nothing (or the policy off): a fresh dial, nm_connect_async's
-     * contract unchanged. */
-    return nm_connect_async(host, port, mode, info);
+    /* Nothing (or the policy off): a fresh dial under the same connect
+     * policy. */
+    return nm_connect_async_policy(host, port, mode, policy, info);
 }
 
 void nm_connection_release(NmConnection *conn)
@@ -696,9 +700,10 @@ void nm_connection_release(NmConnection *conn)
                     free_slot = i;
                 continue;
             }
-            if (pool_key_matches(g_pool[i].conn, conn->tls_host, conn->port,
-                                 conn->tls ? NM_TRANSPORT_TLS
-                                           : NM_TRANSPORT_PLAIN)) {
+            if (pool_key_matches(
+                    g_pool[i].conn, conn->tls_host, conn->port,
+                    conn->tls ? NM_TRANSPORT_TLS : NM_TRANSPORT_PLAIN,
+                    conn->connect_policy)) {
                 same = i; /* one idle conn per key: the older one goes */
                 break;
             }

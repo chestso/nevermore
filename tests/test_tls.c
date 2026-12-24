@@ -734,7 +734,7 @@ static int tls_exchange_drive(const char *host, int port)
 {
     NmConnectInfo ci;
     NmConnection *c =
-        nm_connection_acquire(host, port, NM_TRANSPORT_TLS, &ci);
+        nm_connection_acquire(host, port, NM_TRANSPORT_TLS, 0, &ci);
     if (!c)
         return -1;
     if (nm_request_queue(c, "GET", "/models", NULL, 0, NULL, 0) !=
