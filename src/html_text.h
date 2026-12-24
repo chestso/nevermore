@@ -3,8 +3,9 @@
  * The web_fetch tool's decoder for text/html bodies: a flat, character-
  * level state machine (no regex, no DOM, no recursion, no per-node
  * allocation) that appends readable text — paragraph breaks, headings,
- * list bullets, links, images, fenced pre blocks, table rows with a
- * Markdown header separator, decoded HTML5 named and numeric entities
+ * list bullets, links, an image's alt text (never its URL), fenced pre
+ * blocks, table rows with a Markdown header separator, decoded HTML5
+ * named and numeric entities
  * (in text and in href/src/alt attributes) — to a caller-owned growable
  * buffer. Input must be valid UTF-8 (web_fetch normalizes the charset
  * before calling; charset.c owns that). Script/style/head, hidden

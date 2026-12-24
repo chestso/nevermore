@@ -94,7 +94,6 @@ typedef struct
     int table_row_cells;
     int cell_depth;    /* open td/th frames, nested tables included */
     NmStrBuf link_url; /* resolved href of the open link (reused) */
-    NmStrBuf scratch;  /* resolved img src (reused) */
     char skip_tag[MAX_SKIP_TAG];
     int skip_head; /* head: also ends at a <body> start tag */
     /* Skip depth: container skips count same-name open/close tags so a
@@ -976,19 +975,12 @@ static void open_tag(Html *h, const Tag *t)
             emit_inline(h, "---", 3);
             block_break(h, 2);
         } else if (strcmp(n, "img") == 0) {
+            /* An image contributes its alt text only: the model never
+             * sees pixels, so the URL is noise and an empty ![…](…) is
+             * worse than nothing. */
             const char *alt = t->has_alt ? t->alt : "";
-            if (t->has_src && t->src[0] &&
-                nm_url_resolve(h->opts ? h->opts->base_url : NULL, t->src,
-                               &h->scratch) == 0) {
-                emit_inline(h, "![", 2);
+            if (alt[0])
                 emit_visible(h, alt, strlen(alt));
-                emit_inline(h, "](", 2);
-                emit_inline(h, h->scratch.p ? h->scratch.p : "",
-                            h->scratch.len);
-                emit_inline(h, ")", 1);
-            } else if (alt[0]) {
-                emit_visible(h, alt, strlen(alt));
-            }
         }
         return;
     }
@@ -1324,7 +1316,6 @@ int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
     }
     int truncated = h.truncated;
     nm_strbuf_free(&h.link_url);
-    nm_strbuf_free(&h.scratch);
     for (int i = 0; i < CAND_MAX_DEPTH; i++)
         nm_strbuf_free(&h.cand[i].buf);
     return truncated;

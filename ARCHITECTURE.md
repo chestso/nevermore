@@ -1051,7 +1051,8 @@ the ledger answers. It lives and dies with the agent.
   bounded candidate stack and discarded whole; a `<header>` with two or more
   links is judged without the 80-byte floor, because a masthead's link text
   is short) dropped, a `<header>` with a heading or prose kept,
-  block/heading/list/pre/link/image/table markup (Markdown header separator;
+  block/heading/list/pre/link/table markup (an image contributes its alt
+  text only, never its URL; Markdown header separator;
   a table row and a link label stay on one line — inside a cell or a link a
   block break becomes a space and the heading prefix, the list bullet (`· `
   instead), the pre fence, an `<hr>` and a nested table's pipes are

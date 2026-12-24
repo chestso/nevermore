@@ -212,12 +212,22 @@ static void test_html_links_and_images(void)
     ASSERT_STR_EQ(s, "[abs](https://other/x) bad");
     free(s);
 
+    /* An image contributes its alt text only: no markdown shell, no URL
+     * (the model never sees pixels). An image with no alt is nothing. */
     s = conv("<p><img src=\"pic.png\" alt=\"a pic\"></p>", base, 0, NULL);
-    ASSERT_STR_EQ(s, "![a pic](https://example.com/a/b/pic.png)");
+    ASSERT_STR_EQ(s, "a pic");
     free(s);
 
     s = conv("<p><img alt=\"only alt\"></p>", base, 0, NULL);
     ASSERT_STR_EQ(s, "only alt");
+    free(s);
+
+    s = conv("<p><img src=\"x.png\"></p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "");
+    free(s);
+
+    s = conv("<p>a<img src=\"x.png\">b</p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "ab");
     free(s);
 
     /* A link whose href carries non-ASCII resolves to the ASCII URI a
@@ -259,9 +269,7 @@ static void test_html_attribute_entities(void)
     s = conv("<p><img alt=\"a &quot;quote&quot; &#39;s&#x27; &amp; more\" "
              "src=\"/i.png?a=1&amp;b=2\"></p>",
              "https://example.com/a", 0, NULL);
-    ASSERT_STR_EQ(s,
-                  "![a \"quote\" 's' & more]"
-                  "(https://example.com/i.png?a=1&b=2)");
+    ASSERT_STR_EQ(s, "a \"quote\" 's' & more");
     free(s);
 
     /* Alt truncation is whole-entity: 127 two-byte entities fit the 255-byte
