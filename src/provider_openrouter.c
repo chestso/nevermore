@@ -120,7 +120,7 @@ static int app_url_is_usable(const char *u)
  * header value. Returns the number of headers written — the count
  * rides the builder's own bookkeeping, not a literal beside it. */
 static size_t openrouter_attribution_headers(
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX])
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX])
 {
     const char *url = openrouter_app_url();
     if (!app_url_is_usable(url)) {
@@ -241,7 +241,7 @@ static void openrouter_body_extra(const NmProvider *p, NmJson *body)
 static void openrouter_chat_endpoint(const NmProvider *p,
                                      const NmChatRequest *req,
                                      const char *api_key,
-                                     NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
+                                     NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX],
                                      NmOpenaiEndpoint *ep)
 {
     nm_openaicompat_bearer_chat_endpoint(p, req, api_key, hdrs, ep);
@@ -335,7 +335,7 @@ static int openrouter_skip_entry(NmJson *entry, void *ud)
  * whatever the front is doing. */
 static void openrouter_catalog_endpoint(const NmProvider *p,
                                         const char *api_key,
-                                        NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
+                                        NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX],
                                         NmOpenaiEndpoint *ep)
 {
     nm_openaicompat_anon_catalog_endpoint(p, api_key, hdrs, ep);

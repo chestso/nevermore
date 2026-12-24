@@ -60,6 +60,7 @@
 #include "json.h"
 #include "conf.h"    /* the store the tool reads (no proxies) */
 #include "httpget.h" /* the shared worker-side bounded GET */
+#include "request.h" /* the shared request header set */
 #include "strbuf.h"  /* the shared growable byte buffer */
 #include "tool_runner.h"
 #include "tools.h"
@@ -449,11 +450,20 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
     if (!url)
         return nm_tool_result_error("web_search: out of memory");
 
+    NmRequestHeaders hdrs = { 0 };
+    NmRequestHeaderOpts hopt = { 0 };
+    if (nm_request_headers_build(&hdrs, &hopt) != 0) {
+        free(url);
+        return nm_tool_result_error("web_search: out of memory");
+    }
     NmHttpGetOpts opts = { 0 };
+    opts.headers = hdrs.hdrs;
+    opts.n_headers = hdrs.n;
     opts.body_max = NM_WEBSEARCH_BODY_MAX;
     opts.timeout_ms = nm_tool_web_search_timeout_ms();
     NmHttpGetResult res = { 0 };
     NmHttpGetStatus hs = nm_httpget_run(url, &opts, &res);
+    nm_request_headers_free(&hdrs);
     free(url);
     if (hs == NM_HTTPGET_BAD_URL) {
         char msg[NM_WEBSEARCH_URL_MAX + 64];

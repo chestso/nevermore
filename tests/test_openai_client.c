@@ -2042,7 +2042,7 @@ static const char *extra_sse_response(void)
 static void test_extra_headers_ordered_between_auth_and_ua(void)
 {
     char req[4096] = { 0 }; /* what the peer received */
-    NmExtraHeader extras[2] = {
+    NmRequestHeader extras[2] = {
         { "x-opencode-session", "nm-0123456789abcdef0123456789abcdef", 0 },
         { "x-second", "two", 0 },
     };
@@ -2075,7 +2075,7 @@ static void test_extra_headers_ordered_between_auth_and_ua(void)
 static void test_extra_headers_empty_value_is_skipped(void)
 {
     char req[4096] = { 0 }; /* what the peer received */
-    NmExtraHeader extras[4] = {
+    NmRequestHeader extras[4] = {
         { "x-opencode-session", "", 0 },  /* empty: skipped */
         { NULL, "value-but-no-name", 0 }, /* no name: skipped */
         { "x-null-value", NULL, 0 },      /* no value: skipped */
@@ -2167,7 +2167,7 @@ static void test_catalog_fetch_carries_extra_headers(void)
     ASSERT_NOT_NULL(s);
     char base[64];
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
-    NmExtraHeader extras[1] = { { "x-opencode-session", "nm-catalogid", 0 } };
+    NmRequestHeader extras[1] = { { "x-opencode-session", "nm-catalogid", 0 } };
     NmFetchStream *f = nm_fetch_begin(base, "GET", "/v1/models", "Bearer %s",
                                       "test-key", extras, 1, NULL);
     ASSERT_NOT_NULL(f);
@@ -2283,7 +2283,7 @@ static void test_extra_headers_redaction_marker(void)
     ASSERT_EQ(nm_wire_recorder_init("opencode:go", "glm-5.3"), 1);
 
     char req[4096] = { 0 }; /* what the peer received */
-    NmExtraHeader extras[2] = {
+    NmRequestHeader extras[2] = {
         { "x-opencode-session", "nm-visible-session", 0 },
         { "x-future-key", "super-secret-value", 1 },
     };
@@ -2325,7 +2325,7 @@ static void test_unmarked_extra_headers_logged_verbatim(void)
     ASSERT_EQ(nm_wire_recorder_init("openrouter", "gpt-oss-120b"), 1);
 
     char req[4096] = { 0 }; /* what the peer received */
-    NmExtraHeader extras[3] = {
+    NmRequestHeader extras[3] = {
         { "x-route-hash", "ed926fff3042616d", 0 },
         { "x-route-affinity", "ed926fff3042616d", 0 },
         { "x-machine-id", "0123456789abcdef", 0 },

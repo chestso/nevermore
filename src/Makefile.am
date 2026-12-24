@@ -84,6 +84,7 @@ EXTRA_DIST = \
     mention_ui.h \
     proc.h \
     proc_internal.h \
+    request.h \
     shell_ui.h \
     sigpipe.h \
     size.h \
@@ -163,6 +164,8 @@ nevermore_SOURCES = \
     banner.c \
     openai_client.h \
     openai_client.c \
+    request.h \
+    request.c \
     transport_internal.h \
     transport.c \
     connection_layout.h \

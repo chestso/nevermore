@@ -56,10 +56,10 @@ typedef struct NmOpenaiCompat NmOpenaiCompat;
  * contract the hand-rolled providers had). */
 typedef void (*NmOpenaiCompatChatEndpoint)(
     const NmProvider *p, const NmChatRequest *req, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
 typedef void (*NmOpenaiCompatCatalogEndpoint)(
     const NmProvider *p, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
 
 /* Row mapper: one wire catalog entry -> one NmModel row. Contract:
  *
@@ -160,13 +160,13 @@ char *nm_effort_join(NmJson *arr, const char *field);
  * no extra headers of their own. */
 void nm_openaicompat_bearer_chat_endpoint(
     const NmProvider *p, const NmChatRequest *req, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
 void nm_openaicompat_bearer_catalog_endpoint(
     const NmProvider *p, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
 void nm_openaicompat_anon_catalog_endpoint(
     const NmProvider *p, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep);
 
 #ifdef __cplusplus
 }

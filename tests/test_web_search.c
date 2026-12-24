@@ -190,8 +190,17 @@ static void test_web_search_happy_path(void)
     ASSERT_TRUE(strncmp(r.output, "Process exited with code 0\nOutput:\n",
                         35) == 0);
     /* Request line: encoded query, format=json. */
-    ASSERT_NOT_NULL(strstr(nm_ts_request(s, 0),
-                           "GET /search?q=hello%20world&format=json"));
+    const char *req = nm_ts_request(s, 0);
+    ASSERT_NOT_NULL(req);
+    ASSERT_NOT_NULL(
+        strstr(req, "GET /search?q=hello%20world&format=json"));
+    /* The shared header set identifies the app on every wire surface:
+     * User-Agent always present, Accept-Encoding transport-owned, no
+     * locale claim. The tool sends no Accept of its own. */
+    ASSERT_NOT_NULL(strstr(req, "\r\nUser-Agent: nevermore/"));
+    ASSERT_NOT_NULL(strstr(req, "\r\nAccept-Encoding: gzip, deflate\r\n"));
+    ASSERT_NULL(strstr(req, "\r\nAccept:"));
+    ASSERT_NULL(strstr(req, "\r\nAccept-Language:"));
     /* Sorted, higher score first. */
     const char *pb = strstr(r.output, "# Beta");
     const char *pa = strstr(r.output, "# Alpha");

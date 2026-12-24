@@ -16,6 +16,7 @@
 #include "identity.h" /* NM_USER_AGENT — the one identity string */
 #include "json.h"
 #include "provider.h"
+#include "request.h" /* NmRequestHeader, the shared header-set builder */
 #include "transport.h"
 
 #ifdef __cplusplus
@@ -23,37 +24,25 @@ extern "C" {
 #endif
 
 /* The User-Agent nevermore identifies as, on every wire surface:
- * chat requests (via NmOpenaiEndpoint.user_agent) and one-shot
- * catalog fetches alike, is NM_USER_AGENT in identity.h — one
- * definition so they cannot drift, and the same string the TUI banner
- * and `--version` render. */
+ * chat requests (via NmOpenaiEndpoint.user_agent), one-shot catalog
+ * fetches and the web tools alike, is NM_USER_AGENT in identity.h —
+ * one definition so they cannot drift, and the same string the TUI
+ * banner and `--version` render. */
 
 /* Provider-supplied extra request headers on top of the fixed set
  * (Content-Type, auth, User-Agent). Two tiers of one gateway that
  * differ only in a routing header are the motivating case
  * (x-opencode-session); the seam is deliberately a small ordered
- * array, not a header map.
- *
- * Rules (mirror the auth header's redaction contract):
+ * array of NmRequestHeader, not a header map. The shared builder
+ * (request.h) owns the ordering and redaction contract:
  *  - appended in array order, between the auth header and
  *    User-Agent (UA stays the tail);
  *  - a pair with name == NULL, or value == NULL/empty, is SKIPPED,
- *    never sent empty (empty and absent are equivalent on the wire
- *    for the header this seam was built for);
+ *    never sent empty;
  *  - `secret` is the wire-recorder redaction marker, marked where
- *    the value is built. The session id is
- *    explicitly not a secret; the flag exists for the next
- *    key-in-a-header provider so it cannot forget.
- *  - n_extra_headers above the cap is a programming error and is
- *    clamped defensively (no allocation). */
-#define NM_EXTRA_HEADERS_MAX 4
-
-typedef struct NmExtraHeader
-{
-    const char *name;  /* borrowed, e.g. "x-opencode-session" */
-    const char *value; /* borrowed; NULL/"" => pair skipped */
-    int secret;        /* redaction marker (wire_recorder) */
-} NmExtraHeader;
+ *    the value is built;
+ *  - n_extra_headers above NM_EXTRA_HEADERS_MAX is clamped
+ *    defensively (no allocation). */
 
 /* The reasoning-effort wire shape: how NmChatRequest.reasoning_effort
  * reaches the body. The endpoint's dialect fact (cache_control's
@@ -76,9 +65,9 @@ typedef struct NmOpenaiEndpoint
     const char *base_url;    /* e.g. "https://api.openai.com/v1" */
     const char *auth_header; /* e.g. "Authorization: Bearer %s", or NULL */
     const char *api_key;
-    const char *user_agent;             /* never NULL */
-    const NmExtraHeader *extra_headers; /* may be NULL */
-    size_t n_extra_headers;             /* capped at NM_EXTRA_HEADERS_MAX */
+    const char *user_agent;               /* never NULL */
+    const NmRequestHeader *extra_headers; /* may be NULL */
+    size_t n_extra_headers;               /* capped at NM_EXTRA_HEADERS_MAX */
     /* Send "stream_options":{"include_usage":true} in the request body so
      * the provider emits a usage chunk while streaming. Off = no
      * stream_options field is sent. The composer decides nothing: this is
@@ -222,7 +211,7 @@ typedef struct NmFetchStream NmFetchStream;
 NmFetchStream *nm_fetch_begin(const char *base_url, const char *method,
                               const char *path, const char *auth_header,
                               const char *api_key,
-                              const NmExtraHeader *extra, size_t n_extra,
+                              const NmRequestHeader *extra, size_t n_extra,
                               const char *body);
 
 /* The catalog DOCUMENT fetch: a big JSON document of which only a few

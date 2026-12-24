@@ -88,7 +88,7 @@ static void ollama_api_root(const char *chat_base, char *out, size_t cap)
  * field. */
 static void ollama_chat_endpoint(const NmProvider *p, const NmChatRequest *req,
                                  const char *api_key,
-                                 NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
+                                 NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX],
                                  NmOpenaiEndpoint *ep)
 {
     nm_openaicompat_bearer_chat_endpoint(p, req, api_key, hdrs, ep);

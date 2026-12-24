@@ -64,104 +64,6 @@
 #define NM_UNUSED
 #endif
 
-/* Append provider extra headers to a header array, in array order.
- * Skips name == NULL and value == NULL/empty (the seam's contract:
- * empty is not sent). Clamps n_extra at NM_EXTRA_HEADERS_MAX (a
- * programming error, not a runtime condition — no allocation).
- * Shared by both request builders so the two cannot drift. */
-static void append_extra_headers(NmRequestHeader *hdrs, size_t *nh,
-                                 const NmExtraHeader *extra, size_t n_extra)
-{
-    if (!extra)
-        return;
-    if (n_extra > NM_EXTRA_HEADERS_MAX)
-        n_extra = NM_EXTRA_HEADERS_MAX;
-    for (size_t i = 0; i < n_extra; i++) {
-        if (!extra[i].name || !extra[i].value || !*extra[i].value)
-            continue;
-        hdrs[*nh].name = extra[i].name;
-        hdrs[*nh].value = extra[i].value;
-        hdrs[*nh].secret = extra[i].secret;
-        (*nh)++;
-    }
-}
-
-/* One request-header set (the shape BOTH request builders make):
- * Content-Type (bodies), the secret-marked auth, provider extras in
- * array order, User-Agent last. The auth value is the ONE heap
- * allocation here, sized exactly from the format and the key — the
- * fixed 512 the builders used to share silently truncated a long key.
- * Owned by the set, freed by request_headers_free at the call site,
- * right after the queue copied the headers into the request buffer.
- * The redaction seam rides the array: the auth value is marked secret
- * HERE, at its construction site. */
-typedef struct NmRequestHeaders
-{
-    NmRequestHeader hdrs[3 + NM_EXTRA_HEADERS_MAX];
-    size_t n;
-    char *auth; /* owned; NULL when keyless */
-} NmRequestHeaders;
-
-/* The composed length of a format whose only substitution is %s (the
- * auth value is the only format in play). */
-static size_t fmt_sub_len(const char *fmt, const char *s)
-{
-    size_t n = 0;
-    for (const char *p = fmt; *p; p++) {
-        if (p[0] == '%' && p[1] == 's') {
-            n += strlen(s);
-            p++;
-        } else
-            n++;
-    }
-    return n;
-}
-
-/* 0 = built, -1 = out of memory (nothing to free; hs->auth is NULL). */
-static int request_headers_build(NmRequestHeaders *hs, int content_type,
-                                 const char *auth_header,
-                                 const char *api_key,
-                                 const NmExtraHeader *extra, size_t n_extra,
-                                 const char *user_agent)
-{
-    hs->n = 0;
-    hs->auth = NULL;
-    if (content_type) {
-        hs->hdrs[hs->n].name = "Content-Type";
-        hs->hdrs[hs->n].value = "application/json";
-        hs->hdrs[hs->n].secret = 0;
-        hs->n++;
-    }
-    if (auth_header && api_key && *api_key) {
-        size_t need = fmt_sub_len(auth_header, api_key);
-        char *auth = malloc(need + 1);
-        if (!auth)
-            return -1;
-        /* Exact size: the format cannot truncate (the fixed 512 it
-         * replaced could, and did, for a long key). */
-        snprintf(auth, need + 1, auth_header, api_key);
-        hs->auth = auth;
-        hs->hdrs[hs->n].name = "Authorization";
-        hs->hdrs[hs->n].value = auth;
-        hs->hdrs[hs->n].secret = 1;
-        hs->n++;
-    }
-    append_extra_headers(hs->hdrs, &hs->n, extra, n_extra);
-    hs->hdrs[hs->n].name = "User-Agent";
-    hs->hdrs[hs->n].value = user_agent ? user_agent : NM_USER_AGENT;
-    hs->hdrs[hs->n].secret = 0;
-    hs->n++;
-    return 0;
-}
-
-/* The headers are copied into the request buffer at queue time; the
- * auth value's memory does not outlive the call. */
-static void request_headers_free(NmRequestHeaders *hs)
-{
-    free(hs->auth);
-    hs->auth = NULL;
-}
-
 /* ---------------------------------------------------------------- */
 /* URL / endpoint plumbing                                          */
 /* ---------------------------------------------------------------- */
@@ -1337,15 +1239,19 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
         }
     }
 
-    /* Headers: one builder shared with the fetch path — Content-Type,
-     * auth, provider extras, User-Agent (nevermore as itself). The
-     * auth value is marked secret at its construction site (the
-     * redaction seam) and sized exactly, so a long key cannot be
-     * truncated; the set is freed after the queue copied it. */
+    /* Headers: the shared request-header builder — Content-Type, auth,
+     * provider extras, User-Agent (nevermore as itself). The auth value
+     * is marked secret at its construction site (the redaction seam)
+     * and sized exactly, so a long key cannot be truncated; the set is
+     * freed after the queue copied it. */
     NmRequestHeaders hs;
-    if (request_headers_build(&hs, 1, ep->auth_header, ep->api_key,
-                              ep->extra_headers, ep->n_extra_headers,
-                              ep->user_agent) != 0) {
+    NmRequestHeaderOpts hopt = { .json_content_type = 1,
+                                 .auth_header = ep->auth_header,
+                                 .api_key = ep->api_key,
+                                 .extra = ep->extra_headers,
+                                 .n_extra = ep->n_extra_headers,
+                                 .user_agent = ep->user_agent };
+    if (nm_request_headers_build(&hs, &hopt) != 0) {
         free(body);
         if (err) {
             err->status = NM_CHAT_ERR_TRANSPORT;
@@ -1360,7 +1266,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
 
     NmChatStream *st = calloc(1, sizeof(*st));
     if (!st) {
-        request_headers_free(&hs);
+        nm_request_headers_free(&hs);
         free(body);
         if (err) {
             err->status = NM_CHAT_ERR_TRANSPORT;
@@ -1379,7 +1285,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
     st->status = NM_CHAT_OK;
     st->sse = nm_sse_new();
     if (!st->sse) {
-        request_headers_free(&hs);
+        nm_request_headers_free(&hs);
         free(body);
         free(st);
         if (err) {
@@ -1396,7 +1302,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
     NmConnectInfo ci;
     NmConnection *conn = nm_connection_acquire(host, port, mode, &ci);
     if (!conn) {
-        request_headers_free(&hs);
+        nm_request_headers_free(&hs);
         free(body);
         nm_sse_free(st->sse);
         free(st);
@@ -1413,7 +1319,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
      * a reused connection). */
     NmTransportStatus rs = nm_request_queue(conn, "POST", path, hs.hdrs,
                                             hs.n, body, strlen(body));
-    request_headers_free(&hs);
+    nm_request_headers_free(&hs);
     free(body);
     /* PENDING is progress, not failure: a connected socket's request is
      * drained by the queue itself, so this can only come back when the
@@ -1897,7 +1803,7 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
                                          const char *path,
                                          const char *auth_header,
                                          const char *api_key,
-                                         const NmExtraHeader *extra,
+                                         const NmRequestHeader *extra,
                                          size_t n_extra, const char *body,
                                          size_t max_body,
                                          const char *const *keep,
@@ -1956,14 +1862,20 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
         f->n_keep = n_keep;
     }
 
-    /* Same header set as chat, through the same builder: Content-Type
-     * (bodies only), auth (absent for tokenless catalogs (e.g. a
-     * tokenless /v1/models) §5), provider extras, + User-Agent. The
-     * auth value is marked secret at its construction site (the
-     * redaction seam) and sized exactly; freed after the queue. */
+    /* Same header set as chat, through the same shared builder:
+     * Content-Type (bodies only), auth (absent for tokenless catalogs
+     * (e.g. a tokenless /v1/models) §5), provider extras, +
+     * User-Agent. The auth value is marked secret at its construction
+     * site (the redaction seam) and sized exactly; freed after the
+     * queue. */
     NmRequestHeaders hs;
-    if (request_headers_build(&hs, body != NULL, auth_header, api_key,
-                              extra, n_extra, NULL) != 0) {
+    NmRequestHeaderOpts hopt = { .json_content_type = body != NULL,
+                                 .auth_header = auth_header,
+                                 .api_key = api_key,
+                                 .extra = extra,
+                                 .n_extra = n_extra,
+                                 .user_agent = NULL };
+    if (nm_request_headers_build(&hs, &hopt) != 0) {
         nm_connection_release(conn);
         for (size_t i = 0; i < f->n_keep; i++)
             free(f->keep[i]);
@@ -1975,7 +1887,7 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
     size_t body_len = body ? strlen(body) : 0;
     NmTransportStatus rs =
         nm_request_queue(conn, method, path, hs.hdrs, hs.n, body, body_len);
-    request_headers_free(&hs);
+    nm_request_headers_free(&hs);
     /* PENDING is progress (a full send buffer, or a redial in flight):
      * nm_fetch_step drives it, like the connect/send phases. */
     if (rs != NM_TRANSPORT_OK && rs != NM_TRANSPORT_PENDING) {
@@ -1992,7 +1904,7 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
 NmFetchStream *nm_fetch_begin(const char *base_url, const char *method,
                               const char *path, const char *auth_header,
                               const char *api_key,
-                              const NmExtraHeader *extra, size_t n_extra,
+                              const NmRequestHeader *extra, size_t n_extra,
                               const char *body)
 {
     return fetch_begin_common(base_url, method, path, auth_header, api_key,

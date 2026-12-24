@@ -4,7 +4,7 @@
  *
  *   nevermore --version   NM_IDENTITY_LINE  ("nevermore <ver> (...)")
  *   TUI banner            NM_USER_AGENT     (the wire form, verbatim)
- *   User-Agent            NM_USER_AGENT     (chat + catalog fetches)
+ *   User-Agent            NM_USER_AGENT     (every HTTP request)
  *
  * The UA is the --version line as an HTTP product token: the only
  * difference is the separator between product name and version (a

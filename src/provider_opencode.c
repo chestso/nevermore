@@ -88,7 +88,7 @@ static const char *opencode_conv_for(const NmChatRequest *req)
  * outlives compose+queue; or the provider's static slot). No stack
  * copy, no truncation path. */
 static void opencode_session_header(const char *conv,
-                                    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX])
+                                    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX])
 {
     hdrs[0].name = "x-opencode-session";
     hdrs[0].value = conv;
@@ -98,7 +98,7 @@ static void opencode_session_header(const char *conv,
 static void opencode_chat_endpoint(const NmProvider *p,
                                    const NmChatRequest *req,
                                    const char *api_key,
-                                   NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX],
+                                   NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX],
                                    NmOpenaiEndpoint *ep)
 {
     (void)p;
@@ -313,7 +313,7 @@ static NmFetchStream *oc_list_begin(const char *base)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/models", nm_url_path_prefix(base));
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX];
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX];
     opencode_session_header(opencode_catalog_conv(), hdrs);
     return nm_fetch_begin(base, "GET", path, NULL, NULL, hdrs, 1, NULL);
 }

@@ -123,7 +123,7 @@ NmChatStream *nm_openaicompat_chat_begin(const NmProvider *p,
     const NmOpenaiCompat *c = openaicompat_of(p);
     if (!c)
         return NULL;
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX];
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX];
     NmOpenaiEndpoint ep;
     openaicompat_preset(p, base_url, &ep);
     c->chat_endpoint(p, req, api_key, hdrs, &ep);
@@ -217,7 +217,7 @@ int nm_openaicompat_models_begin(const NmProvider *p, const char *base_url,
         return 0; /* cached, or a fetch is already in flight */
     if (!base_url && !nm_unbidden_fetch_enabled())
         return 0; /* the shared unbidden-fetch gate (provider_internal.h) */
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX];
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX];
     NmOpenaiEndpoint ep;
     openaicompat_preset(p, base_url, &ep);
     c->catalog_endpoint(p, api_key, hdrs, &ep);
@@ -286,7 +286,7 @@ const NmModel *nm_openaicompat_models(const NmProvider *p,
 
 void nm_openaicompat_bearer_chat_endpoint(
     const NmProvider *p, const NmChatRequest *req, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
 {
     (void)p;
     (void)req;
@@ -299,7 +299,7 @@ void nm_openaicompat_bearer_chat_endpoint(
 
 void nm_openaicompat_bearer_catalog_endpoint(
     const NmProvider *p, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
 {
     (void)p;
     (void)hdrs;
@@ -310,7 +310,7 @@ void nm_openaicompat_bearer_catalog_endpoint(
 
 void nm_openaicompat_anon_catalog_endpoint(
     const NmProvider *p, const char *api_key,
-    NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
+    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX], NmOpenaiEndpoint *ep)
 {
     (void)p;
     (void)api_key;

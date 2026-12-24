@@ -56,8 +56,8 @@
 #include "conf.h"    /* the store the tool reads (no proxies) */
 #include "html_text.h"
 #include "httpget.h"
-#include "identity.h" /* NM_USER_AGENT: this app's own identity */
 #include "json.h"
+#include "request.h" /* the shared request header set */
 #include "strbuf.h"
 #include "tool_runner.h"
 #include "tools.h"
@@ -515,11 +515,13 @@ static int wf_page_text(const char *body, size_t body_n, int html, int json,
 /* ---------------------------------------------------------------- */
 
 static NmToolResult wf_cleanup_error(NmStrBuf *cur, NmStrBuf *next,
-                                     NmHttpGetResult *res, const char *msg)
+                                     NmHttpGetResult *res,
+                                     NmRequestHeaders *hs, const char *msg)
 {
     nm_strbuf_free(cur);
     nm_strbuf_free(next);
     nm_httpget_result_free(res);
+    nm_request_headers_free(hs);
     return nm_tool_result_error(msg);
 }
 
@@ -567,6 +569,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     NmStrBuf cur = { 0 };
     NmStrBuf next = { 0 };
     NmHttpGetResult res = { 0 };
+    NmRequestHeaders hdrs = { 0 };
     if (nm_url_resolve(NULL, url, &cur) != 0) {
         char msg[256];
         if (!strstr(url, "://"))
@@ -582,7 +585,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                      "https:// URLs are supported)",
                      url);
         nm_json_free(args);
-        return wf_cleanup_error(&cur, &next, &res, msg);
+        return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
     }
     nm_json_free(args);
 
@@ -592,12 +595,15 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                                   ? 0
                                   : NM_CONNECT_POLICY_PUBLIC_ONLY;
     double deadline = nm_monotonic_seconds() + (double)timeout_ms / 1000.0;
-    NmRequestHeader headers[2] = {
-        { .name = "User-Agent", .value = NM_USER_AGENT },
-        { .name = "Accept",
-          .value = "text/html, text/markdown;q=0.9, text/plain;q=0.8, "
-                   "*/*;q=0.1" },
+    NmRequestHeader accept = {
+        .name = "Accept",
+        .value = "text/html, text/markdown;q=0.9, text/plain;q=0.8, "
+                 "*/*;q=0.1",
     };
+    NmRequestHeaderOpts hopt = { .extra = &accept, .n_extra = 1 };
+    if (nm_request_headers_build(&hdrs, &hopt) != 0)
+        return wf_cleanup_error(&cur, &next, &res, &hdrs,
+                                "web_fetch: out of memory");
 
     int redirects = 0;
     int source_cut = 0;
@@ -607,11 +613,11 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             char msg[128];
             snprintf(msg, sizeof(msg),
                      "web_fetch: request timed out after %d ms", timeout_ms);
-            return wf_cleanup_error(&cur, &next, &res, msg);
+            return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
         }
         NmHttpGetOpts opts = {
-            .headers = headers,
-            .n_headers = 2,
+            .headers = hdrs.hdrs,
+            .n_headers = hdrs.n,
             .body_max = NM_WEBFETCH_BODY_MAX,
             .timeout_ms = rem,
             .connect_policy = connect_policy,
@@ -621,16 +627,16 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             char msg[256];
             snprintf(msg, sizeof(msg), "web_fetch: invalid URL: %.160s",
                      cur.p ? cur.p : "");
-            return wf_cleanup_error(&cur, &next, &res, msg);
+            return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
         }
         if (hs == NM_HTTPGET_TIMEOUT) {
             char msg[128];
             snprintf(msg, sizeof(msg),
                      "web_fetch: request timed out after %d ms", timeout_ms);
-            return wf_cleanup_error(&cur, &next, &res, msg);
+            return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
         }
         if (hs == NM_HTTPGET_OOM)
-            return wf_cleanup_error(&cur, &next, &res,
+            return wf_cleanup_error(&cur, &next, &res, &hdrs,
                                     "web_fetch: out of memory");
         if (hs != NM_HTTPGET_OK) {
             char msg[256];
@@ -646,7 +652,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                          res.detail);
             else
                 snprintf(msg, sizeof(msg), "web_fetch: %.200s", res.detail);
-            return wf_cleanup_error(&cur, &next, &res, msg);
+            return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
         }
         if (res.body_truncated)
             source_cut = 1;
@@ -660,14 +666,14 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                 snprintf(msg, sizeof(msg),
                          "web_fetch: too many redirects (limit %d)",
                          NM_WEBFETCH_MAX_REDIRECTS);
-                return wf_cleanup_error(&cur, &next, &res, msg);
+                return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
             }
             if (nm_url_resolve(cur.p, res.location, &next) != 0) {
                 char msg[256];
                 snprintf(msg, sizeof(msg),
                          "web_fetch: invalid redirect location: %.160s",
                          res.location);
-                return wf_cleanup_error(&cur, &next, &res, msg);
+                return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
             }
             NmStrBuf tmp = cur;
             cur = next;
@@ -708,7 +714,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                 snprintf(msg, sizeof(msg),
                          "web_fetch: unsupported content type: %.120s",
                          mt[0] ? mt : "binary");
-                return wf_cleanup_error(&cur, &next, &res, msg);
+                return wf_cleanup_error(&cur, &next, &res, &hdrs, msg);
             }
         }
     }
@@ -722,7 +728,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                             body_n, label, sizeof(label));
         if (nm_charset_decode(body_p, body_n, label, &decoded) != 0) {
             nm_strbuf_free(&decoded);
-            return wf_cleanup_error(&cur, &next, &res,
+            return wf_cleanup_error(&cur, &next, &res, &hdrs,
                                     "web_fetch: out of memory");
         }
         body_p = decoded.p ? decoded.p : "";
@@ -757,7 +763,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             nm_strbuf_free(&page);
             nm_strbuf_free(&out);
             nm_strbuf_free(&decoded);
-            return wf_cleanup_error(&cur, &next, &res,
+            return wf_cleanup_error(&cur, &next, &res, &hdrs,
                                     "web_fetch: out of memory");
         }
         if (past) {
@@ -772,7 +778,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             nm_strbuf_free(&page);
             nm_strbuf_free(&out);
             nm_strbuf_free(&decoded);
-            return wf_cleanup_error(&cur, &next, &res, line);
+            return wf_cleanup_error(&cur, &next, &res, &hdrs, line);
         } else if (page.len == 0) {
             nm_strbuf_reset(&out);
             if (body_n > 0) {
@@ -841,7 +847,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         if (!nm_strbuf_ok(&out)) {
             nm_strbuf_free(&out);
             nm_strbuf_free(&decoded);
-            return wf_cleanup_error(&cur, &next, &res,
+            return wf_cleanup_error(&cur, &next, &res, &hdrs,
                                     "web_fetch: out of memory");
         }
     }
@@ -857,7 +863,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     }
     nm_strbuf_free(&out);
     if (had_out && !body)
-        return wf_cleanup_error(&cur, &next, &res, "web_fetch: out of memory");
+        return wf_cleanup_error(&cur, &next, &res, &hdrs, "web_fetch: out of memory");
 
     const char *reason = http_reason(status);
     /* A resumed page names its offset on the status line, so a
@@ -873,7 +879,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     char *status_line = malloc(slen);
     if (!status_line) {
         free(body);
-        return wf_cleanup_error(&cur, &next, &res,
+        return wf_cleanup_error(&cur, &next, &res, &hdrs,
                                 "web_fetch: out of memory");
     }
     if (mt[0] && reason)
@@ -895,6 +901,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     nm_strbuf_free(&cur);
     nm_strbuf_free(&next);
     nm_httpget_result_free(&res);
+    nm_request_headers_free(&hdrs);
     return r;
 }
 

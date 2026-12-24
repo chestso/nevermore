@@ -28,6 +28,7 @@ check_PROGRAMS = \
     test_helpers \
     test_strbuf \
     test_idna \
+    test_request \
     test_url \
     test_html_text \
     test_charset \
@@ -233,7 +234,7 @@ test_provider_SOURCES = test_provider.c net_server.c ../src/clock.c ../src/conf.
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c ../src/request.c
 test_provider_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_provider_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_provider_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -246,7 +247,7 @@ test_source_SOURCES = test_source.c ../src/clock.c ../src/source.c ../src/conf.c
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c ../src/request.c
 test_source_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_source_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_source_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -269,7 +270,7 @@ test_wire_LDADD = -lpthread $(TEST_TLS_LIBS)
 test_keepalive_SOURCES = test_keepalive.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c \
     ../src/conf.c ../src/wire_recorder.c ../src/json.c ../src/sse.c \
-    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
+    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c ../src/request.c
 test_keepalive_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_keepalive_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_keepalive_LDADD = $(TEST_TLS_LIBS)
@@ -296,7 +297,7 @@ test_openai_client_SOURCES = test_openai_client.c net_server.c ../src/clock.c \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c ../src/conversation_id.c \
-    $(TEST_PROVIDER_SOURCES) ../src/idna.c ../src/url.c ../src/strbuf.c
+    $(TEST_PROVIDER_SOURCES) ../src/idna.c ../src/url.c ../src/strbuf.c ../src/request.c
 test_openai_client_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_openai_client_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_openai_client_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -364,7 +365,7 @@ test_tools_SOURCES = test_tools.c fake_clock.c ../src/tools.c ../src/tools_file.
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c \
     ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
     $(TOOL_PROCESS_SOURCES) \
-    $(TEST_TLS_SOURCE)
+    $(TEST_TLS_SOURCE) ../src/request.c
 test_tools_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_tools_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_tools_LDADD = -lpthread $(TEST_TLS_LIBS)
@@ -383,7 +384,7 @@ test_web_search_SOURCES = test_web_search.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c \
     ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
     $(TOOL_PROCESS_SOURCES) \
-    $(TEST_TLS_SOURCE)
+    $(TEST_TLS_SOURCE) ../src/request.c
 test_web_search_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_web_search_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_web_search_LDADD = -lpthread $(TEST_TLS_LIBS)
@@ -425,6 +426,11 @@ test_idna_CFLAGS = $(TEST_CFLAGS)
 test_url_SOURCES = test_url.c ../src/url.c ../src/idna.c ../src/strbuf.c
 test_url_CFLAGS = $(TEST_CFLAGS)
 
+# The shared request-header set: order, defaults, skip rules, exact auth
+# sizing and redaction markers. Pure strings, no network.
+test_request_SOURCES = test_request.c ../src/request.c
+test_request_CFLAGS = $(TEST_CFLAGS)
+
 # The pure web-text half: the http(s) reference resolver (src/url.c) and
 # the one-pass HTML to markdown-ish converter (src/html_text.c). Canned
 # strings only: no network, no nacre, no config.
@@ -454,7 +460,7 @@ test_webfetch_SOURCES = test_webfetch.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c \
     ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
     $(TOOL_PROCESS_SOURCES) \
-    $(TEST_TLS_SOURCE)
+    $(TEST_TLS_SOURCE) ../src/request.c
 test_webfetch_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_webfetch_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_webfetch_LDADD = -lpthread $(TEST_TLS_LIBS)
@@ -473,7 +479,7 @@ test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../
     ../src/json.c ../src/sse.c ../src/openai_client.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c \
-    $(TEST_PROVIDER_SOURCES)
+    $(TEST_PROVIDER_SOURCES) ../src/request.c
 test_agent_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_agent_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 # -lpthread stays: the job-drain pair keeps its one deliberate worker
@@ -615,7 +621,7 @@ test_credit_SOURCES = test_credit.c net_server.c fake_clock.c ../src/conf.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c ../src/request.c
 test_credit_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_credit_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_credit_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -650,7 +656,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/mention_ui.c ../src/drop.c \
     ../src/clip_image.c ../src/clip_temp.c ../src/clip_term.c ../src/clip_ui.c \
     ../src/shell_ui.c \
-    $(TEST_PROVIDER_SOURCES)
+    $(TEST_PROVIDER_SOURCES) ../src/request.c
 test_chat_app_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_chat_app_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_chat_app_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -670,7 +676,7 @@ test_tool_worker_SOURCES = test_tool_worker.c ../src/clock.c \
     ../src/json.c ../src/sse.c ../src/openai_client.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c \
     ../src/conf.c ../src/wire_recorder.c ../src/image_bytes.c ../src/size.c \
-    $(TEST_TLS_SOURCE)
+    $(TEST_TLS_SOURCE) ../src/request.c
 test_tool_worker_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA) -DNM_TEST_WORKER
 test_tool_worker_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_tool_worker_LDADD = -lpthread $(TEST_TLS_LIBS)
