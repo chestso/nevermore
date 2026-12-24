@@ -1016,7 +1016,10 @@ the ledger answers. It lives and dies with the agent.
   Content-Type charset, which beats an HTML `<meta>` declaration (first
   1024 bytes), which beats UTF-8; UTF-8, UTF-16LE/BE, windows-1252,
   iso-8859-1 (HTML C1 mapping) and US-ASCII are decoded, malformed bytes
-  become U+FFFD, and unknown labels are UTF-8-sanitized. There is no
+  become U+FFFD, and an unsupported label is UTF-8-sanitized with a note
+  above the untrusted-content notice naming the declared charset (only when
+  the raw body carries a byte above ASCII, where the fallback actually
+  costs something). There is no
   reachability latch: a dead host is a fact about that URL, not the tool's
   health. The connect is public-only by default: the transport's per-connection
   `NM_CONNECT_POLICY_PUBLIC_ONLY` filters the resolved address list

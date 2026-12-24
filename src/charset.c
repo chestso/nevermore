@@ -440,6 +440,38 @@ static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
     }
 }
 
+/* The label's canonical spelling: trimmed, lowercased, or "utf-8" when
+ * it is empty or too long for the buffer (the default). Both the decoder
+ * and the support predicate go through here so they cannot disagree
+ * about what a label means. */
+static void canonical_label(const char *label, char *out, size_t cap)
+{
+    const char *s = label ? label : "utf-8";
+    if (!set_label(out, cap, s, strlen(s)))
+        snprintf(out, cap, "utf-8");
+}
+
+/* The labels nm_charset_decode actually decodes (as opposed to
+ * UTF-8-sanitizing the bytes). Takes a canonical label. */
+static int canonical_supported(const char *lab)
+{
+    return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf8") == 0 ||
+           strcmp(lab, "utf-16") == 0 || strcmp(lab, "utf-16le") == 0 ||
+           strcmp(lab, "utf16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
+           strcmp(lab, "utf16be") == 0 ||
+           strcmp(lab, "windows-1252") == 0 || strcmp(lab, "cp1252") == 0 ||
+           strcmp(lab, "iso-8859-1") == 0 || strcmp(lab, "iso8859-1") == 0 ||
+           strcmp(lab, "latin1") == 0 || strcmp(lab, "latin-1") == 0 ||
+           strcmp(lab, "us-ascii") == 0 || strcmp(lab, "ascii") == 0;
+}
+
+int nm_charset_supported(const char *label)
+{
+    char lab[LABEL_MAX];
+    canonical_label(label, lab, sizeof(lab));
+    return canonical_supported(lab);
+}
+
 int nm_charset_decode(const char *src, size_t len, const char *label,
                       NmStrBuf *out)
 {
@@ -449,9 +481,7 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
     if (!src)
         len = 0;
     char lab[LABEL_MAX];
-    if (!set_label(lab, sizeof(lab), label ? label : "utf-8",
-                   label ? strlen(label) : 5))
-        snprintf(lab, sizeof(lab), "utf-8");
+    canonical_label(label, lab, sizeof(lab));
 
     if (strcmp(lab, "utf-16") == 0) {
         int be = 0;
@@ -475,7 +505,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
     } else if (strcmp(lab, "us-ascii") == 0 || strcmp(lab, "ascii") == 0) {
         decode_ascii(src, len, out);
     } else {
-        /* utf-8/utf8 and unknown labels: validate and repair as UTF-8. */
+        /* utf-8/utf8 and unknown labels (canonical_supported is the
+         * predicate that names them): validate and repair as UTF-8. */
         decode_utf8(src, len, out);
     }
     return nm_strbuf_ok(out) ? 0 : -1;

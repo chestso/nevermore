@@ -182,6 +182,32 @@ static void test_charset_decode_utf16(void)
     free(s);
 }
 
+/* Which labels the decoder actually speaks, so a caller can tell a
+ * reader the page declared something it cannot read. The predicate and
+ * the decoder normalize the label the same way. */
+static void test_charset_supported(void)
+{
+    ASSERT_EQ(nm_charset_supported("utf-8"), 1);
+    ASSERT_EQ(nm_charset_supported("UTF-8"), 1);
+    ASSERT_EQ(nm_charset_supported("  utf8 "), 1);
+    ASSERT_EQ(nm_charset_supported("utf-16"), 1);
+    ASSERT_EQ(nm_charset_supported("utf-16le"), 1);
+    ASSERT_EQ(nm_charset_supported("utf-16be"), 1);
+    ASSERT_EQ(nm_charset_supported("windows-1252"), 1);
+    ASSERT_EQ(nm_charset_supported("iso-8859-1"), 1);
+    ASSERT_EQ(nm_charset_supported("latin1"), 1);
+    ASSERT_EQ(nm_charset_supported("us-ascii"), 1);
+    /* A NULL or empty label is the utf-8 default. */
+    ASSERT_EQ(nm_charset_supported(NULL), 1);
+    ASSERT_EQ(nm_charset_supported(""), 1);
+    /* Everything else is UTF-8-sanitized, not decoded. */
+    ASSERT_EQ(nm_charset_supported("shift_jis"), 0);
+    ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
+    ASSERT_EQ(nm_charset_supported("gbk"), 0);
+    ASSERT_EQ(nm_charset_supported("koi8-r"), 0);
+    ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
+}
+
 int main(void)
 {
     printf("test_charset:\n");
@@ -191,5 +217,6 @@ int main(void)
     RUN_TEST(test_charset_decode_utf8);
     RUN_TEST(test_charset_decode_legacy);
     RUN_TEST(test_charset_decode_utf16);
+    RUN_TEST(test_charset_supported);
     TEST_SUMMARY();
 }

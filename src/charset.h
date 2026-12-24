@@ -9,8 +9,10 @@
  * when the type is HTML, which beats the UTF-8 default. Supported
  * labels: utf-8, utf-16 (LE/BE), windows-1252, iso-8859-1 (with the
  * HTML C1 mapping, i.e. decoded as windows-1252), us-ascii. Unknown
- * labels fall back to UTF-8 sanitization; output is always valid UTF-8,
- * malformed input becoming U+FFFD (the json.c maximal-subpart rule).
+ * labels fall back to UTF-8 sanitization (nm_charset_supported tells a
+ * caller when that happened so it can say so); output is always valid
+ * UTF-8, malformed input becoming U+FFFD (the json.c maximal-subpart
+ * rule).
  */
 
 #ifndef NM_CHARSET_H
@@ -51,6 +53,14 @@ void nm_charset_for_body(const char *ct, int is_html, const char *body,
  * labels are UTF-8-sanitized. Returns 0, or -1 on strbuf OOM. */
 int nm_charset_decode(const char *src, size_t len, const char *label,
                       NmStrBuf *out);
+
+/* 1 when nm_charset_decode speaks the label's charset (after the same
+ * lowercase/trim normalization, and 1 for a NULL/empty label — the
+ * utf-8 default), 0 when the decoder would fall back to UTF-8
+ * sanitization. The caller that wants to tell a reader "this page
+ * declared something I cannot read" asks this, so the two answer
+ * together. */
+int nm_charset_supported(const char *label);
 
 #ifdef __cplusplus
 }

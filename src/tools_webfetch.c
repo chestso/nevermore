@@ -175,6 +175,17 @@ static int looks_binary(const char *p, size_t n)
     return p && memchr(p, '\0', n) != NULL;
 }
 
+/* Any byte a charset decoder would act on: a pure-ASCII body decodes
+ * identically under every label, so an unsupported declaration costs
+ * nothing there and earns no note. */
+static int has_high_byte(const char *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)p[i] >= 0x80)
+            return 1;
+    return 0;
+}
+
 /* ---------------------------------------------------------------- */
 /* The synchronous tool body (worker side)                           */
 /* ---------------------------------------------------------------- */
@@ -344,8 +355,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     NmStrBuf decoded = { 0 };
     const char *body_p = res.body.p ? res.body.p : "";
     size_t body_n = res.body.len;
+    char label[32] = "";
     if (body_n > 0) {
-        char label[32];
         nm_charset_for_body(res.content_type, html, body_p, body_n, label,
                             sizeof(label));
         if (nm_charset_decode(body_p, body_n, label, &decoded) != 0) {
@@ -359,6 +370,19 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
 
     NmStrBuf out = { 0 };
     if (body_n > 0) {
+        /* Unsupported charset: the decoder falls back to UTF-8
+         * sanitization, which garbles any page whose bytes are not
+         * UTF-8. Say so — above the untrusted-content notice, so the
+         * note is app-authored metadata, not page text. A pure-ASCII
+         * body decodes identically under every label: no note. */
+        if (label[0] && !nm_charset_supported(label) &&
+            has_high_byte(res.body.p ? res.body.p : "", res.body.len)) {
+            nm_strbuf_puts(&out, "Note: the page declares charset ");
+            nm_strbuf_puts(&out, label);
+            nm_strbuf_puts(&out,
+                           ", which is not supported; decoded as UTF-8 — "
+                           "non-ASCII text may be garbled.\n");
+        }
         nm_strbuf_puts(&out, NOTICE);
         nm_strbuf_puts(&out, "\n\n");
         size_t notice_len = out.len;

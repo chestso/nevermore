@@ -549,6 +549,102 @@ static void test_web_fetch_charset_decode(void)
     }
 }
 
+/* An unsupported charset declaration (Shift_JIS here: the decoder
+ * speaks UTF-8/16, windows-1252 and ASCII only) is named in a note
+ * ABOVE the untrusted-content notice instead of silently UTF-8-sanitizing
+ * the body into mojibake. A body that is already ASCII, or a supported
+ * label, earns no note. */
+static void test_web_fetch_unsupported_charset_note(void)
+{
+    char resp[1024];
+    /* Shift_JIS meta + the two Shift_JIS bytes for "あ" (0x82 0xA0). */
+    static const char sjis_body[] =
+        "<html><head><meta http-equiv=\"content-type\" "
+        "content=\"text/html;charset=Shift_JIS\"></head>"
+        "<body><p>\x82\xA0</p></body></html>";
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", sjis_body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/sjis\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    /* The output: status line, Output:, the note, then the notice. */
+    const char *out = strstr(r.output, "Output:\nNote: the page declares "
+                                       "charset shift_jis, which is not "
+                                       "supported; decoded as UTF-8");
+    ASSERT_NOT_NULL(out);
+    const char *note = out + strlen("Output:\n");
+    ASSERT_TRUE(strncmp(note, "Note:", 5) == 0);
+    const char *notice = strstr(note, "External web content follows.");
+    ASSERT_NOT_NULL(notice);
+    ASSERT_TRUE(notice > note);
+    /* The garbled text still rides through as valid UTF-8. */
+    ASSERT_NOT_NULL(strstr(notice, "\xEF\xBF\xBD"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* Same label, pure ASCII body: nothing was lost, so no note. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=shift_jis",
+              "<p>ascii only</p>");
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/ascii\"}", base);
+    NmToolset *ts2 = nm_toolset_new_defaults();
+    NmToolResult r2 = wf_drive(s2, ts2, args);
+    ASSERT_EQ(r2.status, NM_TOOL_OK);
+    ASSERT_NULL(strstr(r2.output, "Note: the page declares"));
+    ASSERT_TRUE(strncmp(strstr(r2.output, "Output:\n") + 8,
+                        "External web content follows.",
+                        strlen("External web content follows.")) == 0);
+    nm_tool_result_free(&r2);
+    nm_toolset_free(ts2);
+    nm_ts_stop(s2);
+
+    /* A supported label gets no note either. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=utf-8",
+              "<p>caf\xC3\xA9</p>");
+    const NmTsRound rs3[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s3 = wf_start(rs3, 1);
+    ASSERT_NOT_NULL(s3);
+    base_for(nm_ts_port(s3), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/utf8\"}", base);
+    NmToolset *ts3 = nm_toolset_new_defaults();
+    NmToolResult r3 = wf_drive(s3, ts3, args);
+    ASSERT_EQ(r3.status, NM_TOOL_OK);
+    ASSERT_NULL(strstr(r3.output, "Note: the page declares"));
+    ASSERT_NOT_NULL(strstr(r3.output, "caf\xC3\xA9"));
+    nm_tool_result_free(&r3);
+    nm_toolset_free(ts3);
+    nm_ts_stop(s3);
+
+    /* Unsupported label with an EMPTY body: the empty product marker,
+     * never a note with nothing under it. */
+    set_reply(resp, sizeof(resp), 204, "No Content", "text/html; charset=shift_jis",
+              "");
+    const NmTsRound rs4[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s4 = wf_start(rs4, 1);
+    ASSERT_NOT_NULL(s4);
+    base_for(nm_ts_port(s4), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/empty\"}", base);
+    NmToolset *ts4 = nm_toolset_new_defaults();
+    NmToolResult r4 = wf_drive(s4, ts4, args);
+    ASSERT_EQ(r4.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r4.output, "Output: (empty)"));
+    ASSERT_NULL(strstr(r4.output, "Note: the page declares"));
+    nm_tool_result_free(&r4);
+    nm_toolset_free(ts4);
+    nm_ts_stop(s4);
+}
+
 /* Missing Content-Type: a NUL in the head says binary, clean text is
  * taken as text. */
 static void test_web_fetch_missing_content_type(void)
@@ -1161,6 +1257,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_html_happy_path);
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
     RUN_TEST(test_web_fetch_charset_decode);
+    RUN_TEST(test_web_fetch_unsupported_charset_note);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
     RUN_TEST(test_web_fetch_follows_relative_redirect);
