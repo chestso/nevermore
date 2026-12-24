@@ -457,6 +457,39 @@ static void test_html_linkfarm_capture_bounded(void)
     free(s);
 }
 
+/* The tool's result is text a model reads: a heading repeated verbatim
+ * right after itself (a desktop and a mobile banner both carrying the
+ * page title) collapses into one, while the same heading after other
+ * content, a different level, or anything inside a fenced pre block
+ * stays. */
+static void test_html_repeated_heading_collapses(void)
+{
+    char *s = conv("<header><h1>Title</h1></header><h1>Title</h1>"
+                   "<p>Body</p>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "# Title\n\nBody");
+    free(s);
+
+    s = conv("<h2>Same</h2><h2>Same</h2><h2>Same</h2>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "## Same");
+    free(s);
+
+    /* Content in between resets the comparison. */
+    s = conv("<h1>T</h1><p>x</p><h1>T</h1>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "# T\n\nx\n\n# T");
+    free(s);
+
+    /* A different level is a different heading. */
+    s = conv("<h1>T</h1><h2>T</h2>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "# T\n\n## T");
+    free(s);
+
+    /* Fenced pre blocks are verbatim: no collapsing inside them. */
+    s = conv("<pre># a\n# a</pre>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "```\n# a\n# a\n```");
+    free(s);
+}
+
 int main(void)
 {
     printf("test_html_text:\n");
@@ -475,6 +508,7 @@ int main(void)
     RUN_TEST(test_html_max_out_truncates);
     RUN_TEST(test_html_boilerplate_landmarks);
     RUN_TEST(test_html_keep_landmarks);
+    RUN_TEST(test_html_repeated_heading_collapses);
     RUN_TEST(test_html_boilerplate_link_farms);
     RUN_TEST(test_html_linkfarm_capture_bounded);
     TEST_SUMMARY();

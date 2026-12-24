@@ -1014,8 +1014,10 @@ the ledger answers. It lives and dies with the agent.
   256 bytes earns ONE retry with the landmark drop turned off
   (`opts->keep_landmarks`): some sites keep their content in an `<aside>`,
   and the retry keeps the larger product while the link-farm rule still
-  drops a menu-only page. Other text types and JSON/XML pass through
-  verbatim; any other
+  drops a menu-only page. A heading line repeated verbatim right after
+  itself (desktop + mobile banners carrying the same title) collapses
+  into one; a fenced pre block is never touched. Other text types and
+  JSON/XML pass through verbatim; any other
   content type is refused by name instead of dumping binary. Every decoded
   body is normalized to valid UTF-8 first (`charset.c`): a BOM beats the
   Content-Type charset, which beats an HTML `<meta>` declaration (first

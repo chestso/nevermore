@@ -1069,11 +1069,72 @@ static void close_tag(Html *h, const Tag *t)
     }
 }
 
+/* Drop a heading line that is byte-identical to the previous non-blank
+ * line when that one was a heading too: templates that ship a desktop and
+ * a mobile banner emit the same page title twice, and both land at the
+ * top of the text. Blank lines between them do not reset the comparison;
+ * any other content line does, and a fenced pre block is never touched.
+ * Compacts in place and returns the new length. */
+static size_t collapse_repeated_headings(char *p, size_t len)
+{
+    size_t r = 0, w = 0;
+    int in_fence = 0;
+    size_t prev_off = 0, prev_len = 0;
+    while (r < len) {
+        size_t ls = r;
+        while (r < len && p[r] != '\n')
+            r++;
+        size_t le = r;
+        int had_nl = r < len;
+        if (had_nl)
+            r++;
+        size_t ll = le - ls;
+        int blank = 1;
+        for (size_t i = ls; i < le; i++)
+            if (p[i] != ' ' && p[i] != '\t') {
+                blank = 0;
+                break;
+            }
+        int fence = ll >= 3 && p[ls] == '`' && p[ls + 1] == '`' &&
+                    p[ls + 2] == '`';
+        int heading = !blank && !in_fence && !fence && p[ls] == '#';
+        if (heading && prev_len == ll &&
+            memcmp(p + prev_off, p + ls, ll) == 0) {
+            /* Drop the repeated heading, and one of the blank lines that
+             * separated it from the first copy. */
+            if (w >= 2 && p[w - 1] == '\n' && p[w - 2] == '\n')
+                w--;
+            continue;
+        }
+        if (fence)
+            in_fence = !in_fence;
+        if (!blank) {
+            if (heading) {
+                prev_off = w;
+                prev_len = ll;
+            } else {
+                prev_len = 0;
+            }
+        }
+        memmove(p + w, p + ls, ll);
+        w += ll;
+        if (had_nl)
+            p[w++] = '\n';
+    }
+    /* The converter never leaves a trailing newline (block breaks flush
+     * before content); one left here is the separator of a dropped
+     * heading's line. */
+    while (w > 0 && p[w - 1] == '\n')
+        w--;
+    return w;
+}
+
 int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
                  NmStrBuf *out)
 {
     if (!out)
         return 0;
+    size_t out_start = out->len;
     Html h;
     memset(&h, 0, sizeof(h));
     h.in = html;
@@ -1144,6 +1205,12 @@ int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
      * buffered output; an open link farm is still dropped. */
     while (h.ncand > 0)
         cand_end(&h);
+    if (out->p && !out->failed && out->len > out_start) {
+        size_t kept = collapse_repeated_headings(out->p + out_start,
+                                                 out->len - out_start);
+        out->len = out_start + kept;
+        out->p[out->len] = '\0';
+    }
     int truncated = h.truncated;
     nm_strbuf_free(&h.link_url);
     nm_strbuf_free(&h.scratch);
