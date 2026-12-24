@@ -980,8 +980,10 @@ the ledger answers. It lives and dies with the agent.
   non-http(s) schemes refused), with the request body capped at 2 MiB. GET
   only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity.
   The result keeps the canonical shape with an honest status line
-  `Fetched <final-url> (HTTP <status>)` (`NM_TOOL_OK` iff 2xx; a non-2xx still
-  carries its decoded body): the untrusted-content notice, the decoded text,
+  `Fetched <final-url> (HTTP <status>, <media-type>)` — the normalized
+  Content-Type when the response carried one, omitted otherwise
+  (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body): the
+  untrusted-content notice, the decoded text,
   and — through `nm_truncate_tail` — the fetch-something-narrower footer when
   the raw body, the output cap or the converter cut it. The output cap is the
   `web_fetch_max_output` key (default `NM_TOOL_MAX_OUTPUT`, 30000 bytes; the

@@ -369,14 +369,18 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     if (had_out && !body)
         return wf_cleanup_error(&cur, &next, &res, "web_fetch: out of memory");
 
-    size_t slen = strlen(final_url) + 48;
+    size_t slen = strlen(final_url) + strlen(mt) + 48;
     char *status_line = malloc(slen);
     if (!status_line) {
         free(body);
         return wf_cleanup_error(&cur, &next, &res,
                                 "web_fetch: out of memory");
     }
-    snprintf(status_line, slen, "Fetched %s (HTTP %d)", final_url, status);
+    if (mt[0])
+        snprintf(status_line, slen, "Fetched %s (HTTP %d, %s)", final_url,
+                 status, mt);
+    else
+        snprintf(status_line, slen, "Fetched %s (HTTP %d)", final_url, status);
     NmToolResult r = nm_tool_result_head_budget(
         status_line, status >= 200 && status < 300, body, max_out);
     free(status_line);
