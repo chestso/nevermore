@@ -1864,12 +1864,12 @@ static void test_opencode_models_static_fallback_per_tier(void)
      * table is the tier catalog's snapshot, and the snapshot carries
      * it now. */
     ASSERT_EQ(opencode_meta_context(g, gn, "minimax-m3.1-flash"), 1000000);
-    /* The re-probe's new Zen ids: served with full metadata on
-     * 2026-12-05 but missing from the models.dev document — exactly
-     * the drift the tier-first resolution buys, now in the snapshot
-     * too. */
-    ASSERT_EQ(opencode_meta_context(z, zn, "subq-savant-1.4-free"),
-              4194304);
+    /* The 2026-12-24 re-probe: `subq-savant-1.4-free` is retired from
+     * Zen, and Go serves the paid 1.4 and 1.5 ids with full metadata
+     * (the 2026-12-05 Zen-only free id is gone from the snapshot). */
+    ASSERT_EQ(opencode_meta_context(z, zn, "subq-savant-1.4-free"), -2);
+    ASSERT_EQ(opencode_meta_context(g, gn, "subq-savant-1.4"), 4194304);
+    ASSERT_EQ(opencode_meta_context(g, gn, "subq-savant-1.5"), 4194304);
     /* The 2026-12-11 re-probe: `tinsel-alpha-free` is retired and two
      * ids arrived with metadata the document does not carry. */
     ASSERT_EQ(opencode_meta_context(z, zn, "tinsel-alpha-free"), -2);
