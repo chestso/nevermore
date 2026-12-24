@@ -314,12 +314,6 @@ static int headings_only(const char *p, size_t n)
 /* Resumable page text                                               */
 /* ---------------------------------------------------------------- */
 
-/* Ceilings for the two truncation footer spellings (the full footer
- * names the argument; the short one fits a tiny budget). The %zu field
- * is counted at its widest (20 digits). */
-#define NM_WEBFETCH_FOOTER_FULL_MAX  120
-#define NM_WEBFETCH_FOOTER_SHORT_MAX 56
-
 /* The first byte at or after `at` that starts a UTF-8 character. Offsets
  * into valid page text may land inside a multi-byte character; the page
  * starts at the next one. */
@@ -365,6 +359,19 @@ static size_t wf_body_limit_footer(char *buf, size_t cap, int full)
     if (n < 0)
         return 0;
     return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+/* The widest footer of this form (the full footer names the argument, the
+ * short one fits a tiny budget; a source-capped body names the fetch
+ * limit, an output cut names the next offset). Measured from the two
+ * spellings — the %zu printed at its widest, 20 digits — so the budget
+ * reserve cannot drift from the wording. */
+static size_t wf_footer_reserve(int full)
+{
+    char buf[192];
+    size_t trunc = wf_trunc_footer(buf, sizeof(buf), (size_t)-1, full);
+    size_t limit = wf_body_limit_footer(buf, sizeof(buf), full);
+    return trunc > limit ? trunc : limit;
 }
 
 /* The boilerplate-keeping ladder: each rung is the converter's option
@@ -743,11 +750,13 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                  * offering a continuation the wire never carried. */
                 size_t reserve = 0;
                 int full = 0;
-                if (room_full > NM_WEBFETCH_FOOTER_FULL_MAX + 4) {
-                    reserve = NM_WEBFETCH_FOOTER_FULL_MAX;
+                size_t full_need = wf_footer_reserve(1);
+                size_t short_need = wf_footer_reserve(0);
+                if (room_full > full_need) {
+                    reserve = full_need;
                     full = 1;
-                } else if (room_full > NM_WEBFETCH_FOOTER_SHORT_MAX + 4) {
-                    reserve = NM_WEBFETCH_FOOTER_SHORT_MAX;
+                } else if (room_full > short_need) {
+                    reserve = short_need;
                     full = 0;
                 }
                 if (reserve && kept > room_full - reserve)

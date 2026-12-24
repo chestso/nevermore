@@ -141,6 +141,14 @@ static long wf_footer_offset(const char *out)
     return strtol(p + strlen("offset="), NULL, 10);
 }
 
+/* The result body after the tool's head ("…\nOutput:\n"): what
+ * web_fetch_max_output actually bounds. */
+static const char *wf_body(const char *out)
+{
+    const char *p = out ? strstr(out, "\nOutput:\n") : NULL;
+    return p ? p + strlen("\nOutput:\n") : NULL;
+}
+
 /* The page text of one result: after the untrusted-content notice's
  * blank line and before the truncation footer. Heap copy (caller frees). */
 static char *wf_page_part(const char *out)
@@ -1612,6 +1620,57 @@ static void test_web_fetch_output_truncation(void)
     ASSERT_NULL(strstr(r.output, "2 MiB fetch limit"));
     ASSERT_NULL(strstr(r.output, "bytes omitted"));
     ASSERT_TRUE(strlen(r.output) < 30500);
+    /* The body fills the cap: only the reserved footer width (sized for a
+     * 20-digit offset) and the clamp's absence show in the difference. */
+    const char *resbody = wf_body(r.output);
+    ASSERT_NOT_NULL(resbody);
+    ASSERT_TRUE(strlen(resbody) <= 30000);
+    ASSERT_TRUE(strlen(resbody) >= 29970);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+/* The footer's reserve is measured from the footer itself: at a small cap
+ * the kept page slice fills the budget, and the footer's offset names
+ * exactly the page-text bytes that survived. */
+static void test_web_fetch_footer_reserve_is_exact(void)
+{
+    char resp[8192];
+    char text[4096];
+    memset(text, 'y', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", text);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\"}", base);
+
+    wf_set_max_output(512);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_clear_max_output();
+
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "Call web_fetch with offset="));
+    ASSERT_NULL(strstr(r.output, "bytes omitted"));
+    const char *body = wf_body(r.output);
+    ASSERT_NOT_NULL(body);
+    ASSERT_TRUE(strlen(body) <= 512);
+    /* The only slack under the cap is the width difference between the
+     * 20-digit reserve and the 3-digit offset actually printed. */
+    ASSERT_TRUE(strlen(body) >= 512 - 17 - 2);
+    const char *notice = strstr(body, "External web content follows.");
+    ASSERT_NOT_NULL(notice);
+    const char *page = strstr(notice, "\n\n");
+    ASSERT_NOT_NULL(page);
+    page += 2;
+    const char *foot = strstr(page, "\n\n(Content truncated");
+    ASSERT_NOT_NULL(foot);
+    ASSERT_EQ((long)(foot - page), wf_footer_offset(body));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -2063,6 +2122,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_page_without_text);
     RUN_TEST(test_web_fetch_output_truncation);
+    RUN_TEST(test_web_fetch_footer_reserve_is_exact);
     RUN_TEST(test_web_fetch_body_cap_truncates);
     RUN_TEST(test_web_fetch_body_cap_beats_offset);
     RUN_TEST(test_web_fetch_large_response_head_succeeds);
