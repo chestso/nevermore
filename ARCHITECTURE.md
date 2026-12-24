@@ -982,7 +982,9 @@ the ledger answers. It lives and dies with the agent.
   The result keeps the canonical shape with an honest status line
   `Fetched <final-url> (HTTP <status>, <media-type>)` — the normalized
   Content-Type when the response carried one, omitted otherwise
-  (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body): the
+  (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body, and a
+  2xx or non-2xx response with an empty body renders the structural
+  `(empty)` marker while the status line still gives the code): the
   untrusted-content notice, the decoded text,
   and — through `nm_truncate_tail` — the fetch-something-narrower footer when
   the raw body, the output cap or the converter cut it. The output cap is the

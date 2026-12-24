@@ -706,6 +706,32 @@ static void test_web_fetch_http_error_reports_body(void)
     nm_ts_stop(s);
 }
 
+/* A non-2xx with an empty body: still NM_TOOL_ERR, the status line
+ * carries the code and media type, and the structural (empty) marker
+ * stands in for the body. */
+static void test_web_fetch_empty_error_body(void)
+{
+    char resp[256];
+    set_reply(resp, sizeof(resp), 500, "Internal Server Error", "text/html",
+              "");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/boom\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 500, text/html)"));
+    ASSERT_NOT_NULL(strstr(r.output, "(empty)"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_empty_body(void)
 {
     char resp[256];
@@ -1140,6 +1166,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_follows_relative_redirect);
     RUN_TEST(test_web_fetch_redirect_cap);
     RUN_TEST(test_web_fetch_http_error_reports_body);
+    RUN_TEST(test_web_fetch_empty_error_body);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);
