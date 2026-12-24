@@ -3,11 +3,11 @@
  * Driven on the generic process runner (begin/step/source/end), like
  * test_web_search: the hidden worker runs the bounded GET and the pump
  * services its socket alongside the worker's response pipe. Covers the
- * one-argument schema and rendered timeout, request shaping, HTML and
- * text decoding, content-type refusal, redirects (relative resolution
- * and the hop cap), non-2xx reporting, truncation (output and raw body
- * caps), the empty body, argument validation, and both timeout paths.
- * No real network.
+ * schema (url plus optional offset) and rendered timeout, request shaping,
+ * HTML and text decoding, content-type refusal, redirects (relative
+ * resolution and the hop cap), non-2xx reporting, truncation and resumable
+ * paging (output and raw body caps), the empty body, argument validation,
+ * and both timeout paths. No real network.
  */
 
 #ifdef _WIN32
@@ -128,6 +128,42 @@ static void set_reply(char *buf, size_t cap, int status, const char *reason,
                  status, reason, strlen(body), body);
 }
 
+/* The next offset named by the truncation footer, or -1 when the result
+ * was not cut (or carried no offset hint). */
+static long wf_footer_offset(const char *out)
+{
+    const char *cut = out ? strstr(out, "Content truncated") : NULL;
+    if (!cut)
+        return -1;
+    const char *p = strstr(cut, "offset=");
+    if (!p)
+        return -1;
+    return strtol(p + strlen("offset="), NULL, 10);
+}
+
+/* The page text of one result: after the untrusted-content notice's
+ * blank line and before the truncation footer. Heap copy (caller frees). */
+static char *wf_page_part(const char *out)
+{
+    if (!out)
+        return NULL;
+    const char *p = strstr(out, "External web content follows.");
+    if (!p)
+        return NULL;
+    p = strstr(p, "\n\n");
+    if (!p)
+        return NULL;
+    p += 2;
+    const char *end = strstr(p, "\n\n(Content truncated");
+    size_t n = end ? (size_t)(end - p) : strlen(p);
+    char *s = malloc(n + 1);
+    if (!s)
+        return NULL;
+    memcpy(s, p, n);
+    s[n] = '\0';
+    return s;
+}
+
 /* ---------------------------------------------------------------- */
 /* Tests                                                             */
 /* ---------------------------------------------------------------- */
@@ -140,6 +176,7 @@ static void test_web_fetch_schema_and_render(void)
     ASSERT_STR_EQ(t->name, "web_fetch");
     ASSERT_NOT_NULL(t->params_schema);
     ASSERT_NOT_NULL(strstr(t->params_schema, "\"url\""));
+    ASSERT_NOT_NULL(strstr(t->params_schema, "\"offset\""));
     ASSERT_NULL(strstr(t->params_schema, "\"prompt\""));
     ASSERT_NULL(strstr(t->params_schema, "\"max_length\""));
     ASSERT_NOT_NULL(strstr(t->params_schema, "\"required\":[\"url\"]"));
@@ -158,6 +195,7 @@ static void test_web_fetch_schema_and_render(void)
     ASSERT_NOT_NULL(strstr(w.description, "30000 ms (30 s)"));
     ASSERT_NOT_NULL(strstr(w.description, "cannot be set per call"));
     ASSERT_NOT_NULL(strstr(w.description, "Output cap: 30000 bytes"));
+    ASSERT_NOT_NULL(strstr(w.description, "offset"));
 
     wf_set_timeout(2500);
     NmToolWire w2 = { 0 };
@@ -223,9 +261,9 @@ static void test_web_fetch_max_output_small(void)
     wf_clear_max_output();
 
     ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r.output,
-                           "(Content truncated. Fetch a more specific URL "
-                           "or section for the full text.)"));
+    ASSERT_NOT_NULL(strstr(r.output, "Content truncated"));
+    ASSERT_NOT_NULL(strstr(r.output, "Call web_fetch with offset="));
+    ASSERT_TRUE(wf_footer_offset(r.output) > 0);
     ASSERT_TRUE(strlen(r.output) < 600);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -963,6 +1001,325 @@ static void test_web_fetch_unknown_status_has_no_reason(void)
     nm_ts_stop(s);
 }
 
+static void test_web_fetch_offset_args(void)
+{
+    NmToolset *ts = nm_toolset_new_defaults();
+    const char *bad[] = {
+        "{\"url\":\"http://x/y\",\"offset\":-1}",
+        "{\"url\":\"http://x/y\",\"offset\":0.5}",
+        "{\"url\":\"http://x/y\",\"offset\":\"10\"}",
+        "{\"url\":\"http://x/y\",\"offset\":4194305}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        NmToolResult r = nm_toolset_execute(ts, "web_fetch", bad[i], NULL);
+        ASSERT_EQ(r.status, NM_TOOL_ERR);
+        ASSERT_NOT_NULL(strstr(r.output, "invalid offset"));
+        nm_tool_result_free(&r);
+    }
+    nm_toolset_free(ts);
+}
+
+/* Page through a UTF-8 body with the footer's offset; the stitched pages
+ * must reconstruct the whole text, with no character split and no gap
+ * or overlap at the page boundary. */
+static void test_web_fetch_offset_text_paging(void)
+{
+    char body[4096];
+    size_t bl = 0;
+    const char *unit = "h\xC3\xA9llo w\xC3\xB6rld ";
+    for (int i = 0; i < 200; i++) {
+        size_t ul = strlen(unit);
+        memcpy(body + bl, unit, ul);
+        bl += ul;
+    }
+    body[bl] = '\0';
+
+    static char resp[8192];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char joined[4096];
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char args[192];
+        snprintf(args, sizeof(args), "{\"url\":\"%s/text\",\"offset\":%zu}",
+                 base, off);
+        wf_set_max_output(512);
+        NmToolset *ts = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts, args);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(pl > 0);
+        ASSERT_TRUE(pl <= 512);
+        ASSERT_TRUE(jl + pl < sizeof(joined));
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        long next = wf_footer_offset(r.output);
+        if (next >= 0) {
+            ASSERT_TRUE((size_t)next > off);
+            ASSERT_EQ((size_t)next, off + pl);
+        }
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 40);
+    }
+    ASSERT_TRUE(pages > 1);
+    ASSERT_EQ(jl, bl);
+    ASSERT_TRUE(strcmp(joined, body) == 0);
+    nm_ts_stop(s);
+}
+
+/* The same stitch over HTML: the resumed fetch re-renders the document
+ * and slices the converted text, so the pages match a single fetch at a
+ * raised cap byte for byte. */
+static void test_web_fetch_offset_html_paging(void)
+{
+    static char body[8192];
+    size_t bl = 0;
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                           "<html><body><h1>Title</h1>");
+    for (int i = 0; i < 40; i++)
+        bl += (size_t)snprintf(
+            body + bl, sizeof(body) - bl,
+            "<p>Paragraph %d with a <a href=\"/docs/%d\">link</a> and "
+            "some prose.</p>",
+            i, i);
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl, "</body></html>");
+
+    static char resp[16384];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/page\"}", base);
+    wf_set_max_output(60000);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult whole = wf_drive(s, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(whole.status, NM_TOOL_OK);
+    char *expected = wf_page_part(whole.output);
+    ASSERT_NOT_NULL(expected);
+    size_t el = strlen(expected);
+    ASSERT_TRUE(el > 1000);
+    nm_tool_result_free(&whole);
+    nm_toolset_free(ts);
+
+    char *joined = malloc(el + 1);
+    ASSERT_NOT_NULL(joined);
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char pargs[192];
+        snprintf(pargs, sizeof(pargs),
+                 "{\"url\":\"%s/page\",\"offset\":%zu}", base, off);
+        wf_set_max_output(512);
+        NmToolset *ts2 = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts2, pargs);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(jl + pl <= el);
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        long next = wf_footer_offset(r.output);
+        if (next >= 0)
+            ASSERT_EQ((size_t)next, off + pl);
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts2);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 60);
+    }
+    joined[jl] = '\0';
+    ASSERT_TRUE(pages > 1);
+    ASSERT_EQ(jl, el);
+    ASSERT_TRUE(strcmp(joined, expected) == 0);
+    free(joined);
+    free(expected);
+    nm_ts_stop(s);
+}
+
+/* A page whose visible text lives in a dropped landmark keeps the same
+ * render on resumed pages (the retry is decided the same way), so page 2
+ * continues the aside text instead of reporting past-end. */
+static void test_web_fetch_offset_landmark_paging(void)
+{
+    static char body[4096];
+    size_t bl = 0;
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                           "<html><body><h1>Hidden</h1><aside><p>");
+    for (int i = 0; i < 40; i++)
+        bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                               "aside prose sentence %d. ", i);
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                           "</p></aside></body></html>");
+
+    static char resp[8192];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/aside\"}", base);
+    wf_set_max_output(60000);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult whole = wf_drive(s, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(whole.status, NM_TOOL_OK);
+    char *expected = wf_page_part(whole.output);
+    ASSERT_NOT_NULL(expected);
+    size_t el = strlen(expected);
+    ASSERT_NOT_NULL(strstr(expected, "aside prose sentence"));
+    nm_tool_result_free(&whole);
+    nm_toolset_free(ts);
+
+    char joined[4096];
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char pargs[192];
+        snprintf(pargs, sizeof(pargs),
+                 "{\"url\":\"%s/aside\",\"offset\":%zu}", base, off);
+        wf_set_max_output(512);
+        NmToolset *ts2 = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts2, pargs);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(pl > 0);
+        ASSERT_TRUE(jl + pl < sizeof(joined));
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        long next = wf_footer_offset(r.output);
+        if (next >= 0)
+            ASSERT_EQ((size_t)next, off + pl);
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts2);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 40);
+    }
+    ASSERT_EQ(jl, el);
+    ASSERT_TRUE(strcmp(joined, expected) == 0);
+    nm_ts_stop(s);
+}
+
+static void test_web_fetch_offset_past_end(void)
+{
+    char resp[512];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", "hello world");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":11}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output,
+                           "web_fetch: offset 11 is past the end of the "
+                           "page text (11 bytes)."));
+    ASSERT_NULL(strstr(r.output, "External web content follows."));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":6}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    char *part = wf_page_part(r.output);
+    ASSERT_NOT_NULL(part);
+    ASSERT_TRUE(strcmp(part, "world") == 0);
+    ASSERT_TRUE(wf_footer_offset(r.output) < 0);
+    free(part);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* An offset that lands inside a multi-byte character rounds forward
+     * to the next character and never emits a lone continuation byte. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain",
+              "h\xC3\xA9llo w\xC3\xB6rld");
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/u\",\"offset\":2}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s2, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    part = wf_page_part(r.output);
+    ASSERT_NOT_NULL(part);
+    ASSERT_TRUE(strcmp(part, "llo w\xC3\xB6rld") == 0);
+    free(part);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s2);
+}
+
+/* Absent offset and offset 0 produce byte-identical results. */
+static void test_web_fetch_offset_zero_is_unchanged(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<p>same page</p>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult a = wf_drive(s, ts, args);
+    ASSERT_EQ(a.status, NM_TOOL_OK);
+    nm_toolset_free(ts);
+
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\",\"offset\":0}", base);
+    ts = nm_toolset_new_defaults();
+    NmToolResult b = wf_drive(s, ts, args);
+    ASSERT_EQ(b.status, NM_TOOL_OK);
+    ASSERT_TRUE(strcmp(a.output, b.output) == 0);
+    nm_tool_result_free(&a);
+    nm_tool_result_free(&b);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_empty_body(void)
 {
     char resp[256];
@@ -1002,9 +1359,9 @@ static void test_web_fetch_output_truncation(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r.output,
-                           "(Content truncated. Fetch a more specific URL "
-                           "or section for the full text.)"));
+    ASSERT_NOT_NULL(strstr(r.output, "Content truncated"));
+    ASSERT_NOT_NULL(strstr(r.output, "Call web_fetch with offset="));
+    ASSERT_TRUE(wf_footer_offset(r.output) > 0);
     ASSERT_NULL(strstr(r.output, "bytes omitted"));
     ASSERT_TRUE(strlen(r.output) < 30500);
     nm_tool_result_free(&r);
@@ -1403,6 +1760,12 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_http_error_reports_body);
     RUN_TEST(test_web_fetch_empty_error_body);
     RUN_TEST(test_web_fetch_unknown_status_has_no_reason);
+    RUN_TEST(test_web_fetch_offset_args);
+    RUN_TEST(test_web_fetch_offset_text_paging);
+    RUN_TEST(test_web_fetch_offset_html_paging);
+    RUN_TEST(test_web_fetch_offset_landmark_paging);
+    RUN_TEST(test_web_fetch_offset_past_end);
+    RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);

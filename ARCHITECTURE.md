@@ -937,8 +937,9 @@ the ledger answers. It lives and dies with the agent.
   partition, so `load_skill`, registered later, still precedes them).
 - **Output clamps are per family.** One-shot tools (file tools, web_search,
   `web_fetch`, `run_command`) use `nm_clamp_output` (head-only; `read_file`'s
-  carries a resumable offset, `web_fetch`'s a fetch-something-narrower
-  footer) — `nm_clamp_output_max` is the same clamp at a caller-chosen budget,
+  carries a resumable offset, `web_fetch`'s names the next offset to
+  continue from or a narrower URL) — `nm_clamp_output_max` is the same clamp
+  at a caller-chosen budget,
   which only `web_fetch` passes (its `web_fetch_max_output` key) through
   `nm_tool_result_head_budget`. Job tools use `nm_clamp_job_output` (70/30
   head/tail, since a build log's failures live at the tail). Both flow through
@@ -975,10 +976,21 @@ the ledger answers. It lives and dies with the agent.
   answer and never latches** (latching on a 4xx once turned one long query
   into "unreachable" for every later call).
 - **`web_fetch`** (`tools_webfetch.c`) fetches one HTTP(S) URL from the hidden
-  worker over the same bounded GET. Its model-facing schema is the one-argument
-  trained web-fetch shape — a required `url` string, nothing else: the deadline
-  and the output cap are deployment policy, never model arguments, and unknown
-  extra keys are ignored. One `web_fetch_timeout` deadline covers the whole
+  worker over the same bounded GET. Its model-facing schema is the trained
+  web-fetch shape — a required `url` string plus the optional resumable
+  `offset` byte position into the page text: the deadline and the output cap
+  are deployment policy, never model arguments, and unknown extra keys are
+  ignored. An offset is a byte offset into the page text (the decoded body or
+  the converted HTML text, never counting the charset note, the
+  untrusted-content notice or the footer), is valid UTF-8, rounds forward to
+  a character boundary when it lands inside a character, and is capped at
+  `NM_WEBFETCH_MAX_OFFSET` (4 MiB) because the converter renders the prefix
+  through `offset + room`. A resumed page re-emits the note and notice, so
+  every page is framed as untrusted. When the page text at the offset is
+  empty the result says `web_fetch: offset <N> is past the end of the page
+  text (<M> bytes).` in the tool's own voice (no notice: no page text shown);
+  offset 0 on an empty body stays the structural `(empty)` marker. One
+  `web_fetch_timeout` deadline covers the whole
   call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
   by the pure `url.c` resolver — absolute, scheme-relative, root-relative,
   path-relative; dot segments removed, fragment dropped, credentials and
@@ -993,9 +1005,14 @@ the ledger answers. It lives and dies with the agent.
   (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body, and a
   2xx or non-2xx response with an empty body renders the structural
   `(empty)` marker while the status line still gives the code): the
-  untrusted-content notice, the decoded text,
-  and — through `nm_truncate_tail` — the fetch-something-narrower footer when
-  the raw body, the output cap or the converter cut it. The output cap is the
+  untrusted-content notice, the decoded text, and a truncation footer naming
+  the next offset (`Call web_fetch with offset=<next> to continue, or fetch
+  a more specific URL.`) when more page text exists; the next offset is
+  computed from the page bytes that actually fit, so consecutive pages stitch
+  with no gap or overlap, and a tiny output budget falls back to a short
+  footer (`(Content truncated; offset=<next>)`). The raw body cap keeps the
+  narrower-URL footer (those bytes were never fetched, so no offset can
+  reach them). The output cap is the
   `web_fetch_max_output` key (default `NM_TOOL_MAX_OUTPUT`, 30000 bytes; the
   tool clamps the effective value to `NM_WEBFETCH_MAX_OUTPUT_CEILING`, 256
   KiB, well under the protocol's 1 MiB cap) and the tool finishes through
@@ -1017,7 +1034,10 @@ the ledger answers. It lives and dies with the agent.
   256 bytes earns ONE retry with the landmark drop turned off
   (`opts->keep_landmarks`): some sites keep their content in an `<aside>`,
   and the retry keeps the larger product while the link-farm rule still
-  drops a menu-only page. A heading line repeated verbatim right after
+  drops a menu-only page. The retry is decided the same way at every offset
+  (the converter renders the prefix through `offset + room`), so a resumed
+  page of landmark-only content finds its text instead of reporting
+  past-end. A heading line repeated verbatim right after
   itself (desktop + mobile banners carrying the same title) collapses
   into one; a fenced pre block is never touched. Other text types and
   JSON/XML pass through verbatim; any other

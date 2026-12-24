@@ -322,8 +322,8 @@ variable says so with an `_MS` suffix.
   loopback, LAN, link-local or other non-public addresses; off refuses them on
   every redirect hop (`web_search` and the providers are unaffected)
 - `web_fetch_max_output` (default 30000 bytes, effective ceiling 262144): the
-  body budget of one `web_fetch` result; a cut still ends with the
-  fetch-something-narrower footer
+  body budget of one `web_fetch` result; a cut ends with a footer naming the
+  next `offset` to continue from (or a narrower URL)
 - `reasoning_echo`, `signature_echo` (default `all`): what reasoning data is
   sent back to the provider: `off`, `tools` or `all` (see below)
 - `login_shell` (default off): let `exec_command` run a login shell that sources

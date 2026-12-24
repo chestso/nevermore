@@ -285,8 +285,9 @@ char *nm_tool_plan(const char *name, const char *args_json);
  * literal scan, no regex, over a directory tree or a single file;
  * run_command(cmd) — portable spawn (posix_spawn / CreateProcessW);
  * web_search(query) — a local SearXNG instance over HTTP (a blocking
- * worker, see tools_websearch.c); web_fetch(url) — one HTTP(S) URL
- * decoded to readable text (a worker over the shared bounded GET, see
+ * worker, see tools_websearch.c); web_fetch(url, offset?) — one HTTP(S)
+ * URL decoded to readable text, with an optional resumable byte offset
+ * into the page text (a worker over the shared bounded GET, see
  * tools_webfetch.c) */
 NmToolset *nm_toolset_new_defaults(void);
 
@@ -352,6 +353,13 @@ int nm_tool_web_search_timeout_ms(void);
  * the runtime ceiling (well below the tool protocol's 1 MiB cap). */
 #define NM_WEBFETCH_DEFAULT_MAX_OUTPUT NM_TOOL_MAX_OUTPUT
 #define NM_WEBFETCH_MAX_OUTPUT_CEILING (256u * 1024u)
+
+/* web_fetch's resumable `offset` ceiling: the highest byte offset into
+ * the page text a call may ask for. The HTML converter renders the
+ * prefix through offset + room, so this bounds the memory that render
+ * holds; the source body is already capped at 2 MiB, and 4 MiB is a
+ * generous ceiling over its converted text. */
+#define NM_WEBFETCH_MAX_OFFSET (4u * 1024u * 1024u)
 
 /* The effective deadline in ms, resolved from the store's
  * `web_fetch_timeout` key at the point of use: the built-in default

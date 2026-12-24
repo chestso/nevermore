@@ -1,13 +1,14 @@
 /* tools_webfetch.c - web_fetch: fetch one HTTP(S) URL as readable text.
  *
- * The model-facing schema is the one trained web-fetch tool shape: a
- * single required `url` string, no limits in the arguments (the request
- * deadline and the output cap are deployment config, never model knobs).
- * The result follows the same convention: a "Fetched <url> (HTTP <n>
- * <reason>)" status line (the reason from a static canonical table,
- * omitted when the code is unknown), an untrusted-content notice, the
- * decoded text, and a fetch-something-narrower footer when the body was
- * cut.
+ * The model-facing schema is the one trained web-fetch tool shape — a
+ * required `url` string, plus the optional `offset` byte position into
+ * the page text (the resumable counterpart of read_file's offset), no
+ * limits in the arguments (the request deadline and the output cap are
+ * deployment config, never model knobs). The result follows the same
+ * convention: a "Fetched <url> (HTTP <n> <reason>)" status line (the
+ * reason from a static canonical table, omitted when the code is
+ * unknown), an untrusted-content notice, the decoded text, and a
+ * truncation footer naming the next offset when more page text exists.
  *
  * Process-backed (the event-driven principle): the request runs in the
  * hidden tool worker (tool_worker.c) over the shared bounded GET
@@ -309,6 +310,125 @@ static int headings_only(const char *p, size_t n)
 }
 
 /* ---------------------------------------------------------------- */
+/* Resumable page text                                               */
+/* ---------------------------------------------------------------- */
+
+/* Ceilings for the two truncation footer spellings (the full footer
+ * names the argument; the short one fits a tiny budget). The %zu field
+ * is counted at its widest (20 digits). */
+#define NM_WEBFETCH_FOOTER_FULL_MAX  120
+#define NM_WEBFETCH_FOOTER_SHORT_MAX 56
+
+/* The first byte at or after `at` that starts a UTF-8 character. Offsets
+ * into valid page text may land inside a multi-byte character; the page
+ * starts at the next one. */
+static size_t utf8_align_forward(const char *p, size_t n, size_t at)
+{
+    if (at > n)
+        at = n;
+    while (at < n && ((unsigned char)p[at] & 0xC0) == 0x80)
+        at++;
+    return at;
+}
+
+/* The truncation footer naming the offset that continues the page.
+ * The full spelling is the normal one; the short one is for a budget
+ * too small to hold it. */
+static size_t wf_trunc_footer(char *buf, size_t cap, size_t next, int full)
+{
+    int n;
+    if (full)
+        n = snprintf(buf, cap,
+                     "\n\n(Content truncated. Call web_fetch with offset=%zu "
+                     "to continue, or fetch a more specific URL.)",
+                     next);
+    else
+        n = snprintf(buf, cap, "\n\n(Content truncated; offset=%zu)", next);
+    if (n < 0)
+        return 0;
+    return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+/* The page text at `offset`, at most `room` bytes of it, in `out`.
+ * `html` selects the converter path; for HTML the converter renders the
+ * prefix through offset + room and the slice is taken from that text
+ * (so a resumed page re-runs the whole document, the only way the
+ * one-pass converter can know what the offset means). Sets *more when
+ * page text remains past the returned slice, *past when offset is at or
+ * beyond the end of the page text (with *total filled), and returns 0 or
+ * -1 on OOM. */
+static int wf_page_text(const char *body, size_t body_n, int html,
+                        const char *base_url, size_t offset, size_t room,
+                        NmStrBuf *out, int *more, int *past, size_t *total)
+{
+    *more = 0;
+    *past = 0;
+    *total = 0;
+    if (html) {
+        NmStrBuf text = { 0 };
+        /* The offset ceiling (NM_WEBFETCH_MAX_OFFSET) and the output
+         * ceiling bound this sum well inside size_t. */
+        size_t cap = offset + room;
+        NmHtmlTextOpts ho = { .base_url = base_url, .max_out = cap };
+        int cut = nm_html_text(body, body_n, &ho, &text);
+        /* The landmark retry is a page-shape heuristic and runs at every
+         * offset (with the same cap-sized prefix): a page whose visible
+         * text lived in dropped landmark markup must render the same way
+         * on a resumed page, or page 2 would find nothing. */
+        if (!cut && text.len < NM_WEBFETCH_LANDMARK_MIN &&
+            headings_only(text.p, text.len)) {
+            NmStrBuf alt = { 0 };
+            NmHtmlTextOpts ho2 = { .base_url = base_url,
+                                   .max_out = cap,
+                                   .keep_landmarks = 1 };
+            int cut2 = nm_html_text(body, body_n, &ho2, &alt);
+            if (nm_strbuf_ok(&alt) && alt.len > text.len) {
+                nm_strbuf_free(&text);
+                text = alt;
+                memset(&alt, 0, sizeof(alt));
+                cut = cut2;
+            }
+            nm_strbuf_free(&alt);
+        }
+        if (!nm_strbuf_ok(&text)) {
+            nm_strbuf_free(&text);
+            return -1;
+        }
+        const char *tp = text.p ? text.p : "";
+        size_t tn = text.len;
+        size_t start = utf8_align_forward(tp, tn, offset);
+        if (offset > 0 && !cut && start >= tn) {
+            *past = 1;
+            *total = tn;
+            nm_strbuf_free(&text);
+            return 0;
+        }
+        size_t avail = tn - start;
+        size_t n = avail < room ? avail : room;
+        n = nm_utf8_clamp_len(tp + start, avail, n);
+        if (n > 0)
+            nm_strbuf_add(out, tp + start, n);
+        *more = (start + n < tn) || cut;
+        int ok = nm_strbuf_ok(out);
+        nm_strbuf_free(&text);
+        return ok ? 0 : -1;
+    }
+    size_t start = utf8_align_forward(body, body_n, offset);
+    if (offset > 0 && start >= body_n) {
+        *past = 1;
+        *total = body_n;
+        return 0;
+    }
+    size_t avail = body_n - start;
+    size_t n = avail < room ? avail : room;
+    n = nm_utf8_clamp_len(body + start, avail, n);
+    if (n > 0)
+        nm_strbuf_add(out, body + start, n);
+    *more = start + n < body_n;
+    return nm_strbuf_ok(out) ? 0 : -1;
+}
+
+/* ---------------------------------------------------------------- */
 /* The synchronous tool body (worker side)                           */
 /* ---------------------------------------------------------------- */
 
@@ -338,6 +458,28 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     if (!url || !*url) {
         nm_json_free(args);
         return nm_tool_result_error("web_fetch: missing url");
+    }
+    size_t offset = 0;
+    const NmJson *jo = nm_json_get(args, "offset");
+    if (jo) {
+        int ok = 0;
+        if (nm_json_type(jo) == NM_JSON_NUMBER) {
+            double d = nm_json_num(jo);
+            if (d >= 0.0 && d <= (double)NM_WEBFETCH_MAX_OFFSET &&
+                d == (double)(size_t)d) {
+                offset = (size_t)d;
+                ok = 1;
+            }
+        }
+        if (!ok) {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "web_fetch: invalid offset: must be a non-negative "
+                     "integer within %zu",
+                     (size_t)NM_WEBFETCH_MAX_OFFSET);
+            nm_json_free(args);
+            return nm_tool_result_error(msg);
+        }
     }
 
     NmStrBuf cur = { 0 };
@@ -374,7 +516,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     };
 
     int redirects = 0;
-    int truncated = 0;
+    int source_cut = 0;
     for (;;) {
         int rem = nm_until_ms(deadline);
         if (rem <= 0) {
@@ -412,7 +554,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             return wf_cleanup_error(&cur, &next, &res, msg);
         }
         if (res.body_truncated)
-            truncated = 1;
+            source_cut = 1;
 
         int st = res.status;
         int is_redirect = st == 301 || st == 302 || st == 303 || st == 307 ||
@@ -491,6 +633,9 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     }
 
     NmStrBuf out = { 0 };
+    NmStrBuf page = { 0 };
+    int more = 0;
+    int past = 0;
     if (body_n > 0) {
         /* Unsupported charset: the decoder falls back to UTF-8
          * sanitization, which garbles any page whose bytes are not
@@ -507,74 +652,78 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         }
         nm_strbuf_puts(&out, NOTICE);
         nm_strbuf_puts(&out, "\n\n");
-        size_t notice_len = out.len;
-        if (html) {
-            size_t room = max_out > out.len ? max_out - out.len : 1;
-            NmStrBuf text = { 0 };
-            NmHtmlTextOpts ho = { .base_url = final_url, .max_out = room };
-            if (nm_html_text(body_p, body_n, &ho, &text))
-                truncated = 1;
-            /* A page whose whole visible text sat inside dropped landmark
-             * markup (a content table in an <aside>, say) converts to
-             * nothing or to bare headings. Retry once with the landmarks
-             * kept and take that product when it found more; a page with
-             * real prose is not retried, and the link-farm heuristic still
-             * drops a menu-only page, so boilerplate stays dropped
-             * wherever there is content to keep. */
-            if (!truncated && text.len < NM_WEBFETCH_LANDMARK_MIN &&
-                headings_only(text.p, text.len)) {
-                NmStrBuf alt = { 0 };
-                NmHtmlTextOpts ho2 = { .base_url = final_url,
-                                       .max_out = room,
-                                       .keep_landmarks = 1 };
-                int cut2 = nm_html_text(body_p, body_n, &ho2, &alt);
-                if (nm_strbuf_ok(&alt) && alt.len > text.len) {
-                    nm_strbuf_free(&text);
-                    text = alt;
-                    memset(&alt, 0, sizeof(alt));
-                    if (cut2)
-                        truncated = 1;
-                }
-                nm_strbuf_free(&alt);
-            }
-            if (!nm_strbuf_ok(&text)) {
-                nm_strbuf_free(&text);
-                nm_strbuf_free(&out);
-                nm_strbuf_free(&decoded);
-                return wf_cleanup_error(&cur, &next, &res,
-                                        "web_fetch: out of memory");
-            }
-            if (text.p)
-                nm_strbuf_add(&out, text.p, text.len);
-            nm_strbuf_free(&text);
-        } else {
-            size_t n = body_n;
-            if (out.len >= max_out) {
-                truncated = 1;
-                n = 0;
-            } else if (n > max_out - out.len) {
-                n = max_out - out.len;
-                truncated = 1;
-            }
-            nm_strbuf_add(&out, body_p, n);
+        size_t prefix_len = out.len;
+        size_t room_full = max_out > prefix_len ? max_out - prefix_len : 0;
+        size_t total = 0;
+        if (wf_page_text(body_p, body_n, html, final_url, offset, room_full,
+                         &page, &more, &past, &total) != 0) {
+            nm_strbuf_free(&page);
+            nm_strbuf_free(&out);
+            nm_strbuf_free(&decoded);
+            return wf_cleanup_error(&cur, &next, &res,
+                                    "web_fetch: out of memory");
         }
+        if (past) {
+            /* No page text at this offset: say so in the tool's own
+             * voice (no notice, because no page text is shown). */
+            nm_strbuf_reset(&out);
+            char line[192];
+            snprintf(line, sizeof(line),
+                     "web_fetch: offset %zu is past the end of the page text "
+                     "(%zu bytes).",
+                     offset, total);
+            nm_strbuf_puts(&out, line);
+        } else if (page.len == 0) {
+            /* Nothing but the prefix: the structural empty product. */
+            nm_strbuf_reset(&out);
+        } else {
+            size_t kept = page.len;
+            char marker[160];
+            size_t marker_len = 0;
+            if (more) {
+                /* Reserve the footer's room before taking the slice so
+                 * the next offset is computed from the bytes that
+                 * actually fit, and the footer itself still fits. */
+                size_t reserve = 0;
+                int full = 0;
+                if (room_full > NM_WEBFETCH_FOOTER_FULL_MAX + 4) {
+                    reserve = NM_WEBFETCH_FOOTER_FULL_MAX;
+                    full = 1;
+                } else if (room_full > NM_WEBFETCH_FOOTER_SHORT_MAX + 4) {
+                    reserve = NM_WEBFETCH_FOOTER_SHORT_MAX;
+                    full = 0;
+                }
+                if (reserve && kept > room_full - reserve)
+                    kept = nm_utf8_clamp_len(page.p, kept,
+                                             room_full - reserve);
+                if (reserve)
+                    marker_len = wf_trunc_footer(marker, sizeof(marker),
+                                                 offset + kept, full);
+            }
+            if (kept > 0)
+                nm_strbuf_add(&out, page.p, kept);
+            if (marker_len > 0)
+                nm_strbuf_add(&out, marker, marker_len);
+        }
+        nm_strbuf_free(&page);
         if (!nm_strbuf_ok(&out)) {
             nm_strbuf_free(&out);
             nm_strbuf_free(&decoded);
             return wf_cleanup_error(&cur, &next, &res,
                                     "web_fetch: out of memory");
         }
-        if (out.len == notice_len) /* nothing but the notice: empty product */
-            nm_strbuf_reset(&out);
     }
     nm_strbuf_free(&decoded);
 
     char *body = NULL;
     int had_out = out.len > 0;
     if (had_out) {
-        int cut = truncated || out.len > max_out;
-        body = cut ? nm_truncate_tail(out.p, max_out, TRUNCATION_FOOTER)
-                   : strdup(out.p);
+        if (source_cut && !more && !past)
+            body = nm_truncate_tail(out.p, max_out, TRUNCATION_FOOTER);
+        else if (out.len > max_out)
+            body = nm_clamp_output_max(out.p, max_out);
+        else
+            body = strdup(out.p);
     }
     nm_strbuf_free(&out);
     if (had_out && !body)
@@ -614,11 +763,15 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
 /* Vtable                                                            */
 /* ---------------------------------------------------------------- */
 
-/* The trained web-fetch shape: one required `url`, nothing else. */
+/* The trained web-fetch shape: one required `url`, plus the optional
+ * resumable `offset` into the page text the truncation footer names. */
 static const char web_fetch_schema[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"url\":{\"type\":\"string\",\"description\":\"The HTTP(S) URL to "
-    "fetch.\"}},"
+    "fetch.\"},"
+    "\"offset\":{\"type\":\"integer\",\"description\":\"Byte offset into "
+    "the page text to start from (default 0). Use the offset in the "
+    "truncation footer to continue a long page.\"}},"
     "\"required\":[\"url\"]}";
 
 /* The wire description from live config: the total request deadline the
@@ -629,7 +782,9 @@ static void wf_render(const NmTool *tool, NmToolWire *out)
     nm_tool_fmt_ms(dur, sizeof(dur), nm_tool_web_fetch_timeout_ms());
     snprintf(out->description, sizeof(out->description),
              "%s Per-request timeout: %s, a total deadline for the whole "
-             "request that cannot be set per call. Output cap: %zu bytes.",
+             "request that cannot be set per call. Output cap: %zu bytes. "
+             "Truncated output names the byte offset to continue from via "
+             "the optional offset argument.",
              tool->description, dur, nm_tool_web_fetch_max_output());
 }
 
