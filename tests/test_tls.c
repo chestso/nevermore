@@ -234,9 +234,14 @@ static void test_tls_rejects_untrusted_cert(void)
 
     NmConnectInfo ci = { 0 };
     NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
-    /* Self-signed: the system trust store must reject it. */
+    /* Self-signed: the system trust store must reject it, and the detail
+     * names the reason (the library's own canonical string), not its
+     * generic "certificate verify failed". */
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
+    ASSERT_NOT_NULL(strstr(ci.detail, "certificate verification failed"));
+    ASSERT_NOT_NULL(strstr(ci.detail, "self-signed"));
+    ASSERT_NULL(strstr(ci.detail, "certificate verify failed"));
     pthread_join(th, NULL);
     tls_server_stop();
 }
@@ -400,9 +405,14 @@ static void test_tls_rejects_untrusted_cert(void)
 
     NmConnectInfo ci = { 0 };
     NmConnection *c = test_conn_connect("localhost", tls_port, NM_TRANSPORT_TLS, &ci);
-    /* Self-signed: the system trust store must reject it. */
+    /* Self-signed: the system trust store must reject it, and the detail
+     * names the reason from the verification flags, not mbedtls's generic
+     * "X509 - Certificate verification failed" text. */
     ASSERT_NULL(c);
     ASSERT_EQ(ci.status, NM_TRANSPORT_ERR_TLS);
+    ASSERT_NOT_NULL(strstr(ci.detail, "certificate verification failed"));
+    ASSERT_NOT_NULL(strstr(ci.detail, "not trusted"));
+    ASSERT_NULL(strstr(ci.detail, "X509 - Certificate"));
     pthread_join(th, NULL);
     tls_server_stop();
 }

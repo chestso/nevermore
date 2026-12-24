@@ -534,6 +534,14 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   socket event. Schannel has no would-block status, so its step is an explicit
   state machine; its SSPI token is owned by the connection's context and freed
   exactly once.
+- **A certificate refusal names its reason.** When the handshake fails on
+  certificate verification the backend reports `certificate verification
+  failed: <reason>`, not the library's generic text: mbedTLS maps its
+  verification flags (expired, not yet valid, hostname mismatch, not trusted
+  — self-signed or unknown issuer — revoked, revocation check failed; expired
+  ahead of not-trusted), OpenSSL uses `X509_verify_cert_error_string` of
+  `SSL_get_verify_result`; Schannel and Secure Transport keep their own
+  wording (no live probe there yet).
 - **A write backend reports progress, not a binary verdict.** A partial send
   returns the bytes accepted, and only would-block with nothing accepted is `-1`
   / `NM_WRITE_WOULD_BLOCK`. Answering "nothing written" for a partly sent buffer

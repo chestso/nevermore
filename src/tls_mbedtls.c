@@ -60,6 +60,42 @@ static const char *mb_errstr(int ret)
     return buf;
 }
 
+/* The verification verdict outranks mbedtls's one generic
+ * "X509 - Certificate verification failed" text: the flag names the cause
+ * a reader can act on. First match wins, expired ahead of not-trusted so
+ * an expired self-signed certificate reads as expired. */
+static const char *mb_verify_reason(uint32_t flags)
+{
+    if (flags & MBEDTLS_X509_BADCERT_EXPIRED)
+        return "certificate has expired";
+    if (flags & MBEDTLS_X509_BADCERT_FUTURE)
+        return "certificate is not yet valid";
+    if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH)
+        return "certificate hostname mismatch";
+    if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
+        return "certificate not trusted (self-signed or unknown issuer)";
+    if (flags & MBEDTLS_X509_BADCERT_REVOKED)
+        return "certificate revoked";
+    if (flags & (MBEDTLS_X509_BADCRL_NOT_TRUSTED |
+                 MBEDTLS_X509_BADCRL_EXPIRED | MBEDTLS_X509_BADCRL_FUTURE))
+        return "certificate revocation check failed";
+    return "certificate verification failed";
+}
+
+/* The handshake failure text: a certificate verification verdict is
+ * named by its reason, everything else by the library's message. */
+static const char *mb_step_errstr(mbedtls_ssl_context *ssl, int ret)
+{
+    uint32_t vf = mbedtls_ssl_get_verify_result(ssl);
+    if (vf != 0) {
+        static char buf[MB_MAX_ERR];
+        snprintf(buf, sizeof(buf), "certificate verification failed: %s",
+                 mb_verify_reason(vf));
+        return buf;
+    }
+    return mb_errstr(ret);
+}
+
 static int mb_init_once(void)
 {
     if (g_ready)
@@ -209,7 +245,7 @@ static NmTlsStep mbedtls_handshake_step(void *ctx, int *want_write,
         return NM_TLS_STEP_WANT;
     }
     if (err)
-        *err = mb_errstr(ret);
+        *err = mb_step_errstr(&c->ssl, ret);
     return NM_TLS_STEP_ERR;
 }
 

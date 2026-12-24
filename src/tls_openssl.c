@@ -139,8 +139,20 @@ static NmTlsStep openssl_handshake_step(void *ctx, int *want_write,
         *want_write = why == SSL_ERROR_WANT_WRITE;
         return NM_TLS_STEP_WANT;
     }
-    if (err)
-        *err = openssl_call_errstr(ssl, rc);
+    if (err) {
+        /* A certificate verification verdict is named by its reason (the
+         * error queue carries only "certificate verify failed"); the
+         * library's own canonical string for it. */
+        long v = SSL_get_verify_result(ssl);
+        if (v != X509_V_OK) {
+            static char buf[192];
+            snprintf(buf, sizeof(buf), "certificate verification failed: %s",
+                     X509_verify_cert_error_string(v));
+            *err = buf;
+        } else {
+            *err = openssl_call_errstr(ssl, rc);
+        }
+    }
     return NM_TLS_STEP_ERR;
 }
 
