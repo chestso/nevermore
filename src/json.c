@@ -37,6 +37,13 @@
  *
  * Writer memory model: built trees use one arena too (grown
  * geometrically); nm_json_dump serializes into one growable buffer.
+ *
+ * The reader-facing reflow (nm_json_pretty) is not a writer and not a
+ * parser: it re-lays out JSON text for a human reader (2-space indent,
+ * one value per line, ": " after a key, empty {} and [] compact) by
+ * scanning structure bytes outside strings, copying everything else
+ * through. It never validates and never fails on malformed input, and
+ * it stops at a caller-given output cap.
  */
 
 #include <float.h>
@@ -1629,4 +1636,156 @@ int nm_json_dump_append(const NmJson *v, char **s, size_t *len, size_t *cap)
     if (*s)
         (*s)[*len] = '\0';
     return 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* Reader-facing reflow                                             */
+/* ---------------------------------------------------------------- */
+
+/* Indent width and the depth past which nesting stops indenting (a
+ * pathological nest must not spend the page budget on spaces). */
+#define JSON_PRETTY_IND       2
+#define JSON_PRETTY_MAX_DEPTH 16
+
+typedef struct
+{
+    char **s;
+    size_t *len;
+    size_t *cap;
+    size_t max_out;
+    int oom;
+    int capped;
+} Pretty;
+
+/* Room for `extra` more bytes, grown geometrically. */
+static int pr_room(Pretty *p, size_t extra)
+{
+    if (p->oom)
+        return 0;
+    if (*p->len + extra <= *p->cap)
+        return 1;
+    size_t nc = *p->cap ? *p->cap : 256;
+    while (nc < *p->len + extra)
+        nc *= 2;
+    char *ns = realloc(*p->s, nc);
+    if (!ns) {
+        p->oom = 1;
+        return 0;
+    }
+    *p->s = ns;
+    *p->cap = nc;
+    return 1;
+}
+
+static void pr_putc(Pretty *p, char c)
+{
+    if (p->oom || p->capped)
+        return;
+    if (p->max_out && *p->len >= p->max_out) {
+        p->capped = 1;
+        return;
+    }
+    if (!pr_room(p, 1))
+        return;
+    (*p->s)[(*p->len)++] = c;
+}
+
+static void pr_indent(Pretty *p, int depth)
+{
+    int levels =
+        depth > JSON_PRETTY_MAX_DEPTH ? JSON_PRETTY_MAX_DEPTH : depth;
+    for (int i = 0; i < levels * JSON_PRETTY_IND; i++)
+        pr_putc(p, ' ');
+}
+
+int nm_json_pretty(const char *json, size_t len, size_t max_out, char **s,
+                   size_t *len_out, size_t *cap)
+{
+    if (!s || !len_out || !cap)
+        return -1;
+    const size_t had = *len_out;
+    Pretty p = { s, len_out, cap, max_out, 0, 0 };
+    int depth = 0;
+    int in_str = 0;
+    int esc = 0;
+    size_t i = 0;
+    while (i < len && !p.oom && !p.capped) {
+        unsigned char c = (unsigned char)(json ? json[i] : '\0');
+        if (in_str) {
+            pr_putc(&p, (char)c);
+            if (esc)
+                esc = 0;
+            else if (c == '\\')
+                esc = 1;
+            else if (c == '"')
+                in_str = 0;
+            i++;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            i++;
+            continue;
+        }
+        if (c == '"') {
+            in_str = 1;
+            pr_putc(&p, '"');
+            i++;
+            continue;
+        }
+        if (c == '{' || c == '[') {
+            int closing = c == '{' ? '}' : ']';
+            /* An empty pair stays compact: nothing between the brackets
+             * but whitespace means there is nothing to indent. */
+            size_t j = i + 1;
+            while (j < len && (json[j] == ' ' || json[j] == '\t' ||
+                               json[j] == '\r' || json[j] == '\n'))
+                j++;
+            pr_putc(&p, (char)c);
+            if (j < len && (unsigned char)json[j] == closing) {
+                pr_putc(&p, (char)closing);
+                i = j + 1;
+                continue;
+            }
+            depth++;
+            pr_putc(&p, '\n');
+            pr_indent(&p, depth);
+            i++;
+            continue;
+        }
+        if (c == '}' || c == ']') {
+            if (depth > 0)
+                depth--;
+            pr_putc(&p, '\n');
+            pr_indent(&p, depth);
+            pr_putc(&p, (char)c);
+            i++;
+            continue;
+        }
+        if (c == ',') {
+            pr_putc(&p, ',');
+            pr_putc(&p, '\n');
+            pr_indent(&p, depth);
+            i++;
+            continue;
+        }
+        if (c == ':') {
+            pr_putc(&p, ':');
+            pr_putc(&p, ' ');
+            i++;
+            continue;
+        }
+        pr_putc(&p, (char)c);
+        i++;
+    }
+    /* The terminator is not part of the output and never counts against
+     * max_out. */
+    if (!pr_room(&p, 1)) {
+        *len_out = had < *cap ? had : (*cap ? *cap - 1 : 0);
+        if (*s)
+            (*s)[*len_out] = '\0';
+        return -1;
+    }
+    if (*s)
+        (*s)[*len_out] = '\0';
+    return p.capped;
 }

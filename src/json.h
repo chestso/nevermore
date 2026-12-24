@@ -102,6 +102,19 @@ char *nm_json_dump(const NmJson *v);
  * reasoning_details accumulator) instead of a fresh dump per element. */
 int nm_json_dump_append(const NmJson *v, char **s, size_t *len, size_t *cap);
 
+/* Reflow JSON text for a reader: 2-space indent, a newline after '{',
+ * '[' and ',' and before '}'/']', ": " after a key, empty "{}"/"[]" kept
+ * compact, no other whitespace outside strings. Strings (and their
+ * escapes) are copied byte-exact; bytes that are not structure (numbers,
+ * literals, malformed input) are copied as they come — the scanner never
+ * fails and no parse is performed. Appends onto a caller-owned growable
+ * buffer (*s, *len, *cap — the nm_json_dump_append shape, NUL-terminated
+ * on success) and stops when *len reaches max_out (0 = no cap) with
+ * input left. Returns 1 when the cap cut it, 0 when the whole input was
+ * written, -1 on out of memory (buffer left valid, *len restored). */
+int nm_json_pretty(const char *json, size_t len, size_t max_out, char **s,
+                   size_t *out_len, size_t *cap);
+
 #ifdef __cplusplus
 }
 #endif

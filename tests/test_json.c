@@ -914,6 +914,122 @@ static void test_json_dump_append_accumulates_and_reuses(void)
     free(buf);
 }
 
+/* nm_json_pretty: the reader-facing reflow. No parse, no validation. */
+static char *pretty(const char *s, size_t max_out, size_t *plen, int *trunc)
+{
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int t = nm_json_pretty(s, strlen(s), max_out, &buf, &len, &cap);
+    if (trunc)
+        *trunc = t;
+    char *r = strdup(buf ? buf : "");
+    if (plen)
+        *plen = len;
+    free(buf);
+    return r;
+}
+
+static void test_json_pretty_shapes(void)
+{
+    char *s = pretty("{\"a\":1}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": 1\n}");
+    free(s);
+
+    s = pretty("{\"a\":[1,2,{}],\"b\":\"x, y\\n\"}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n"
+                     "  \"a\": [\n"
+                     "    1,\n"
+                     "    2,\n"
+                     "    {}\n"
+                     "  ],\n"
+                     "  \"b\": \"x, y\\n\"\n"
+                     "}");
+    free(s);
+
+    s = pretty("[]", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "[]");
+    free(s);
+
+    s = pretty("{}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{}");
+    free(s);
+
+    s = pretty("  {  \"a\" : 1 }  ", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": 1\n}");
+    free(s);
+
+    /* Idempotent: reflowing the reflow is byte-identical. */
+    s = pretty("{\n  \"a\": 1\n}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": 1\n}");
+    free(s);
+
+    /* A quote inside a string is content, not structure; escapes are
+     * copied byte-exact. */
+    s = pretty("{\"a\":\"b\\\"c\"}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": \"b\\\"c\"\n}");
+    free(s);
+
+    /* Not JSON: non-structure bytes are copied as they come and
+     * whitespace outside strings is dropped, with no failure. */
+    s = pretty("not json", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "notjson");
+    free(s);
+
+    s = pretty("{\"a\":tru}", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": tru\n}");
+    free(s);
+
+    /* Truncated input: structural only, no crash. */
+    s = pretty("{\"a\":", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "{\n  \"a\": ");
+    free(s);
+
+    /* Empty input is no output. */
+    s = pretty("", 0, NULL, NULL);
+    ASSERT_STR_EQ(s, "");
+    free(s);
+}
+
+static void test_json_pretty_caps_and_append(void)
+{
+    char src[1024];
+    size_t off = 0;
+    off += (size_t)snprintf(src + off, sizeof(src) - off, "[");
+    for (int i = 0; i < 40; i++)
+        off += (size_t)snprintf(src + off, sizeof(src) - off, "%s%d",
+                                i ? "," : "", i);
+    snprintf(src + off, sizeof(src) - off, "]");
+
+    size_t len = 0;
+    int trunc = 0;
+    char *full = pretty(src, 0, &len, &trunc);
+    ASSERT_EQ(trunc, 0);
+    ASSERT_EQ(len, strlen(full));
+    ASSERT_EQ(strncmp(full, "[\n  0,\n  1,\n  2,", 15), 0);
+    free(full);
+
+    /* A cap stops mid-stream and says so; the bytes are a prefix of the
+     * uncapped reflow. */
+    char *part = pretty(src, 20, &len, &trunc);
+    ASSERT_EQ(trunc, 1);
+    ASSERT_EQ(len, 20);
+    full = pretty(src, 0, NULL, NULL);
+    ASSERT_EQ(strncmp(part, full, 20), 0);
+    free(part);
+    free(full);
+
+    /* Appends onto a caller-owned buffer that already holds bytes. */
+    char *buf = malloc(8);
+    ASSERT_NOT_NULL(buf);
+    buf[0] = 'X';
+    buf[1] = '\0';
+    size_t blen = 1, bcap = 8;
+    ASSERT_EQ(nm_json_pretty("{}", 2, 0, &buf, &blen, &bcap), 0);
+    ASSERT_EQ(blen, 3);
+    ASSERT_STR_EQ(buf, "X{}");
+    free(buf);
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -953,5 +1069,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_json_kept_parse_rejects_malformed);
     RUN_TEST(test_json_kept_parse_without_keys_keeps_everything);
     RUN_TEST(test_json_dump_append_accumulates_and_reuses);
+    RUN_TEST(test_json_pretty_shapes);
+    RUN_TEST(test_json_pretty_caps_and_append);
     TEST_SUMMARY();
 }
