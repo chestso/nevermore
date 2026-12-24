@@ -216,14 +216,53 @@ int nm_charset_sniff_html(const char *body, size_t len, char *out,
     return 0;
 }
 
-void nm_charset_for_body(const char *ct, int is_html, const char *body,
-                         size_t len, char *out, size_t cap)
+int nm_charset_sniff_xml(const char *body, size_t len, char *out,
+                         size_t cap)
+{
+    if (!body || len < 6 || !out || cap == 0)
+        return 0;
+    size_t lim = len < SNIFF_MAX ? len : SNIFF_MAX;
+    size_t i = 0;
+    while (i + 5 < lim && is_space(body[i]))
+        i++;
+    if (!(body[i] == '<' && body[i + 1] == '?' &&
+          eq_ci(body + i + 2, 3, "xml") &&
+          (i + 5 >= lim || is_space(body[i + 5]) || body[i + 5] == '?')))
+        return 0;
+    size_t p = i + 5;
+    const char *enc = NULL;
+    size_t enc_len = 0;
+    while (p + 1 < lim && !(body[p] == '?' && body[p + 1] == '>')) {
+        while (p < lim && is_space(body[p]))
+            p++;
+        if (p + 1 >= lim || (body[p] == '?' && body[p + 1] == '>'))
+            break;
+        char name[24];
+        const char *val;
+        size_t vlen;
+        p = meta_attr(body, lim, p, name, sizeof(name), &val, &vlen);
+        if (val && strcmp(name, "encoding") == 0 && vlen > 0) {
+            enc = val;
+            enc_len = vlen;
+        }
+    }
+    if (!enc)
+        return 0;
+    return set_label(out, cap, enc, enc_len);
+}
+
+void nm_charset_for_body(const char *ct, int is_html, int is_xml,
+                         const char *body, size_t len, char *out, size_t cap)
 {
     if (!out || cap == 0)
         return;
     if (nm_charset_bom(body, len, out, cap))
         return;
     if (nm_charset_from_content_type(ct, out, cap))
+        return;
+    /* RFC 7303: the HTTP charset wins over the XML declaration; the
+     * declaration is the markup's own word, like an HTML <meta>. */
+    if (is_xml && nm_charset_sniff_xml(body, len, out, cap))
         return;
     if (is_html && nm_charset_sniff_html(body, len, out, cap))
         return;

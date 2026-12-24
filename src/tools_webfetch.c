@@ -169,6 +169,14 @@ static int is_text_type(const char *mt)
            ends_with(mt, "+xml");
 }
 
+/* XML-flavoured types: their body may carry an `<?xml encoding=…?>`
+ * declaration (charset.c sniffs it — the HTTP charset still wins). */
+static int is_xml_type(const char *mt)
+{
+    return strcmp(mt, "text/xml") == 0 || strcmp(mt, "application/xml") == 0 ||
+           strcmp(mt, "application/xhtml+xml") == 0 || ends_with(mt, "+xml");
+}
+
 /* No Content-Type: a NUL byte in the head says binary, anything else is
  * text. Bounded so a huge body is not scanned twice. */
 static int looks_binary(const char *p, size_t n)
@@ -387,8 +395,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     size_t body_n = res.body.len;
     char label[32] = "";
     if (body_n > 0) {
-        nm_charset_for_body(res.content_type, html, body_p, body_n, label,
-                            sizeof(label));
+        nm_charset_for_body(res.content_type, html, is_xml_type(mt), body_p,
+                            body_n, label, sizeof(label));
         if (nm_charset_decode(body_p, body_n, label, &decoded) != 0) {
             nm_strbuf_free(&decoded);
             return wf_cleanup_error(&cur, &next, &res,

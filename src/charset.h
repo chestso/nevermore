@@ -5,8 +5,9 @@
  * pass-through text copy sees it. The HTML converter stays UTF-8-only.
  *
  * Precedence for a body: a UTF-8/UTF-16 BOM beats the Content-Type
- * charset, which beats the HTML <meta> declaration (first 1024 bytes)
- * when the type is HTML, which beats the UTF-8 default. Labels are
+ * charset, which beats the markup's own declaration (first 1024 bytes) —
+ * an XML `<?xml encoding=…?>` for an XML type, an HTML <meta> for HTML —
+ * which beats the UTF-8 default. Labels are
  * lowercased, trimmed and alias-resolved (utf8, latin1/cp1252, sjis/
  * cp932, ucs-2, …) before anything reads them. Supported labels:
  * utf-8, utf-16 (LE/BE), us-ascii, and the single-byte tables
@@ -44,10 +45,20 @@ int nm_charset_from_content_type(const char *ct, char *out, size_t cap);
 int nm_charset_sniff_html(const char *body, size_t len, char *out,
                           size_t cap);
 
+/* 1 + lowercased label from an XML declaration's encoding pseudo-
+ * attribute (`<?xml version="1.0" encoding="Shift_JIS"?>`) within the
+ * first 1024 bytes; 0 when there is no declaration or it names no
+ * encoding. */
+int nm_charset_sniff_xml(const char *body, size_t len, char *out,
+                         size_t cap);
+
 /* Resolve the body's label by the precedence above and write it to out
- * (always non-empty; "utf-8" when nothing declares another). */
-void nm_charset_for_body(const char *ct, int is_html, const char *body,
-                         size_t len, char *out, size_t cap);
+ * (always non-empty; "utf-8" when nothing declares another). is_html
+ * enables the <meta> sniff; is_xml the XML declaration — the caller knows
+ * its media type, so a text/html page is never decoded by a stray
+ * declaration and an XML body never by a stray <meta>. */
+void nm_charset_for_body(const char *ct, int is_html, int is_xml,
+                         const char *body, size_t len, char *out, size_t cap);
 
 /* Decode src[0..len) to UTF-8 in out (reset; NUL-terminated). utf-8
  * strips a UTF-8 BOM and validates; utf-16/le/be decode UTF-16 (strip a

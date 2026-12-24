@@ -87,20 +87,81 @@ static void test_charset_precedence(void)
 {
     char lab[32];
     const char *bom = "\xEF\xBB\xBF<meta charset=windows-1252>";
-    nm_charset_for_body("text/html; charset=iso-8859-1", 1, bom, strlen(bom),
+    nm_charset_for_body("text/html; charset=iso-8859-1", 1, 0, bom, strlen(bom),
                         lab, sizeof(lab));
     ASSERT_STR_EQ(lab, "utf-8");
 
     const char *meta = "<meta charset=windows-1252>";
-    nm_charset_for_body("text/html; charset=iso-8859-1", 1, meta,
+    nm_charset_for_body("text/html; charset=iso-8859-1", 1, 0, meta,
                         strlen(meta), lab, sizeof(lab));
     ASSERT_STR_EQ(lab, "iso-8859-1");
 
-    nm_charset_for_body(NULL, 1, meta, strlen(meta), lab, sizeof(lab));
+    nm_charset_for_body(NULL, 1, 0, meta, strlen(meta), lab, sizeof(lab));
     ASSERT_STR_EQ(lab, "windows-1252");
 
-    nm_charset_for_body(NULL, 0, meta, strlen(meta), lab, sizeof(lab));
+    nm_charset_for_body(NULL, 0, 0, meta, strlen(meta), lab, sizeof(lab));
     ASSERT_STR_EQ(lab, "utf-8");
+
+    /* An XML declaration is the markup's own word: sniffed for an XML
+     * type, ignored for HTML (a stray PI in text/html), and beaten by
+     * the HTTP charset (RFC 7303). */
+    const char *xml = "<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><x/>";
+    nm_charset_for_body("application/xml", 0, 1, xml, strlen(xml), lab,
+                        sizeof(lab));
+    ASSERT_STR_EQ(lab, "iso-8859-2");
+    nm_charset_for_body("application/xml; charset=utf-8", 0, 1, xml,
+                        strlen(xml), lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "utf-8");
+    nm_charset_for_body("text/html", 1, 0, xml, strlen(xml), lab,
+                        sizeof(lab));
+    ASSERT_STR_EQ(lab, "utf-8");
+    /* XHTML: the declaration wins over a <meta> that contradicts it. */
+    const char *xhtml =
+        "<?xml version=\"1.0\" encoding=\"windows-1250\"?><meta charset=utf-8>";
+    nm_charset_for_body("application/xhtml+xml", 1, 1, xhtml, strlen(xhtml),
+                        lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "windows-1250");
+}
+
+/* The XML declaration: quoted forms, the version-only declaration, a
+ * declaration past the sniff window, and non-declarations. */
+static void test_charset_sniff_xml(void)
+{
+    char lab[32];
+    ASSERT_EQ(nm_charset_sniff_xml(
+                  "<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><a/>",
+                  strlen("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><a/>"),
+                  lab, sizeof(lab)),
+              1);
+    ASSERT_STR_EQ(lab, "shift_jis");
+
+    const char *one = "<?xml version='1.0' encoding='ISO-8859-15'?>";
+    ASSERT_EQ(nm_charset_sniff_xml(one, strlen(one), lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "iso-8859-15");
+
+    /* encoding before version, and an unrelated pseudo-attribute. */
+    const char *rev = "<?xml encoding=\"utf-8\" version=\"1.0\"?>";
+    ASSERT_EQ(nm_charset_sniff_xml(rev, strlen(rev), lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "utf-8");
+
+    const char *plain = "<?xml version=\"1.0\"?><a/>";
+    ASSERT_EQ(nm_charset_sniff_xml(plain, strlen(plain), lab, sizeof(lab)), 0);
+
+    const char *none = "<a>no declaration</a>";
+    ASSERT_EQ(nm_charset_sniff_xml(none, strlen(none), lab, sizeof(lab)), 0);
+
+    const char *late = "<?xml version=\"1.0\" encoding=\"latin1\"?>";
+    ASSERT_EQ(nm_charset_sniff_xml(late, 4, lab, sizeof(lab)), 0);
+
+    /* Past the 1024-byte window. */
+    char big[2048];
+    memset(big, ' ', sizeof(big));
+    memcpy(big + 1500, late, strlen(late));
+    ASSERT_EQ(nm_charset_sniff_xml(big, sizeof(big), lab, sizeof(lab)), 0);
+
+    /* A processing instruction that is not the XML declaration. */
+    const char *pi = "<?xml-stylesheet href=\"x.css\"?>";
+    ASSERT_EQ(nm_charset_sniff_xml(pi, strlen(pi), lab, sizeof(lab)), 0);
 }
 
 static void test_charset_decode_utf8(void)
@@ -366,6 +427,7 @@ int main(void)
     RUN_TEST(test_charset_content_type_parser);
     RUN_TEST(test_charset_bom_and_sniff);
     RUN_TEST(test_charset_precedence);
+    RUN_TEST(test_charset_sniff_xml);
     RUN_TEST(test_charset_decode_utf8);
     RUN_TEST(test_charset_decode_legacy);
     RUN_TEST(test_charset_decode_utf16);

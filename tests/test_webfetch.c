@@ -645,6 +645,34 @@ static void test_web_fetch_unsupported_charset_note(void)
     nm_ts_stop(s4);
 }
 
+/* An XML body's charset can come from its own declaration when the HTTP
+ * header does not name one (application/xml passes through verbatim,
+ * decoded). */
+static void test_web_fetch_xml_declaration_charset(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "application/xml",
+              "<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?>"
+              "<x>caf\xE9 \xA1</x>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/feed.xml\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200, application/xml)"));
+    ASSERT_NOT_NULL(strstr(r.output, "caf\xC3\xA9 \xC4\x84"));
+    ASSERT_NULL(strstr(r.output, "Note: the page declares"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 /* A page whose whole visible text sat inside dropped landmark markup
  * converts to almost nothing on the first pass; the tool retries once
  * with landmarks kept and returns that product (instead of a bare
@@ -1311,6 +1339,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
     RUN_TEST(test_web_fetch_charset_decode);
     RUN_TEST(test_web_fetch_unsupported_charset_note);
+    RUN_TEST(test_web_fetch_xml_declaration_charset);
     RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
