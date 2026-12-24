@@ -1035,12 +1035,15 @@ the ledger answers. It lives and dies with the agent.
   decoded in text and in href/src/alt attributes, whitespace collapsed,
   relative links resolved against the final URL, early stop at the output
   cap). A page whose converted text comes back empty or heading-only under
-  256 bytes earns ONE retry with the landmark drop turned off
-  (`opts->keep_landmarks`): some sites keep their content in an `<aside>`,
-  and the retry keeps the larger product while the link-farm rule still
-  drops a menu-only page. The retry is decided the same way at every offset
+  256 bytes climbs a three-rung boilerplate ladder, each rung the same
+  conversion with one more drop turned off: the defaults, then
+  `opts->keep_landmarks` (some sites keep their content in an `<aside>`),
+  then `opts->keep_linkfarms` too (a page that is nothing but links).
+  The largest product wins and the raw-text tags are never kept, so a
+  page whose whole text lived in dropped boilerplate returns that text
+  instead of nothing. The ladder is decided the same way at every offset
   (the converter renders the prefix through `offset + room`), so a resumed
-  page of landmark-only content finds its text instead of reporting
+  page of boilerplate-only content finds its text instead of reporting
   past-end. A heading line repeated verbatim right after
   itself (desktop + mobile banners carrying the same title) collapses
   into one; a fenced pre block is never touched. Other text types and

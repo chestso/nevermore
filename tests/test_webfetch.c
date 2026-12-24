@@ -918,6 +918,82 @@ static void test_web_fetch_landmark_retry(void)
     nm_ts_stop(s2);
 }
 
+/* The link-farm rung of the boilerplate ladder: a page whose whole body is
+ * one container of links is dropped by the first two passes (the link-farm
+ * rule answers both) and returned by the last one, instead of an empty
+ * result. */
+static void test_web_fetch_linkfarm_retry(void)
+{
+    static char body[4096];
+    size_t off = (size_t)snprintf(body, sizeof(body), "<html><body><div>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(body + off, sizeof(body) - off,
+                                "<a href=\"/l%d\">Language %d</a>", i, i);
+    snprintf(body + off, sizeof(body) - off, "</div></body></html>");
+
+    char resp[8192];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/links\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "External web content follows."));
+    char needle[192];
+    snprintf(needle, sizeof(needle), "[Language 0](%s/l0)", base);
+    ASSERT_NOT_NULL(strstr(r.output, needle));
+    ASSERT_NOT_NULL(strstr(r.output, "Language 19"));
+    ASSERT_NULL(strstr(r.output, "Content truncated"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+/* The ladder is decided the same way with and without an explicit offset
+ * 0, so a resumed page of link-only content finds the same text. */
+static void test_web_fetch_linkfarm_retry_stable_across_offsets(void)
+{
+    static char body[4096];
+    size_t off = (size_t)snprintf(body, sizeof(body), "<div>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(body + off, sizeof(body) - off,
+                                "<a href=\"/l%d\">Language %d</a>", i, i);
+    snprintf(body + off, sizeof(body) - off, "</div>");
+
+    char resp[8192];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 },
+                             { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/links\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult a = wf_drive(s, ts, args);
+    ASSERT_EQ(a.status, NM_TOOL_OK);
+    nm_toolset_free(ts);
+
+    snprintf(args, sizeof(args), "{\"url\":\"%s/links\",\"offset\":0}", base);
+    ts = nm_toolset_new_defaults();
+    NmToolResult b = wf_drive(s, ts, args);
+    ASSERT_EQ(b.status, NM_TOOL_OK);
+    ASSERT_TRUE(strcmp(a.output, b.output) == 0);
+    ASSERT_NOT_NULL(strstr(a.output, "Language 19"));
+    nm_tool_result_free(&a);
+    nm_tool_result_free(&b);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 /* Missing Content-Type: a NUL in the head says binary, clean text is
  * taken as text. */
 static void test_web_fetch_missing_content_type(void)
@@ -1925,6 +2001,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_gb18030_decodes);
     RUN_TEST(test_web_fetch_xml_declaration_charset);
     RUN_TEST(test_web_fetch_landmark_retry);
+    RUN_TEST(test_web_fetch_linkfarm_retry);
+    RUN_TEST(test_web_fetch_linkfarm_retry_stable_across_offsets);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
     RUN_TEST(test_web_fetch_follows_relative_redirect);
