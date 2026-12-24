@@ -1788,6 +1788,67 @@ static void test_web_fetch_offset_zero_is_unchanged(void)
     nm_ts_stop(s);
 }
 
+/* A resumed call names its offset on the status line: the parenthetical
+ * gains `, offset <N>` after the media type (or after the reason when
+ * there is none), so a continuation is self-describing from line one. */
+static void test_web_fetch_offset_in_status_line(void)
+{
+    const char *body = "abcdefghijklmnopqrst"; /* 20 bytes */
+    char resp[512];
+    char base[64];
+    char args[192];
+    NmToolset *ts;
+    NmToolResult r;
+
+    /* With a media type. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs1[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs1, 1);
+    ASSERT_NOT_NULL(s);
+    base_for(nm_ts_port(s), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":5}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, text/plain, offset 5)"));
+    char *part = wf_page_part(r.output);
+    ASSERT_NOT_NULL(part);
+    ASSERT_STR_EQ(part, "fghijklmnopqrst");
+    free(part);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* No Content-Type: the offset follows the reason. */
+    set_reply(resp, sizeof(resp), 200, "OK", NULL, body);
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    s = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s);
+    base_for(nm_ts_port(s), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":3}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, offset 3)"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* Unknown code and no Content-Type: the bare number then the offset. */
+    set_reply(resp, sizeof(resp), 599, "Custom", NULL, body);
+    const NmTsRound rs3[] = { { .reply = resp, .close_after_reply = 1 } };
+    s = wf_start(rs3, 1);
+    ASSERT_NOT_NULL(s);
+    base_for(nm_ts_port(s), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/x\",\"offset\":3}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s, ts, args);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 599, offset 3)"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_empty_body(void)
 {
     char resp[256];
@@ -2383,6 +2444,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_offset_past_end);
     RUN_TEST(test_web_fetch_offset_past_end_on_html);
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
+    RUN_TEST(test_web_fetch_offset_in_status_line);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_page_without_text);
     RUN_TEST(test_web_fetch_output_truncation);

@@ -11,7 +11,9 @@
  * truncation footer naming the next offset when more page text exists.
  * The cut pulls back to a line boundary when one is within WF_SNAP_MAX
  * bytes of it, so a resumed page starts on a line and a markdown link is
- * never torn across the footer; the footer offset stays byte-exact.
+ * never torn across the footer; the footer offset stays byte-exact. A
+ * resumed call (offset > 0) also names its offset on the status line:
+ * `Fetched <url> (HTTP 200 OK, text/html, offset 1234)`.
  *
  * Process-backed (the event-driven principle): the request runs in the
  * hidden tool worker (tool_worker.c) over the shared bounded GET
@@ -832,8 +834,16 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         return wf_cleanup_error(&cur, &next, &res, "web_fetch: out of memory");
 
     const char *reason = http_reason(status);
+    /* A resumed page names its offset on the status line, so a
+     * continuation result is self-describing from its first line (offset
+     * 0 is the default page: its line stays byte-identical). */
+    char offtail[48];
+    if (offset > 0)
+        snprintf(offtail, sizeof(offtail), ", offset %zu", offset);
+    else
+        offtail[0] = '\0';
     size_t slen = strlen(final_url) + strlen(mt) +
-                  (reason ? strlen(reason) : 0) + 64;
+                  (reason ? strlen(reason) : 0) + sizeof(offtail) + 64;
     char *status_line = malloc(slen);
     if (!status_line) {
         free(body);
@@ -841,16 +851,17 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                                 "web_fetch: out of memory");
     }
     if (mt[0] && reason)
-        snprintf(status_line, slen, "Fetched %s (HTTP %d %s, %s)", final_url,
-                 status, reason, mt);
+        snprintf(status_line, slen, "Fetched %s (HTTP %d %s, %s%s)", final_url,
+                 status, reason, mt, offtail);
     else if (mt[0])
-        snprintf(status_line, slen, "Fetched %s (HTTP %d, %s)", final_url,
-                 status, mt);
+        snprintf(status_line, slen, "Fetched %s (HTTP %d, %s%s)", final_url,
+                 status, mt, offtail);
     else if (reason)
-        snprintf(status_line, slen, "Fetched %s (HTTP %d %s)", final_url,
-                 status, reason);
+        snprintf(status_line, slen, "Fetched %s (HTTP %d %s%s)", final_url,
+                 status, reason, offtail);
     else
-        snprintf(status_line, slen, "Fetched %s (HTTP %d)", final_url, status);
+        snprintf(status_line, slen, "Fetched %s (HTTP %d%s)", final_url, status,
+                 offtail);
     NmToolResult r = nm_tool_result_head_budget(
         status_line, status >= 200 && status < 300, body, max_out);
     free(status_line);

@@ -1009,11 +1009,13 @@ the ledger answers. It lives and dies with the agent.
   percent-encoded), with the request body capped at 2 MiB. GET
   only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity.
   The result keeps the canonical shape with an honest status line
-  `Fetched <final-url> (HTTP <status> <reason>, <media-type>)` — the reason
-  from a static canonical table in the tool (the transport keeps only the
-  status code, and a server's phrase is arbitrary), omitted when the code
-  is unknown; the normalized Content-Type when the response carried one,
-  omitted otherwise
+  `Fetched <final-url> (HTTP <status> <reason>, <media-type>[, offset <N>])`
+  — the reason from a static canonical table in the tool (the transport
+  keeps only the status code, and a server's phrase is arbitrary), omitted
+  when the code is unknown; the normalized Content-Type when the response
+  carried one, omitted otherwise; and `, offset <N>` only on a resumed call
+  (`offset > 0`), so a continuation names where it starts from its first
+  line
   (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body, and a
   2xx or non-2xx response with an empty body renders the structural
   `(empty)` marker while the status line still gives the code): the
