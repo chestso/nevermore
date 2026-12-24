@@ -53,6 +53,37 @@ static void test_url_relative_resolution(void)
     nm_strbuf_free(&o);
 }
 
+/* An IRI resolves to the ASCII URI a request line carries: a non-ASCII
+ * host becomes its A-labels, a non-ASCII path or query is
+ * percent-encoded, and a host that cannot be encoded refuses the URL. */
+static void test_url_iri_is_ascii(void)
+{
+    NmStrBuf o = { 0 };
+    ASSERT_EQ(nm_url_resolve(NULL, "https://bücher.de/", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://xn--bcher-kva.de/");
+    ASSERT_EQ(nm_url_resolve(NULL, "https://münchen.de/x?y=1", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://xn--mnchen-3ya.de/x?y=1");
+    ASSERT_EQ(nm_url_resolve(NULL, "https://Bücher.de:8443/x", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://xn--bcher-kva.de:8443/x");
+    ASSERT_EQ(nm_url_resolve(NULL, "https://example.com/café", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/caf%C3%A9");
+    ASSERT_EQ(nm_url_resolve(NULL, "https://example.com/日本?q=語", &o), 0);
+    ASSERT_STR_EQ(o.p,
+                  "https://example.com/%E6%97%A5%E6%9C%AC?q=%E8%AA%9E");
+    /* A bracketed IPv6 literal is not a host to encode. */
+    ASSERT_EQ(nm_url_resolve(NULL, "http://[2606:4700:4700::1111]/", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://[2606:4700:4700::1111]/");
+    /* A relative reference against an IDN base keeps the encoded host. */
+    ASSERT_EQ(nm_url_resolve("https://bücher.de/a/b", "c", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://xn--bcher-kva.de/a/c");
+    /* An encodable-looking host that is not representable refuses. */
+    ASSERT_EQ(nm_url_resolve(NULL, "https://bücher..de/x", &o), -1);
+    ASSERT_EQ(o.len, 0);
+    ASSERT_EQ(nm_url_resolve(NULL, "https://a\xff.com/x", &o), -1);
+    ASSERT_EQ(o.len, 0);
+    nm_strbuf_free(&o);
+}
+
 static void test_url_dot_segments(void)
 {
     NmStrBuf o = { 0 };
@@ -187,6 +218,14 @@ static void test_html_links_and_images(void)
 
     s = conv("<p><img alt=\"only alt\"></p>", base, 0, NULL);
     ASSERT_STR_EQ(s, "only alt");
+    free(s);
+
+    /* A link whose href carries non-ASCII resolves to the ASCII URI a
+     * request line carries. */
+    s = conv("<a href=\"https://en.wikipedia.org/wiki/Café\">Café</a>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(
+        s, "[Café](https://en.wikipedia.org/wiki/Caf%C3%A9)");
     free(s);
 }
 
@@ -624,6 +663,7 @@ int main(void)
     printf("test_html_text:\n");
     RUN_TEST(test_url_absolute_and_fragment);
     RUN_TEST(test_url_relative_resolution);
+    RUN_TEST(test_url_iri_is_ascii);
     RUN_TEST(test_url_dot_segments);
     RUN_TEST(test_url_refusals);
     RUN_TEST(test_html_blocks_and_entities);

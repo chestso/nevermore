@@ -232,7 +232,7 @@ test_provider_SOURCES = test_provider.c net_server.c ../src/clock.c ../src/conf.
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
 test_provider_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_provider_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_provider_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -245,7 +245,7 @@ test_source_SOURCES = test_source.c ../src/clock.c ../src/source.c ../src/conf.c
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
 test_source_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_source_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_source_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -268,7 +268,7 @@ test_wire_LDADD = -lpthread $(TEST_TLS_LIBS)
 test_keepalive_SOURCES = test_keepalive.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c \
     ../src/conf.c ../src/wire_recorder.c ../src/json.c ../src/sse.c \
-    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE)
+    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE) ../src/idna.c
 test_keepalive_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_keepalive_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_keepalive_LDADD = $(TEST_TLS_LIBS)
@@ -295,7 +295,7 @@ test_openai_client_SOURCES = test_openai_client.c net_server.c ../src/clock.c \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c ../src/conversation_id.c \
-    $(TEST_PROVIDER_SOURCES)
+    $(TEST_PROVIDER_SOURCES) ../src/idna.c
 test_openai_client_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_openai_client_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_openai_client_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -356,7 +356,7 @@ TOOL_PROCESS_SOURCES = ../src/tool_protocol.c ../src/tool_runner.c $(TOOL_PROC_S
 # tools binary links the wire stack and the TLS backend source; the
 # spawn source is still needed for run_command's vtable.
 test_tools_SOURCES = test_tools.c fake_clock.c ../src/tools.c ../src/tools_file.c \
-    ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/tools_exec.c \
+    ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/idna.c ../src/tools_exec.c \
     ../src/file_ledger.c ../src/skills.c \
     ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
@@ -375,7 +375,7 @@ test_tools_LDADD = -lpthread $(TEST_TLS_LIBS)
 # src/clock.c), so the deadline tests move the clock, never sleep it.
 test_web_search_SOURCES = test_web_search.c net_server.c fake_clock.c \
     ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c \
-    ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c \
+    ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/idna.c \
     ../src/file_ledger.c ../src/skills.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
@@ -422,7 +422,7 @@ test_idna_CFLAGS = $(TEST_CFLAGS)
 # The pure web-text half: the http(s) reference resolver (src/url.c) and
 # the one-pass HTML to markdown-ish converter (src/html_text.c). Canned
 # strings only: no network, no nacre, no config.
-test_html_text_SOURCES = test_html_text.c ../src/html_text.c ../src/url.c \
+test_html_text_SOURCES = test_html_text.c ../src/html_text.c ../src/url.c ../src/idna.c \
     ../src/strbuf.c
 test_html_text_CFLAGS = $(TEST_CFLAGS)
 
@@ -441,7 +441,7 @@ test_addr_policy_CFLAGS = $(TEST_CFLAGS)
 test_webfetch_SOURCES = test_webfetch.c net_server.c fake_clock.c \
     ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
     ../src/tools_webfetch.c ../src/httpget.c ../src/html_text.c ../src/charset.c \
-    ../src/url.c ../src/strbuf.c \
+    ../src/url.c ../src/idna.c ../src/strbuf.c \
     ../src/file_ledger.c ../src/skills.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
@@ -460,7 +460,7 @@ test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../
     ../src/context.c \
     ../src/skills.c \
     ../src/file_ledger.c \
-    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c \
+    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/idna.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) \
     $(TOOL_PROCESS_SOURCES) \
@@ -609,7 +609,7 @@ test_credit_SOURCES = test_credit.c net_server.c fake_clock.c ../src/conf.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE)
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
 test_credit_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_credit_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_credit_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -632,7 +632,7 @@ test_shell_ui_LDADD = $(NACRE_LIBS) -lpthread
 test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_app.c ../src/conf.c \
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
-    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c \
+    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/idna.c \
     ../src/transcript.c ../src/transcript_md.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \
@@ -656,7 +656,7 @@ test_chat_app_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 # runner tests need. The real clock is deliberate: worker processes
 # cannot share a test's fake clock.
 test_tool_worker_SOURCES = test_tool_worker.c ../src/clock.c \
-    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c \
+    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/tools_webfetch.c ../src/strbuf.c ../src/httpget.c ../src/html_text.c ../src/charset.c ../src/url.c ../src/idna.c \
     ../src/tools_exec.c ../src/file_ledger.c ../src/skills.c \
     ../src/proc.c $(PROCESS_SOURCE) $(TOOLS_SPAWN_SOURCE) \
     ../src/tool_worker.c ../src/tool_protocol.c ../src/tool_runner.c \

@@ -24,6 +24,7 @@
 
 #include "openai_client.h"
 #include "clock.h" /* nm_monotonic_seconds (the pump's deadline) */
+#include "idna.h"  /* a non-ASCII host -> its A-labels */
 #include "sse.h"
 #include "size.h" /* nm_size_text (the body-cap refusal's human sizes) */
 #include "transport_internal.h"
@@ -239,6 +240,17 @@ int nm_openai_split_url(const char *url, char *host, size_t host_cap,
     }
     if (hlen == 0 || hlen >= host_cap)
         return -1;
+    int high = 0;
+    for (size_t i = 0; i < hlen; i++)
+        if ((unsigned char)url[i] >= 0x80)
+            high = 1;
+    if (high) {
+        /* A non-ASCII host goes out as its A-labels, the same encoding
+         * the URL resolver gives a link's host. */
+        if (nm_idna_host(url, hlen, host, host_cap) != 0)
+            return -1;
+        return 0;
+    }
     memcpy(host, url, hlen);
     host[hlen] = '\0';
     return 0;

@@ -4,6 +4,74 @@
 
 #include <string.h>
 
+#include "idna.h"
+
+/* Append "host[:port]" with a non-ASCII host encoded to its A-labels
+ * (idna.h). A bracketed IPv6 literal is copied verbatim and an all-ASCII
+ * host keeps its bytes and case; -1 when the host cannot be encoded. */
+static int append_authority(NmStrBuf *out, const char *auth, size_t n)
+{
+    if (n > 0 && auth[0] == '[') {
+        nm_strbuf_add(out, auth, n);
+        return nm_strbuf_ok(out) ? 0 : -1;
+    }
+    size_t hlen = 0;
+    while (hlen < n && auth[hlen] != ':')
+        hlen++;
+    int high = 0;
+    for (size_t i = 0; i < hlen; i++)
+        if ((unsigned char)auth[i] >= 0x80)
+            high = 1;
+    if (!high) {
+        nm_strbuf_add(out, auth, n);
+        return nm_strbuf_ok(out) ? 0 : -1;
+    }
+    char enc[384];
+    if (nm_idna_host(auth, hlen, enc, sizeof(enc)) != 0)
+        return -1;
+    nm_strbuf_puts(out, enc);
+    nm_strbuf_add(out, auth + hlen, n - hlen);
+    return nm_strbuf_ok(out) ? 0 : -1;
+}
+
+/* Percent-encode every byte above 0x7F in out->p[from..len) — the path
+ * and query region — so an IRI becomes the ASCII URI a request line can
+ * carry. The authority is never touched. -1 on OOM. */
+static int percent_encode_iri(NmStrBuf *out, size_t from)
+{
+    int high = 0;
+    for (size_t i = from; i < out->len; i++)
+        if ((unsigned char)out->p[i] >= 0x80) {
+            high = 1;
+            break;
+        }
+    if (!high)
+        return 0;
+    static const char HEX[] = "0123456789ABCDEF";
+    NmStrBuf esc = { 0 };
+    for (size_t i = from; i < out->len; i++) {
+        unsigned char c = (unsigned char)out->p[i];
+        if (c < 0x80) {
+            nm_strbuf_putc(&esc, (char)c);
+        } else {
+            nm_strbuf_putc(&esc, '%');
+            nm_strbuf_putc(&esc, HEX[c >> 4]);
+            nm_strbuf_putc(&esc, HEX[c & 0x0F]);
+        }
+    }
+    if (!nm_strbuf_ok(&esc)) {
+        nm_strbuf_free(&esc);
+        return -1;
+    }
+    out->len = from;
+    if (out->p)
+        out->p[out->len] = '\0';
+    if (esc.len > 0)
+        nm_strbuf_add(out, esc.p ? esc.p : "", esc.len);
+    nm_strbuf_free(&esc);
+    return nm_strbuf_ok(out) ? 0 : -1;
+}
+
 static int has_bad_bytes(const char *s, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
@@ -213,12 +281,17 @@ int nm_url_resolve(const char *base, const char *ref, NmStrBuf *out)
     nm_strbuf_puts(out, scheme);
     nm_strbuf_puts(out, "://");
 
+    int auth_ok;
     if (ref_abs)
-        nm_strbuf_add(out, ref + rp.auth_off, rp.auth_len);
+        auth_ok = append_authority(out, ref + rp.auth_off, rp.auth_len);
     else if (ref_scheme_rel)
-        nm_strbuf_add(out, ref + ref_auth_off, ref_auth_len);
+        auth_ok = append_authority(out, ref + ref_auth_off, ref_auth_len);
     else
-        nm_strbuf_add(out, base + bp.auth_off, bp.auth_len);
+        auth_ok = append_authority(out, base + bp.auth_off, bp.auth_len);
+    if (auth_ok != 0) {
+        nm_strbuf_reset(out);
+        return -1;
+    }
 
     /* The path+query portion, built onto the authority. */
     if (ref_abs) {
@@ -295,5 +368,9 @@ int nm_url_resolve(const char *base, const char *ref, NmStrBuf *out)
     split_path_query(out->p, path_off, out->len, &path_len, &query_off);
     (void)path_len;
     remove_dot_segments(out, path_off, query_off);
+    if (percent_encode_iri(out, path_off) != 0) {
+        nm_strbuf_reset(out);
+        return -1;
+    }
     return 0;
 }

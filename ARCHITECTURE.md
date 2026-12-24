@@ -998,7 +998,9 @@ the ledger answers. It lives and dies with the agent.
   call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
   by the pure `url.c` resolver — absolute, scheme-relative, root-relative,
   path-relative; dot segments removed, fragment dropped, credentials and
-  non-http(s) schemes refused), with the request body capped at 2 MiB. GET
+  non-http(s) schemes refused, an IRI reduced to ASCII: a non-ASCII host
+  punycoded through `idna.c`, a non-ASCII path or query byte
+  percent-encoded), with the request body capped at 2 MiB. GET
   only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity.
   The result keeps the canonical shape with an honest status line
   `Fetched <final-url> (HTTP <status> <reason>, <media-type>)` — the reason

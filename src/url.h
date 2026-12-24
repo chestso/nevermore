@@ -5,9 +5,12 @@
  * buffer. Absolute http(s), scheme-relative ("//host/..."), root-relative
  * ("/path"), query-only ("?q=1"), path-relative and fragment-only
  * references are all resolved against the base; dot segments are removed,
- * the fragment is dropped, and an empty path becomes "/". Credentials
- * ("user@host"), non-http(s) schemes and bytes that cannot ride an HTTP
- * request line (controls, space) are refused.
+ * the fragment is dropped, and an empty path becomes "/". An IRI resolves
+ * to an ASCII URI: a non-ASCII host becomes its A-labels (idna.h) and a
+ * non-ASCII path or query byte is percent-encoded, so every URL returned
+ * here can ride a request line as it stands. Credentials ("user@host"),
+ * non-http(s) schemes, bytes that cannot ride an HTTP request line
+ * (controls, space) and a host that cannot be encoded are refused.
  *
  * Pure C, no regex: the authority/port/TLS split stays nm_openai_split_url's
  * (the ONE authority parser); this module only resolves references and
