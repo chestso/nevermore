@@ -471,7 +471,9 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
 - **A request field is serialized at its exact length.** `rb_printf` measures
   (`vsnprintf(NULL, 0, ...)` + `va_copy`) before formatting into the growable
   buffer. A fixed scratch once dropped the tail of a long request line and glued
-  the next header onto it (a 400).
+  the next header onto it (a 400). A body-less `GET` or `HEAD` carries no
+  `Content-Length` (RFC 9110 §8.6); every other request states its body length,
+  including a `POST`'s zero-length body.
 - **The response head grows; its bound is a protocol limit.** The head
   accumulates in a connection-owned growable buffer (`head`, geometric growth,
   64 KiB cap `NM_RESPONSE_HEAD_MAX`, capacity reused across a pooled

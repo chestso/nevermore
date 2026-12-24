@@ -1269,6 +1269,15 @@ static int conn_redial(NmConnection *conn, const char *reason)
     return 1;
 }
 
+/* RFC 9110 §8.6: a request whose method does not anticipate content
+ * carries no Content-Length. GET/HEAD only — a POST's zero-length body
+ * is a claim about its framing and stays. */
+static int method_bodyless(const char *method)
+{
+    return (strncasecmp(method, "GET", 3) == 0 && method[3] == '\0') ||
+           (strncasecmp(method, "HEAD", 4) == 0 && method[4] == '\0');
+}
+
 NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method,
                                           const char *path,
                                           const NmRequestHeader *headers,
@@ -1283,7 +1292,9 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
      * resume at any partial-send boundary. The wire policy lives HERE
      * (the keep-alive switch below is its neighbour): every request
      * carries `Accept-Encoding: gzip` — unconditional, no knob — and
-     * the head's verdict refuses anything the decoder does not speak. */
+     * the head's verdict refuses anything the decoder does not speak.
+     * A body-less GET or HEAD carries no Content-Length (RFC 9110
+     * §8.6); every other request states its body length. */
     conn->req_len = 0;
     conn->req_off = 0;
     /* The Host header value: host[:port] per RFC 7230, the port dropped on
@@ -1303,12 +1314,14 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
         if (rb_printf(conn, "%s: %s\r\n", headers[i].name, headers[i].value) != 0)
             return NM_TRANSPORT_ERR_SEND;
     }
-    if (!body || body_len == 0) {
-        if (rb_puts(conn, "Content-Length: 0\r\n") != 0)
-            return NM_TRANSPORT_ERR_SEND;
-    } else {
-        if (rb_printf(conn, "Content-Length: %zu\r\n", body_len) != 0)
-            return NM_TRANSPORT_ERR_SEND;
+    if (!(method_bodyless(method) && (!body || body_len == 0))) {
+        if (!body || body_len == 0) {
+            if (rb_puts(conn, "Content-Length: 0\r\n") != 0)
+                return NM_TRANSPORT_ERR_SEND;
+        } else {
+            if (rb_printf(conn, "Content-Length: %zu\r\n", body_len) != 0)
+                return NM_TRANSPORT_ERR_SEND;
+        }
     }
     /* The wire switch: off (the default) emits `Connection: close` —
      * today's bytes exactly; on omits the field (HTTP/1.1 defaults to

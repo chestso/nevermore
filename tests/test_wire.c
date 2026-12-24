@@ -1461,7 +1461,64 @@ static void test_wire_long_request_line_and_header(void)
     ASSERT_NOT_NULL(strstr(cc.req, "\r\nHost: "));
     /* And the long header landed whole, on its own line. */
     ASSERT_NOT_NULL(strstr(cc.req, hval));
-    ASSERT_NOT_NULL(strstr(cc.req, "\r\nContent-Length: 0\r\n"));
+    /* A body-less GET carries no Content-Length (RFC 9110 §8.6). */
+    ASSERT_NULL(strstr(cc.req, "\r\nContent-Length:"));
+}
+
+/* One captured request head for a given method and body, on a fresh
+ * loopback connection. The reply is a bodiless 200 with Connection:
+ * close so the exchange finishes without racing the server thread.
+ * Copies the captured request bytes into `out` ("" on failure). */
+static void capture_request(const char *method, const char *body,
+                            size_t body_len, char *out, size_t cap)
+{
+    struct CaptureCase cc;
+    memset(&cc, 0, sizeof(cc));
+    cc.response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"
+                  "Connection: close\r\n\r\n";
+    cc.len = strlen(cc.response);
+    cc.fd = server_bind(&cc.port);
+    out[0] = '\0';
+    if (cc.fd < 0)
+        return;
+    pthread_t th;
+    pthread_create(&th, NULL, capture_server, &cc);
+    NmConnectInfo ci = { 0 };
+    NmConnection *c = test_conn_connect("127.0.0.1", cc.port,
+                                        NM_TRANSPORT_PLAIN, &ci);
+    if (c) {
+        test_conn_request(c, method, "/", NULL, 0, body, body_len);
+        nm_connection_close(c);
+    }
+    pthread_join(th, NULL);
+    close(cc.fd);
+    snprintf(out, cap, "%s", cc.req);
+}
+
+/* RFC 9110 §8.6: a request whose method does not anticipate content
+ * carries no Content-Length. GET and HEAD emit none; a POST's
+ * zero-length body is a framing claim and every body-carrying request
+ * states its length. */
+static void test_bodyless_methods_drop_content_length(void)
+{
+    char req[8192];
+
+    capture_request("GET", NULL, 0, req, sizeof(req));
+    ASSERT_NOT_NULL(strstr(req, "GET / HTTP/1.1\r\n"));
+    ASSERT_NULL(strstr(req, "\r\nContent-Length:"));
+
+    capture_request("HEAD", NULL, 0, req, sizeof(req));
+    ASSERT_NOT_NULL(strstr(req, "HEAD / HTTP/1.1\r\n"));
+    ASSERT_NULL(strstr(req, "\r\nContent-Length:"));
+
+    capture_request("POST", NULL, 0, req, sizeof(req));
+    ASSERT_NOT_NULL(strstr(req, "\r\nContent-Length: 0\r\n"));
+
+    capture_request("POST", "hello", 5, req, sizeof(req));
+    ASSERT_NOT_NULL(strstr(req, "\r\nContent-Length: 5\r\n"));
+
+    capture_request("PUT", NULL, 0, req, sizeof(req));
+    ASSERT_NOT_NULL(strstr(req, "\r\nContent-Length: 0\r\n"));
 }
 
 /* ---------------------------------------------------------------- */
@@ -2597,6 +2654,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_async_connect_refused_step_errors);
     RUN_TEST(test_async_send_partial_resume);
     RUN_TEST(test_wire_long_request_line_and_header);
+    RUN_TEST(test_bodyless_methods_drop_content_length);
     RUN_TEST(test_async_connect_walks_to_reachable_address);
     RUN_TEST(test_connect_budget_bounds_a_black_hole);
     RUN_TEST(test_walk_summary_names_every_attempt);
