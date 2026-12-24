@@ -272,11 +272,17 @@ static void test_charset_label_aliases(void)
 
     /* Unsupported aliases resolve to their unsupported charset: the
      * bytes are UTF-8-sanitized, and the predicate still says no. */
-    s = dec("a\xE9", 2, "gbk");
+    s = dec("a\xE9", 2, "iso-2022-jp");
     ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
     free(s);
-    ASSERT_EQ(nm_charset_supported("gbk"), 0);
     ASSERT_EQ(nm_charset_supported("iso-2022-jp"), 0);
+
+    /* The GBK/GB2312 spellings reach the one gb18030 decoder. */
+    ASSERT_EQ(nm_charset_supported("gbk"), 1);
+    ASSERT_EQ(nm_charset_supported("gb2312"), 1);
+    s = dec("\xD6\xD0", 2, "gb2312");
+    ASSERT_STR_EQ(s, "\xE4\xB8\xAD");
+    free(s);
 
     /* EUC-JP spellings reach the one euc-jp decoder. */
     ASSERT_EQ(nm_charset_supported("EUC-JP"), 1);
@@ -586,6 +592,77 @@ static void test_charset_decode_euc_kr(void)
     free(s);
 }
 
+static void test_charset_decode_gb18030(void)
+{
+    /* 中 (0xD6 0xD0) from the two-byte table. */
+    char *s = dec("\xD6\xD0", 2, "gb18030");
+    ASSERT_STR_EQ(s, "\xE4\xB8\xAD");
+    free(s);
+
+    /* 0x80 is the euro sign, as is the two-byte form. */
+    s = dec("\x80", 1, "gbk");
+    ASSERT_STR_EQ(s, "\xE2\x82\xAC");
+    free(s);
+    s = dec("\xA2\xE3", 2, "gb18030");
+    ASSERT_STR_EQ(s, "\xE2\x82\xAC");
+    free(s);
+
+    /* Four-byte BMP code points: 0x81 0x30 0x81 0x30 (pointer 0) is
+     * U+0080, and U+10000 starts the astral span at pointer 189000. */
+    s = dec("\x81\x30\x81\x30", 4, "gb18030");
+    ASSERT_STR_EQ(s, "\xC2\x80");
+    free(s);
+    s = dec("\x90\x30\x81\x30", 4, "gb18030");
+    ASSERT_STR_EQ(s, "\xF0\x90\x80\x80"); /* U+10000 */
+    free(s);
+
+    /* Astral plane: 😀 (0x94 0x39 0xFC 0x36) is U+1F600. */
+    s = dec("\x94\x39\xFC\x36", 4, "gb18030");
+    ASSERT_STR_EQ(s, "\xF0\x9F\x98\x80");
+    free(s);
+
+    /* WHATWG's pointer-7457 override: 0x81 0x35 0xF4 0x37 is U+E7C7,
+     * not the codec's U+1E3F. */
+    s = dec("\x81\x35\xF4\x37", 4, "gb18030");
+    ASSERT_STR_EQ(s, "\xEE\x9F\x87");
+    free(s);
+
+    /* A pointer in the invalid gap (39420: 0x84 0x31 0xA5 0x30) is
+     * U+FFFD. */
+    s = dec("\x84\x31\xA5\x30", 4, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+
+    /* ASCII rides through. */
+    s = dec("hi", 2, "gb18030");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* A lead at EOF, a truncated four-byte form, and a lead whose next
+     * byte is ASCII (handed back, not swallowed). */
+    s = dec("\x81", 1, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\x81\x30", 2, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\x81 ", 2, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD ");
+    free(s);
+
+    /* A digit second byte whose third byte is not a lead restores the
+     * second byte (and the byte after it) to the queue. */
+    s = dec("\x81\x30x", 3, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD"
+                     "0x");
+    free(s);
+
+    /* 0xFF starts nothing. */
+    s = dec("\xFF", 1, "gb18030");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -626,8 +703,12 @@ static void test_charset_supported(void)
     ASSERT_EQ(nm_charset_supported("euc-kr"), 1);
     ASSERT_EQ(nm_charset_supported("cp949"), 1);
     ASSERT_EQ(nm_charset_supported("ks_c_5601-1987"), 1);
+    /* gb18030 has its two-byte and four-byte tables. */
+    ASSERT_EQ(nm_charset_supported("gb18030"), 1);
+    ASSERT_EQ(nm_charset_supported("gbk"), 1);
+    ASSERT_EQ(nm_charset_supported("gb2312"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
-    ASSERT_EQ(nm_charset_supported("gbk"), 0);
+    ASSERT_EQ(nm_charset_supported("iso-2022-jp"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
 }
 
@@ -648,5 +729,6 @@ int main(void)
     RUN_TEST(test_charset_decode_euc_jp);
     RUN_TEST(test_charset_decode_big5);
     RUN_TEST(test_charset_decode_euc_kr);
+    RUN_TEST(test_charset_decode_gb18030);
     TEST_SUMMARY();
 }

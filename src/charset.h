@@ -12,7 +12,8 @@
  * cp932, ucs-2, …) before anything reads them. Supported labels:
  * utf-8, utf-16 (LE/BE), us-ascii, shift_jis (Windows-932 pair table),
  * euc-jp (JIS X 0208/0212 pair tables), big5 (HKSCS included),
- * euc-kr (the Unified Hangul Code superset),
+ * euc-kr (the Unified Hangul Code superset), gb18030 (two-byte table and
+ * four-byte ranges, astral plane included),
  * and the single-byte tables (charset_tables.h): windows-1252,
  * windows-1250/1251/1254, the iso-8859-2/5/7/15 family and
  * koi8-r/koi8-u — iso-8859-1 decodes as windows-1252 (the HTML C1

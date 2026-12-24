@@ -792,6 +792,51 @@ static void test_web_fetch_euc_kr_decodes(void)
     nm_ts_stop(s);
 }
 
+/* gb18030 is decoded both from the Content-Type label (gbk) and from a
+ * gb2312 meta declaration, astral plane included. */
+static void test_web_fetch_gb18030_decodes(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=gbk",
+              "<html><body><p>\xD6\xD0</p></body></html>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/gbk\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "\xE4\xB8\xAD")); /* 中 */
+    ASSERT_NULL(strstr(r.output, "Note: the page declares"));
+    ASSERT_NULL(strstr(r.output, "\xEF\xBF\xBD"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<html><head><meta charset=\"gb2312\"></head>"
+              "<body><p>\xD6\xD0 \x94\x39\xFC\x36</p></body></html>");
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/gb2312\"}", base);
+    ts = nm_toolset_new_defaults();
+    r = wf_drive(s2, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "\xE4\xB8\xAD"));     /* 中 */
+    ASSERT_NOT_NULL(strstr(r.output, "\xF0\x9F\x98\x80")); /* 😀 */
+    ASSERT_NULL(strstr(r.output, "Note: the page declares"));
+    ASSERT_NULL(strstr(r.output, "\xEF\xBF\xBD"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s2);
+}
+
 /* An XML body's charset can come from its own declaration when the HTTP
  * header does not name one (application/xml passes through verbatim,
  * decoded). */
@@ -1876,6 +1921,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_euc_jp_decodes);
     RUN_TEST(test_web_fetch_big5_decodes);
     RUN_TEST(test_web_fetch_euc_kr_decodes);
+    RUN_TEST(test_web_fetch_gb18030_decodes);
     RUN_TEST(test_web_fetch_xml_declaration_charset);
     RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_missing_content_type);

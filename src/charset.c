@@ -659,6 +659,115 @@ static void decode_euc_kr(const char *src, size_t len, NmStrBuf *out)
     }
 }
 
+/* The gb18030 four-byte ranges code point for a pointer: 0 when the
+ * pointer is in the gap or past the astral ceiling, otherwise the range
+ * run's code point plus the pointer delta. Pointer 7457 carries WHATWG's
+ * legacy override (U+E7C7) rather than the codec's U+1E3F. */
+static unsigned long gb18030_range_cp(size_t ptr)
+{
+    if ((ptr > 39419 && ptr < 189000) || ptr > 1237575)
+        return 0;
+    if (ptr == 7457)
+        return 0xE7C7;
+    size_t lo = 0, hi = NM_GB18030_RANGE_COUNT;
+    while (lo + 1 < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (nm_gb18030_ranges[mid].pointer <= ptr)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return nm_gb18030_ranges[lo].cp +
+           (unsigned long)(ptr - nm_gb18030_ranges[lo].pointer);
+}
+
+/* gb18030 (the WHATWG algorithm): ASCII as itself, 0x80 is the euro
+ * sign, a lead 0x81..0xFE plus a trail indexes the two-byte table, and
+ * a digit second byte starts the four-byte form whose pointer indexes
+ * the ranges table (the astral plane included). Malformed bytes become
+ * U+FFFD; an ASCII byte a broken sequence restored to the queue is
+ * handed back to the loop, never swallowed. */
+static void decode_gb18030(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80) {
+            put_byte(out, (char)c);
+            i++;
+            continue;
+        }
+        if (c == 0x80) {
+            put_utf8(out, 0x20AC); /* € */
+            i++;
+            continue;
+        }
+        if (c < 0x81 || c > 0xFE) {
+            put_replacement(out);
+            i++;
+            continue;
+        }
+        if (i + 1 >= len) {
+            put_replacement(out); /* lead at EOF */
+            break;
+        }
+        unsigned char b2 = (unsigned char)src[i + 1];
+        if (b2 >= 0x30 && b2 <= 0x39) {
+            if (i + 2 >= len) {
+                put_replacement(out); /* EOF before the third byte */
+                break;
+            }
+            unsigned char b3 = (unsigned char)src[i + 2];
+            if (b3 < 0x81 || b3 > 0xFE) {
+                /* The second byte is a digit but the third is not a lead:
+                 * the second byte and this one go back to the queue. */
+                put_replacement(out);
+                i += 1;
+                continue;
+            }
+            if (i + 3 >= len) {
+                put_replacement(out); /* EOF before the fourth byte */
+                break;
+            }
+            unsigned char b4 = (unsigned char)src[i + 3];
+            if (b4 < 0x30 || b4 > 0x39) {
+                /* The third byte is valid but the fourth is not a digit:
+                 * the second, third and this byte go back to the queue. */
+                put_replacement(out);
+                i += 1;
+                continue;
+            }
+            size_t ptr =
+                ((size_t)(c - 0x81) * 10 + (b2 - 0x30)) * 1260 +
+                ((size_t)(b3 - 0x81) * 10 + (b4 - 0x30));
+            unsigned long cp = gb18030_range_cp(ptr);
+            if (cp)
+                put_utf8(out, cp);
+            else
+                put_replacement(out);
+            i += 4;
+            continue;
+        }
+        if ((b2 >= 0x40 && b2 <= 0x7E) || (b2 >= 0x80 && b2 <= 0xFE)) {
+            size_t off = b2 < 0x7F ? 0x40 : 0x41;
+            size_t ptr = (size_t)(c - 0x81) * 190 + (b2 - off);
+            unsigned long cp =
+                ptr < NM_GB18030_POINTERS ? nm_gb18030_table[ptr] : 0;
+            if (cp)
+                put_utf8(out, cp);
+            else
+                put_replacement(out);
+            i += 2;
+            continue;
+        }
+        put_replacement(out);
+        if (b2 < 0x80)
+            i += 1; /* ASCII second byte restored */
+        else
+            i += 2;
+    }
+}
+
 static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
 {
     size_t i = 0;
@@ -753,7 +862,11 @@ static const struct
     { "ujis", "euc-jp" },
     { "cseucpkdfmtjapanese", "euc-jp" },
     { "gb2312", "gb18030" },
+    { "gb_2312-80", "gb18030" },
+    { "csgb2312", "gb18030" },
+    { "chinese", "gb18030" },
     { "gbk", "gb18030" },
+    { "x-gbk", "gb18030" },
     { "gb18030", "gb18030" },
     { "big5", "big5" },
     { "big5-hkscs", "big5" },
@@ -832,7 +945,8 @@ static int canonical_supported(const char *lab)
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
            strcmp(lab, "us-ascii") == 0 || strcmp(lab, "shift_jis") == 0 ||
            strcmp(lab, "euc-jp") == 0 || strcmp(lab, "big5") == 0 ||
-           strcmp(lab, "euc-kr") == 0 || singlebyte_map(lab) != NULL;
+           strcmp(lab, "euc-kr") == 0 || strcmp(lab, "gb18030") == 0 ||
+           singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -875,6 +989,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_big5(src, len, out);
     } else if (strcmp(lab, "euc-kr") == 0) {
         decode_euc_kr(src, len, out);
+    } else if (strcmp(lab, "gb18030") == 0) {
+        decode_gb18030(src, len, out);
     } else if (singlebyte_map(lab)) {
         decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {

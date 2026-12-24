@@ -1055,7 +1055,9 @@ the ledger answers. It lives and dies with the agent.
   over generated JIS X 0208 and JIS X 0212 pair tables), Big5 (the WHATWG
   algorithm over a 32-bit HKSCS-inclusive table, the four two-codepoint
   pointers expanded by the decoder), EUC-KR (the WHATWG algorithm over a
-  Unified Hangul Code table) and the
+  Unified Hangul Code table), gb18030 (the WHATWG algorithm over a
+  two-byte table and a four-byte ranges table, astral plane included;
+  gb2312/gbk labels decode through it) and the
   single-byte tables
   are decoded (windows-1252, windows-1250/1251/1254, iso-8859-2/5/7/15,
   koi8-r/koi8-u — iso-8859-1 decodes as windows-1252, the HTML C1

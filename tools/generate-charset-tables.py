@@ -4,8 +4,8 @@
 WHAT IT IS
     src/charset_tables.h holds the byte-to-Unicode maps charset.c decodes:
     every single-byte encoding, the Shift_JIS pair table, the EUC-JP
-    (JIS X 0208 + JIS X 0212) pair tables, the Big5 table and the EUC-KR
-    table. The tables are RESOLVED
+    (JIS X 0208 + JIS X 0212) pair tables, the Big5 table, the EUC-KR
+    table and the gb18030 two-byte and ranges tables. The tables are RESOLVED
     from Python's codec tables (the Unicode mapping data shipped with the
     interpreter), never hand-written; regenerate with `make charset-tables`
     - a release-time step that `make` and `make check` never run, like the
@@ -185,6 +185,78 @@ def euc_kr_table():
     return t
 
 
+# gb18030 two-byte space (WHATWG layout): leads 0x81..0xFE (126), trails
+# 0x40..0x7E and 0x80..0xFE (63 + 127 = 190) -> 23940 pointers, the
+# pointer formula (lead - 0x81) * 190 + (trail - offset), offset 0x40
+# below 0x7F and 0x41 above. The four-byte side is the ranges table,
+# scanned from the same codec over the two valid pointer spans.
+GB18030_LEADS = list(range(0x81, 0xFF))
+GB18030_TRAILS = list(range(0x40, 0x7F)) + list(range(0x80, 0xFF))
+GB18030_POINTERS = len(GB18030_LEADS) * len(GB18030_TRAILS)
+
+
+def gb18030_table():
+    """The 23940 gb18030 two-byte pointers (0 = unmapped)."""
+    t = [0] * GB18030_POINTERS
+    for lead in GB18030_LEADS:
+        for trail in GB18030_TRAILS:
+            off = 0x40 if trail < 0x7F else 0x41
+            ptr = (lead - 0x81) * 190 + (trail - off)
+            try:
+                s = bytes([lead, trail]).decode("gb18030")
+            except UnicodeDecodeError:
+                continue
+            if len(s) != 1:
+                continue
+            cp = ord(s)
+            if 0 < cp <= 0xFFFF and ptr < GB18030_POINTERS:
+                t[ptr] = cp
+    return t
+
+
+def gb18030_bytes(ptr):
+    """The four bytes for a gb18030 4-byte pointer."""
+    b4 = ptr % 10
+    ptr //= 10
+    b3 = ptr % 126
+    ptr //= 126
+    b2 = ptr % 10
+    ptr //= 10
+    return bytes([ptr + 0x81, b2 + 0x30, b3 + 0x81, b4 + 0x30])
+
+
+def gb18030_ranges():
+    """The four-byte pointer->code point ranges (WHATWG index format:
+    linear runs, so a lookup adds the pointer delta to the run's code
+    point). Scanned from the codec over the two valid pointer spans:
+    0..39419 (BMP) and 189000..1237575 (astral)."""
+    ranges = []
+
+    def scan(lo, hi):
+        prev_ptr = None
+        prev_cp = None
+        for p in range(lo, hi + 1):
+            try:
+                s = gb18030_bytes(p).decode("gb18030")
+            except UnicodeDecodeError:
+                prev_ptr = None
+                prev_cp = None
+                continue
+            if len(s) != 1:
+                prev_ptr = None
+                prev_cp = None
+                continue
+            cp = ord(s)
+            if prev_ptr is None or p != prev_ptr + 1 or cp != prev_cp + 1:
+                ranges.append((p, cp))
+            prev_ptr = p
+            prev_cp = cp
+
+    scan(0, 39419)
+    scan(189000, 1237575)
+    return ranges
+
+
 def header_text():
     out = [
         "/* charset_tables.h - GENERATED charset tables.",
@@ -220,6 +292,13 @@ def header_text():
         " * layout: leads 0x81..0xFE, trails 0x41..0xFE, 23940 pointers; 0 =",
         " * unmapped), resolved from cp949 (the Unified Hangul Code superset",
         " * browsers decode as EUC-KR).",
+        " *",
+        " * nm_gb18030_table is the gb18030 two-byte space (WHATWG pointer",
+        " * layout: leads 0x81..0xFE, trails 0x40..0x7E and 0x80..0xFE, 23940",
+        " * pointers; 0 = unmapped), resolved from gb18030.",
+        " * nm_gb18030_ranges is the four-byte linear range table (pointer ->",
+        " * code point, astral plane included), scanned from the same codec.",
+        " * The WHATWG override for pointer 7457 (U+E7C7) is the decoder's.",
         " */",
         "",
         "#ifndef NM_CHARSET_TABLES_H",
@@ -288,6 +367,35 @@ def header_text():
     for i in range(0, EUCKR_POINTERS, 8):
         row = ", ".join("0x%04X" % cp for cp in kr[i : i + 8])
         out.append("    %s," % row)
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
+    out.append("#define NM_GB18030_POINTERS %d" % GB18030_POINTERS)
+    out.append("")
+    out.append("static const unsigned short nm_gb18030_table[NM_GB18030_POINTERS] = {")
+    out.append("    /* clang-format off */")
+    gb = gb18030_table()
+    for i in range(0, GB18030_POINTERS, 8):
+        row = ", ".join("0x%04X" % cp for cp in gb[i : i + 8])
+        out.append("    %s," % row)
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
+    ranges = gb18030_ranges()
+    out.append("typedef struct")
+    out.append("{")
+    out.append("    unsigned long pointer;")
+    out.append("    unsigned long cp;")
+    out.append("} NmGb18030Range;")
+    out.append("")
+    out.append("#define NM_GB18030_RANGE_COUNT %d" % len(ranges))
+    out.append("")
+    out.append(
+        "static const NmGb18030Range nm_gb18030_ranges[NM_GB18030_RANGE_COUNT] " "= {"
+    )
+    out.append("    /* clang-format off */")
+    for pointer, cp in ranges:
+        out.append("    { %d, 0x%04X }," % (pointer, cp))
     out.append("    /* clang-format on */")
     out.append("};")
     out.append("")
