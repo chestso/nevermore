@@ -305,14 +305,17 @@ static void test_html_pre_and_table(void)
     ASSERT_STR_EQ(s, "| a | b |\n| --- | --- |\n| 1 | 2 |");
     free(s);
 
+    /* A one-cell row is a layout table, not a markdown table: plain text,
+     * no pipes, no separator. */
     s = conv("<table><tr><td>only</td></tr></table><p>after</p>", NULL, 0,
              NULL);
-    ASSERT_STR_EQ(s, "| only |\n| --- |\n\nafter");
+    ASSERT_STR_EQ(s, "only\n\nafter");
     free(s);
 
     /* An empty first row does not consume the header slot. */
-    s = conv("<table><tr></tr><tr><td>x</td></tr></table>", NULL, 0, NULL);
-    ASSERT_STR_EQ(s, "| x |\n| --- |");
+    s = conv("<table><tr></tr><tr><td>x</td><td>y</td></tr></table>", NULL, 0,
+             NULL);
+    ASSERT_STR_EQ(s, "| x | y |\n| --- | --- |");
     free(s);
 }
 
@@ -331,21 +334,48 @@ static void test_html_table_cell_keeps_the_row(void)
     free(s);
 
     /* A <pre> in a cell collapses like any other text. */
-    s = conv("<table><tr><td><pre>a\nb</pre></td></tr></table>", NULL, 0,
-             NULL);
-    ASSERT_STR_EQ(s, "| a b |\n| --- |");
+    s = conv("<table><tr><td><pre>a\nb</pre></td><td>c</td></tr></table>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| a b | c |\n| --- | --- |");
     free(s);
 
-    /* A nested table contributes its text, not pipes inside the cell. */
-    s = conv("<table><tr><td><table><tr><td>n</td></tr></table></td>"
-             "</tr></table>",
+    /* A nested table inside a data cell contributes its text, not pipes
+     * and not newlines: its cells are space-separated in the row. */
+    s = conv("<table><tr><th>a</th><th>b</th></tr>"
+             "<tr><td><table><tr><td>n</td><td>m</td></tr></table></td>"
+             "<td>b2</td></tr></table>",
              NULL, 0, NULL);
-    ASSERT_STR_EQ(s, "| n |\n| --- |");
+    ASSERT_STR_EQ(s, "| a | b |\n| --- | --- |\n| n m | b2 |");
     free(s);
 
     /* An <hr> in a cell is dropped. */
-    s = conv("<table><tr><td><hr>x</td></tr></table>", NULL, 0, NULL);
-    ASSERT_STR_EQ(s, "| x |\n| --- |");
+    s = conv("<table><tr><td><hr>x</td><td>y</td></tr></table>", NULL, 0,
+             NULL);
+    ASSERT_STR_EQ(s, "| x | y |\n| --- | --- |");
+    free(s);
+}
+
+/* A table whose first non-empty row has one cell is a layout wrapper:
+ * no pipes, one row per line, and a nested table keeps its own markdown
+ * rows (HN's whole page is one such table around the header, story and
+ * footer tables). */
+static void test_html_layout_table_reads_as_lines(void)
+{
+    char *s = conv("<table>"
+                   "<tr><td><table><tr><th>A</th><th>B</th></tr>"
+                   "<tr><td>1</td><td>2</td></tr></table></td></tr>"
+                   "<tr><td>footer text</td></tr>"
+                   "</table>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| A | B |\n| --- | --- |\n| 1 | 2 |\n\nfooter text");
+    free(s);
+
+    /* A layout row with two cells keeps them on one line, space
+     * separated (the row itself is the line, not the cell). */
+    s = conv("<table><tr><td>title</td></tr>"
+             "<tr><td>one</td><td>two</td></tr></table>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "title\none two");
     free(s);
 }
 
@@ -821,6 +851,7 @@ int main(void)
     RUN_TEST(test_html_inline_markup);
     RUN_TEST(test_html_pre_and_table);
     RUN_TEST(test_html_table_cell_keeps_the_row);
+    RUN_TEST(test_html_layout_table_reads_as_lines);
     RUN_TEST(test_html_link_label_on_one_line);
     RUN_TEST(test_html_empty_link_dropped);
     RUN_TEST(test_html_malformed_input);

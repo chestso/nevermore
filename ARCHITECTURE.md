@@ -1056,10 +1056,14 @@ the ledger answers. It lives and dies with the agent.
   is short) dropped, a `<header>` with a heading or prose kept,
   block/heading/list/pre/link/table markup (an image contributes its alt
   text only, never its URL; Markdown header separator;
-  a table row and a link label stay on one line — inside a cell or a link a
-  block break becomes a space and the heading prefix, the list bullet (`· `
-  instead), the pre fence, an `<hr>` and a nested table's pipes are
-  suppressed; a link whose label produced no bytes is dropped whole, no
+  a table row and a link label stay on one line — inside a data cell or a
+  link a block break becomes a space and the heading prefix, the list
+  bullet (`· ` instead), the pre fence, an `<hr>` and a nested table's
+  pipes are suppressed; a table whose first non-empty row has one cell is a
+  layout wrapper (bounded lookahead at `<table>`): rows are plain lines, no
+  pipes or separator, cells space-separated, a nested data table inside it
+  keeping its own markdown rows; a table nested inside a data cell flattens
+  into the row; a link whose label produced no bytes is dropped whole, no
   `[](url)` shell, and does not count for the header rule), HTML5 named and
   numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,

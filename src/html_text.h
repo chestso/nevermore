@@ -19,12 +19,17 @@
  * the 80-byte floor, since a masthead's link text is short), and
  * opts->keep_landmarks turns the landmark drop off for a caller that
  * wants a second look at a page whose visible text lived in there.
- * A table row and a link label stay on one line: inside a cell or a link
- * a block break is a collapsed space, and the line-level markup — the
- * heading prefix, the list bullet (a "· " separator instead), the pre
+ * A table row and a link label stay on one line: inside a data cell or a
+ * link a block break is a collapsed space, and the line-level markup —
+ * the heading prefix, the list bullet (a "· " separator instead), the pre
  * fence, an <hr>, the row and separator pipes of a nested table — is
  * suppressed, because markdown cannot continue a row or a label across a
- * newline. A link whose label produced no bytes (an icon, an image with
+ * newline. A table whose first non-empty row has one cell is a layout
+ * wrapper, not a data table (a bounded lookahead at <table>): its rows
+ * are plain lines, no pipes or separator, cells space-separated, and its
+ * content keeps its block markup — a nested data table inside it keeps its
+ * own markdown rows (a page laid out as one big <table> reads as lines).
+ * A link whose label produced no bytes (an icon, an image with
  * no alt, a stray <div>) is dropped whole — no empty "[](url)" shell, and
  * it does not count as a link for the header rule.
  * Whitespace outside <pre> collapses; relative links are

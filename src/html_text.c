@@ -30,6 +30,18 @@
 #define HEADER_MIN_LINKS   2
 /* Nested candidate stack limit; a container opened past it is content. */
 #define CAND_MAX_DEPTH 8
+/* Table nesting levels whose state is tracked; deeper tables share the
+ * last slot (no real page nests sixteen). */
+#define TABLE_LEVELS 16
+/* A table's first row is a data row when it has two or more cells and a
+ * layout wrapper when it has one (HN's whole page is one <table> whose
+ * rows wrap the header, story and footer tables; Wikipedia's infobox
+ * opens with a title cell). Decided by a bounded lookahead at <table>:
+ * a first row not found within the window (truncated, malformed, no
+ * row) keeps the markdown table shape. */
+#define TABLE_KIND_DATA   0
+#define TABLE_KIND_LAYOUT 1
+#define TABLE_SCAN_MAX    8192
 
 /* One link-farm candidate frame: the buffered output of an open
  * container plus the emission state to restore if it is discarded. */
@@ -50,9 +62,10 @@ typedef struct
     int sv_in_italic;
     int sv_in_code;
     int sv_table_depth;
-    int sv_table_first_row;
-    int sv_table_row_cells;
-    int sv_cell_depth;
+    int sv_table_kind[TABLE_LEVELS];
+    int sv_table_first_row[TABLE_LEVELS];
+    int sv_table_row_cells[TABLE_LEVELS];
+    int sv_table_cell[TABLE_LEVELS];
     NmStrBuf buf;
 } Cand;
 
@@ -89,11 +102,12 @@ typedef struct
     int in_bold;
     int in_italic;
     int in_code;
-    int table_depth;
-    int table_first_row;
-    int table_row_cells;
-    int cell_depth;    /* open td/th frames, nested tables included */
-    NmStrBuf link_url; /* resolved href of the open link (reused) */
+    int table_depth;                   /* open <table> frames, index into the arrays below */
+    int table_kind[TABLE_LEVELS];      /* TABLE_KIND_DATA / _LAYOUT */
+    int table_first_row[TABLE_LEVELS]; /* separator not emitted yet */
+    int table_row_cells[TABLE_LEVELS];
+    int table_cell[TABLE_LEVELS]; /* a data table's td/th is open here */
+    NmStrBuf link_url;            /* resolved href of the open link (reused) */
     /* The open link's rollback point: an empty label drops the whole
      * link, so the emission state before '[' is kept. */
     size_t link_pos;
@@ -287,14 +301,99 @@ static char last_emitted(const Html *h)
     return '\0';
 }
 
+/* Level index of the innermost open <table>, or -1. */
+static int table_lvl(const Html *h)
+{
+    if (h->table_depth <= 0)
+        return -1;
+    return h->table_depth <= TABLE_LEVELS ? h->table_depth - 1
+                                          : TABLE_LEVELS - 1;
+}
+
+/* The bounded lookahead that classifies a table at its open tag: the
+ * first row that has a cell decides — two or more cells is a data
+ * table, one is a layout wrapper. Cells of nested tables are not
+ * counted, so a first cell that wraps a table still counts one, and
+ * empty rows before it are skipped. No such row inside the window
+ * (truncated, malformed, no row): data, the markdown table shape. */
+static int table_kind_lookahead(const Html *h, size_t from)
+{
+    size_t lim = h->len - from < TABLE_SCAN_MAX ? h->len
+                                                : from + TABLE_SCAN_MAX;
+    int nested = 0, in_row = 0, cells = 0;
+    size_t p = from;
+    while (p < lim) {
+        if (h->in[p] != '<') {
+            p++;
+            continue;
+        }
+        if (p + 4 <= lim && memcmp(h->in + p, "<!--", 4) == 0) {
+            size_t q = p + 4;
+            while (q + 2 < lim && !(h->in[q] == '-' && h->in[q + 1] == '-' &&
+                                    h->in[q + 2] == '>'))
+                q++;
+            p = q + 3 < lim ? q + 3 : lim;
+            continue;
+        }
+        size_t q = p + 1;
+        int closing = 0;
+        if (q < lim && h->in[q] == '/') {
+            closing = 1;
+            q++;
+        }
+        char name[8];
+        size_t nl = 0;
+        while (q < lim && is_alpha(h->in[q]) && nl + 1 < sizeof(name))
+            name[nl++] = lower(h->in[q++]);
+        name[nl] = '\0';
+        while (q < lim && h->in[q] != '>')
+            q++;
+        p = q < lim ? q + 1 : lim;
+        if (nl == 0)
+            continue;
+        if (strcmp(name, "table") == 0) {
+            if (closing) {
+                if (nested > 0)
+                    nested--;
+            } else {
+                nested++;
+            }
+            continue;
+        }
+        if (nested > 0)
+            continue;
+        if (strcmp(name, "tr") == 0) {
+            if (!closing) {
+                in_row = 1;
+                cells = 0;
+            } else if (in_row && cells > 0) {
+                return cells >= 2 ? TABLE_KIND_DATA : TABLE_KIND_LAYOUT;
+            }
+            continue;
+        }
+        if (in_row && !closing &&
+            (strcmp(name, "td") == 0 || strcmp(name, "th") == 0))
+            cells++;
+    }
+    return TABLE_KIND_DATA;
+}
+
 /* A row cell or a link label is one output line: markdown has no way to
  * continue a table row or a link label across a newline. Inside one, a
  * break is a collapsed space and the line-level markup (the heading
  * prefix, the list bullet, the pre fence, the row and separator pipes)
- * is suppressed. */
+ * is suppressed. A data table's open cell is what puts its content in
+ * scope; a layout table has no cells in that sense, and a table nested
+ * inside a data cell inherits the scope (it flattens into the row). */
 static int in_inline_scope(const Html *h)
 {
-    return h->cell_depth > 0 || h->in_link;
+    if (h->in_link)
+        return 1;
+    int top = table_lvl(h);
+    for (int i = 0; i <= top; i++)
+        if (h->table_cell[i])
+            return 1;
+    return 0;
 }
 
 /* An inline-scope break: a space after content, nothing next to a space
@@ -630,9 +729,12 @@ static void cand_begin(Html *h, const char *tag)
     c->sv_in_italic = h->in_italic;
     c->sv_in_code = h->in_code;
     c->sv_table_depth = h->table_depth;
-    c->sv_table_first_row = h->table_first_row;
-    c->sv_table_row_cells = h->table_row_cells;
-    c->sv_cell_depth = h->cell_depth;
+    memcpy(c->sv_table_kind, h->table_kind, sizeof(c->sv_table_kind));
+    memcpy(c->sv_table_first_row, h->table_first_row,
+           sizeof(c->sv_table_first_row));
+    memcpy(c->sv_table_row_cells, h->table_row_cells,
+           sizeof(c->sv_table_row_cells));
+    memcpy(c->sv_table_cell, h->table_cell, sizeof(c->sv_table_cell));
     nm_strbuf_reset(&c->buf);
 }
 
@@ -647,9 +749,12 @@ static void cand_restore(Html *h, const Cand *c)
     h->in_italic = c->sv_in_italic;
     h->in_code = c->sv_in_code;
     h->table_depth = c->sv_table_depth;
-    h->table_first_row = c->sv_table_first_row;
-    h->table_row_cells = c->sv_table_row_cells;
-    h->cell_depth = c->sv_cell_depth;
+    memcpy(h->table_kind, c->sv_table_kind, sizeof(h->table_kind));
+    memcpy(h->table_first_row, c->sv_table_first_row,
+           sizeof(h->table_first_row));
+    memcpy(h->table_row_cells, c->sv_table_row_cells,
+           sizeof(h->table_row_cells));
+    memcpy(h->table_cell, c->sv_table_cell, sizeof(h->table_cell));
 }
 
 /* Finish the top candidate frame: drop a link farm, commit anything
@@ -1030,24 +1135,38 @@ static void open_tag(Html *h, const Tag *t)
         return;
     }
     if (strcmp(n, "tr") == 0) {
+        int l = table_lvl(h);
+        if (l >= 0 && h->table_kind[l] == TABLE_KIND_LAYOUT) {
+            /* A layout row is a line of its own, no pipes. */
+            block_break(h, 1);
+            h->table_row_cells[l] = 0;
+            return;
+        }
         if (!in_inline_scope(h)) {
             hard_break(h);
-            if (h->table_depth > 0)
-                h->table_row_cells = 0;
+            if (l >= 0)
+                h->table_row_cells[l] = 0;
         }
         return;
     }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
-        if (!in_inline_scope(h) && h->table_depth > 0) {
+        int l = table_lvl(h);
+        if (l >= 0 && h->table_kind[l] == TABLE_KIND_DATA &&
+            !in_inline_scope(h)) {
             emit_inline(h, "| ", 2);
-            h->table_row_cells++;
+            h->table_row_cells[l]++;
+            h->table_cell[l] = 1;
         }
-        h->cell_depth++;
         return;
     }
     if (strcmp(n, "table") == 0) {
-        if (h->table_depth++ == 0)
-            h->table_first_row = 1;
+        int l = h->table_depth < TABLE_LEVELS ? h->table_depth
+                                              : TABLE_LEVELS - 1;
+        h->table_kind[l] = table_kind_lookahead(h, h->pos);
+        h->table_first_row[l] = 1;
+        h->table_row_cells[l] = 0;
+        h->table_cell[l] = 0;
+        h->table_depth++;
     }
     if (strcmp(n, "pre") == 0) {
         if (in_inline_scope(h))
@@ -1125,26 +1244,32 @@ static void close_tag(Html *h, const Tag *t)
         /* Close the row, then emit the Markdown header separator after
          * the table's first non-empty row. The next row's open_tag
          * emits the line break. */
-        if (!in_inline_scope(h) && h->table_depth > 0 &&
-            h->table_row_cells > 0) {
+        int l = table_lvl(h);
+        if (l >= 0 && h->table_kind[l] == TABLE_KIND_DATA &&
+            !in_inline_scope(h) && h->table_row_cells[l] > 0) {
             emit_inline(h, "|", 1);
-            if (h->table_first_row) {
+            if (h->table_first_row[l]) {
                 hard_break(h);
-                for (int i = 0; i < h->table_row_cells; i++)
+                for (int i = 0; i < h->table_row_cells[l]; i++)
                     emit_inline(h, "| --- ", 6);
                 emit_inline(h, "|", 1);
-                h->table_first_row = 0;
+                h->table_first_row[l] = 0;
             }
-            h->table_row_cells = 0;
+            h->table_row_cells[l] = 0;
         }
         return;
     }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
-        if (h->cell_depth > 0)
-            h->cell_depth--;
-        if (!in_inline_scope(h) && h->table_depth > 0) {
-            h->pending_space = 0; /* the cell's own trailing space stands in */
+        int l = table_lvl(h);
+        if (l >= 0 && h->table_cell[l]) {
+            /* A piped data cell: close it with its own trailing space. */
+            h->table_cell[l] = 0;
+            h->pending_space = 0;
             emit_inline(h, " ", 1);
+        } else if (l >= 0) {
+            /* A layout cell, or a flattened cell inside a data cell:
+             * separate it from its sibling by a space. */
+            inline_break(h);
         }
         return;
     }
