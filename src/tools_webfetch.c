@@ -82,6 +82,24 @@ int nm_tool_web_fetch_allow_private(void)
              : 0;
 }
 
+size_t nm_tool_web_fetch_max_output(void)
+{
+    NmConfig *c = nm_config_store();
+    const char *v =
+        c ? nm_config_resolve(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, NULL) : NULL;
+    /* Parsed here, not with nm_config_resolve_int: that helper clamps at
+     * 100000 (the rounds-shaped cap) and this key's ceiling is higher. */
+    if (!v || !*v)
+        return NM_WEBFETCH_DEFAULT_MAX_OUTPUT;
+    char *end = NULL;
+    unsigned long n = strtoul(v, &end, 10);
+    if (!end || *end || n < 1)
+        return NM_WEBFETCH_DEFAULT_MAX_OUTPUT;
+    if (n > NM_WEBFETCH_MAX_OUTPUT_CEILING)
+        n = NM_WEBFETCH_MAX_OUTPUT_CEILING;
+    return (size_t)n;
+}
+
 /* ---------------------------------------------------------------- */
 /* Content-type classification                                       */
 /* ---------------------------------------------------------------- */
@@ -181,6 +199,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     nm_json_free(args);
 
     int timeout_ms = nm_tool_web_fetch_timeout_ms();
+    size_t max_out = nm_tool_web_fetch_max_output();
     unsigned connect_policy = nm_tool_web_fetch_allow_private()
                                   ? 0
                                   : NM_CONNECT_POLICY_PUBLIC_ONLY;
@@ -314,16 +333,16 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         size_t notice_len = out.len;
         if (html) {
             NmHtmlTextOpts ho = { .base_url = final_url,
-                                  .max_out = NM_TOOL_MAX_OUTPUT };
+                                  .max_out = max_out };
             if (nm_html_text(body_p, body_n, &ho, &out))
                 truncated = 1;
         } else {
             size_t n = body_n;
-            if (out.len >= NM_TOOL_MAX_OUTPUT) {
+            if (out.len >= max_out) {
                 truncated = 1;
                 n = 0;
-            } else if (n > NM_TOOL_MAX_OUTPUT - out.len) {
-                n = NM_TOOL_MAX_OUTPUT - out.len;
+            } else if (n > max_out - out.len) {
+                n = max_out - out.len;
                 truncated = 1;
             }
             nm_strbuf_add(&out, body_p, n);
@@ -342,9 +361,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     char *body = NULL;
     int had_out = out.len > 0;
     if (had_out) {
-        int cut = truncated || out.len > NM_TOOL_MAX_OUTPUT;
-        body = cut ? nm_truncate_tail(out.p, NM_TOOL_MAX_OUTPUT,
-                                      TRUNCATION_FOOTER)
+        int cut = truncated || out.len > max_out;
+        body = cut ? nm_truncate_tail(out.p, max_out, TRUNCATION_FOOTER)
                    : strdup(out.p);
     }
     nm_strbuf_free(&out);
@@ -359,8 +377,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                                 "web_fetch: out of memory");
     }
     snprintf(status_line, slen, "Fetched %s (HTTP %d)", final_url, status);
-    NmToolResult r = nm_tool_result_head(
-        status_line, status >= 200 && status < 300, body);
+    NmToolResult r = nm_tool_result_head_budget(
+        status_line, status >= 200 && status < 300, body, max_out);
     free(status_line);
     free(body);
     nm_strbuf_free(&cur);
@@ -388,8 +406,8 @@ static void wf_render(const NmTool *tool, NmToolWire *out)
     nm_tool_fmt_ms(dur, sizeof(dur), nm_tool_web_fetch_timeout_ms());
     snprintf(out->description, sizeof(out->description),
              "%s Per-request timeout: %s, a total deadline for the whole "
-             "request that cannot be set per call.",
-             tool->description, dur);
+             "request that cannot be set per call. Output cap: %zu bytes.",
+             tool->description, dur, nm_tool_web_fetch_max_output());
 }
 
 const NmTool nm_tool_web_fetch = {

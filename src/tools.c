@@ -199,25 +199,30 @@ char *nm_truncate_tail(const char *body, size_t max, const char *marker)
     return out;
 }
 
-/* Head-only clamp of a rendered tool body at NM_TOOL_MAX_OUTPUT, with
- * a byte-count omission notice (no head/tail split). */
-char *nm_clamp_output(const char *text)
+/* Head-only clamp of a rendered tool body at `max` bytes, with a
+ * byte-count omission notice (no head/tail split). */
+char *nm_clamp_output_max(const char *text, size_t max)
 {
     if (!text)
         text = "";
     size_t len = strlen(text);
-    if (len <= NM_TOOL_MAX_OUTPUT)
+    if (len <= max)
         return strdup(text);
     /* Build the notice, then recompute its byte count so the number
      * matches what the marker's length leaves room for. */
     char marker[64];
     size_t mlen = (size_t)snprintf(marker, sizeof(marker),
-                                   "\n... %zu bytes omitted ...\n",
-                                   len - NM_TOOL_MAX_OUTPUT);
-    size_t kept = NM_TOOL_MAX_OUTPUT - (mlen < NM_TOOL_MAX_OUTPUT ? mlen : 0);
+                                   "\n... %zu bytes omitted ...\n", len - max);
+    size_t kept = max - (mlen < max ? mlen : 0);
     snprintf(marker, sizeof(marker), "\n... %zu bytes omitted ...\n",
              len - kept);
-    return nm_truncate_tail(text, NM_TOOL_MAX_OUTPUT, marker);
+    return nm_truncate_tail(text, max, marker);
+}
+
+/* Head-only clamp of a rendered tool body at NM_TOOL_MAX_OUTPUT. */
+char *nm_clamp_output(const char *text)
+{
+    return nm_clamp_output_max(text, NM_TOOL_MAX_OUTPUT);
 }
 
 /* Job-output clamp (tools_internal.h): trim trailing whitespace,
@@ -359,9 +364,10 @@ void nm_toolset_add_skills(NmToolset *ts, const NmSkills *skills)
  * rule — or the structural "(empty)" marker. `ok` is the caller's read
  * of the status line it just wrote. OOM yields the refusal instead of a
  * result with a NULL body (the always-set output contract). */
-NmToolResult nm_tool_result_head(const char *status, int ok, const char *body)
+NmToolResult nm_tool_result_head_budget(const char *status, int ok,
+                                        const char *body, size_t max)
 {
-    char *clamped = body ? nm_clamp_output(body) : NULL;
+    char *clamped = body ? nm_clamp_output_max(body, max) : NULL;
     char *out = nm_tool_result_body(status, clamped);
     free(clamped);
     if (!out)
@@ -369,6 +375,11 @@ NmToolResult nm_tool_result_head(const char *status, int ok, const char *body)
     NmToolResult r = { .status = ok ? NM_TOOL_OK : NM_TOOL_ERR,
                        .output = out };
     return r;
+}
+
+NmToolResult nm_tool_result_head(const char *status, int ok, const char *body)
+{
+    return nm_tool_result_head_budget(status, ok, body, NM_TOOL_MAX_OUTPUT);
 }
 
 NmToolResult nm_tool_result_job(const char *status, int ok, const char *body)

@@ -184,6 +184,9 @@ static const struct
       "milliseconds (whole number >= 1)" },
     { NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE, "NEVERMORE_WEB_FETCH_ALLOW_PRIVATE",
       "off", "let web_fetch reach non-public addresses", "on|off" },
+    { NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, "NEVERMORE_WEB_FETCH_MAX_OUTPUT",
+      NM_STR(NM_WEBFETCH_DEFAULT_MAX_OUTPUT),
+      "the web_fetch output body budget", "bytes (whole number >= 1)" },
 };
 
 #define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
@@ -1107,6 +1110,7 @@ static int normalize_value(const char *key, const char *raw, char *out,
                strcmp(key, NM_CFG_KEY_CONNECT_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_SEARXNG_TIMEOUT) == 0 ||
                strcmp(key, NM_CFG_KEY_WEB_FETCH_TIMEOUT) == 0 ||
+               strcmp(key, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT) == 0 ||
                strcmp(key, NM_CFG_KEY_MAX_TOKENS) == 0) {
         if (!nm_config_valid_positive_int(raw))
             return 0;

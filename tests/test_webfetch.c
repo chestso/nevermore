@@ -56,6 +56,18 @@ static void wf_clear_allow_private(void)
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE);
 }
 
+static void wf_set_max_output(int n)
+{
+    char v[32];
+    snprintf(v, sizeof(v), "%d", n);
+    nm_config_runtime_set(g_cfg, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, v);
+}
+
+static void wf_clear_max_output(void)
+{
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT);
+}
+
 static char *base_for(int port, char *buf, size_t cap)
 {
     snprintf(buf, cap, "http://127.0.0.1:%d", port);
@@ -145,6 +157,7 @@ static void test_web_fetch_schema_and_render(void)
     t->render(t, &w);
     ASSERT_NOT_NULL(strstr(w.description, "30000 ms (30 s)"));
     ASSERT_NOT_NULL(strstr(w.description, "cannot be set per call"));
+    ASSERT_NOT_NULL(strstr(w.description, "Output cap: 30000 bytes"));
 
     wf_set_timeout(2500);
     NmToolWire w2 = { 0 };
@@ -174,6 +187,79 @@ static void test_web_fetch_allow_private_resolves_from_store(void)
     int on = nm_tool_web_fetch_allow_private();
     ASSERT_EQ(off, 0);
     ASSERT_EQ(on, 1);
+}
+
+static void test_web_fetch_max_output_resolves_from_store(void)
+{
+    wf_clear_max_output();
+    ASSERT_EQ(nm_tool_web_fetch_max_output(), (size_t)NM_TOOL_MAX_OUTPUT);
+    wf_set_max_output(1000);
+    ASSERT_EQ(nm_tool_web_fetch_max_output(), 1000u);
+    wf_set_max_output(900000);
+    ASSERT_EQ(nm_tool_web_fetch_max_output(),
+              (size_t)NM_WEBFETCH_MAX_OUTPUT_CEILING);
+    wf_clear_max_output();
+    ASSERT_EQ(nm_tool_web_fetch_max_output(), (size_t)NM_TOOL_MAX_OUTPUT);
+}
+
+static void test_web_fetch_max_output_small(void)
+{
+    char resp[8192];
+    char body[4096];
+    memset(body, 'y', sizeof(body) - 1);
+    body[sizeof(body) - 1] = '\0';
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/big\"}", base);
+
+    wf_set_max_output(512);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_clear_max_output();
+
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output,
+                           "(Content truncated. Fetch a more specific URL "
+                           "or section for the full text.)"));
+    ASSERT_TRUE(strlen(r.output) < 600);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+static void test_web_fetch_max_output_large(void)
+{
+    static char resp[64 * 1024];
+    static char body[40000];
+    memset(body, 'z', sizeof(body) - 1);
+    body[sizeof(body) - 1] = '\0';
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/huge\"}", base);
+
+    wf_set_max_output(60000);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_clear_max_output();
+
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NULL(strstr(r.output, "Content truncated"));
+    const char *z = strchr(r.output, 'z');
+    ASSERT_NOT_NULL(z);
+    ASSERT_EQ(strlen(z), sizeof(body) - 1);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
 }
 
 static void test_web_fetch_refuses_loopback_by_default(void)
@@ -1016,6 +1102,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_schema_and_render);
     RUN_TEST(test_web_fetch_timeout_resolves_from_store);
     RUN_TEST(test_web_fetch_allow_private_resolves_from_store);
+    RUN_TEST(test_web_fetch_max_output_resolves_from_store);
+    RUN_TEST(test_web_fetch_max_output_small);
+    RUN_TEST(test_web_fetch_max_output_large);
     RUN_TEST(test_web_fetch_refuses_loopback_by_default);
     RUN_TEST(test_web_fetch_args_validation);
     RUN_TEST(test_web_fetch_html_happy_path);

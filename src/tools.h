@@ -342,10 +342,26 @@ int nm_tool_web_search_timeout_ms(void);
  * from the store at the point of use. */
 #define NM_WEBFETCH_DEFAULT_TIMEOUT_MS 30000
 
+/* Output budget for every tool result body (bytes): the shared default
+ * from tools_internal.h, and web_fetch's default output cap. */
+#ifndef NM_TOOL_MAX_OUTPUT
+#define NM_TOOL_MAX_OUTPUT 30000
+#endif
+
+/* web_fetch output cap: the `web_fetch_max_output` key's default and
+ * the runtime ceiling (well below the tool protocol's 1 MiB cap). */
+#define NM_WEBFETCH_DEFAULT_MAX_OUTPUT NM_TOOL_MAX_OUTPUT
+#define NM_WEBFETCH_MAX_OUTPUT_CEILING (256u * 1024u)
+
 /* The effective deadline in ms, resolved from the store's
  * `web_fetch_timeout` key at the point of use: the built-in default
  * when the key is unset or no store is installed. */
 int nm_tool_web_fetch_timeout_ms(void);
+
+/* The effective web_fetch output budget in bytes, resolved from the
+ * store's `web_fetch_max_output` key at the point of use, clamped to
+ * the ceiling; the built-in default when unset or no store. */
+size_t nm_tool_web_fetch_max_output(void);
 
 /* Whether web_fetch may dial non-public addresses, resolved from the
  * store's `web_fetch_allow_private` key (default 0; no store = 0). */

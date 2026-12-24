@@ -5,8 +5,8 @@
 
 #include "tools.h"
 
-/* Output budget for every tool result body (bytes). */
-#define NM_TOOL_MAX_OUTPUT 30000
+/* Output budget for every tool result body (bytes): NM_TOOL_MAX_OUTPUT
+ * lives in tools.h (it is web_fetch's default too). */
 
 /* Slack past the budget in a tool body's allocation: an append that
  * crosses the budget still fits the buffer, so it is trimmed by
@@ -27,6 +27,10 @@ int nm_spawn_capture_os(const char *const *argv, char **output, int *exit_code);
  * Heap text (caller frees), NULL on OOM. Used by format_result and
  * run_command. */
 char *nm_clamp_output(const char *text);
+
+/* The same clamp at a caller-chosen budget: web_fetch passes its
+ * configured output cap; every other tool keeps the shared one. */
+char *nm_clamp_output_max(const char *text, size_t max);
 
 /* Fit `body` + `marker` into `max` bytes: keep the head of `body` (up
  * to max - strlen(marker)) and append `marker` at the cut. The message
@@ -71,7 +75,8 @@ size_t nm_utf8_clamp_len(const char *s, size_t n, size_t max);
  * Two families, one shape — the per-family clamp is the only
  * difference, and `ok` is the caller's own read of the status line it
  * just wrote (an exit code is the caller's business; the shaper never
- * parses it back out):
+ * parses it back out). nm_tool_result_head_budget is the same shaper
+ * at a caller-chosen body budget (web_fetch's configured cap);
  *
  *   nm_tool_result_head  one-shot tools (the file tools, web_search,
  *                        run_command): nm_clamp_output, head-only.
@@ -86,6 +91,12 @@ size_t nm_utf8_clamp_len(const char *s, size_t n, size_t max);
  * the call actually produced (or was asked to produce) a body. */
 NmToolResult nm_tool_result_head(const char *status, int ok, const char *body);
 NmToolResult nm_tool_result_job(const char *status, int ok, const char *body);
+
+/* The one-shot head shaper at a caller-chosen body budget (web_fetch's
+ * configured output cap); nm_tool_result_head is the shared-budget
+ * wrapper. */
+NmToolResult nm_tool_result_head_budget(const char *status, int ok,
+                                        const char *body, size_t max);
 
 /* A one-shot process's report (run_command, both platforms): "Process
  * exited with code N" over the captured body — or, when the tool stopped

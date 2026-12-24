@@ -903,7 +903,8 @@ static void test_key_vocabulary(void)
     ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_TERMINAL_CLIPBOARD);
     ASSERT_STR_EQ(nm_config_key_at(30), NM_CFG_KEY_WEB_FETCH_TIMEOUT);
     ASSERT_STR_EQ(nm_config_key_at(31), NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE);
-    ASSERT_NULL(nm_config_key_at(32));
+    ASSERT_STR_EQ(nm_config_key_at(32), NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT);
+    ASSERT_NULL(nm_config_key_at(33));
     /* Every key owns its user-facing words: a desc (one line, present
      * for every key) and a vals grammar that restates the
      * normalize_value branch that enforces it. A new key appended to
@@ -939,6 +940,8 @@ static void test_key_vocabulary(void)
                   "milliseconds (whole number >= 1)");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_WEB_FETCH_TIMEOUT),
                   "milliseconds (whole number >= 1)");
+    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT),
+                  "bytes (whole number >= 1)");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_RUN_COMMAND_TIMEOUT),
                   "milliseconds, or off = no limit");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_POLL_TIMEOUT),
@@ -1017,6 +1020,8 @@ static void test_key_vocabulary(void)
                   "NEVERMORE_WEB_FETCH_TIMEOUT_MS");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE),
                   "NEVERMORE_WEB_FETCH_ALLOW_PRIVATE");
+    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT),
+                  "NEVERMORE_WEB_FETCH_MAX_OUTPUT");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TEMPERATURE),
                   "NEVERMORE_TEMPERATURE");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_MAX_TOKENS),
@@ -1392,6 +1397,9 @@ static void test_defaults_and_resolve(void)
      * default that never resolves to "-". */
     ASSERT_EQ(nm_config_resolve_int(c, NM_CFG_KEY_WEB_FETCH_TIMEOUT, -1),
               30000);
+    /* web_fetch's output budget: same shape, a built-in default. */
+    ASSERT_EQ(nm_config_resolve_int(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, -1),
+              30000);
     /* The duration keys resolve to their built-in defaults (ms) when
      * unset — no `off` unless the user asks for it. */
     ASSERT_EQ(nm_config_resolve_duration_ms(c, NM_CFG_KEY_TIMEOUT, -1),
@@ -1417,6 +1425,8 @@ static void test_defaults_and_resolve(void)
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_WEB_FETCH_TIMEOUT), "30000");
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE),
                   "off");
+    ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT),
+                  "30000");
     ASSERT_STR_EQ(nm_config_default(NM_CFG_KEY_PROVIDER), "ollama:local");
     ASSERT_NULL(nm_config_default(NM_CFG_KEY_MODEL));
     nm_config_free(c);
@@ -1454,6 +1464,16 @@ static void test_runtime_layer(void)
     ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_SKIP_FAMILIES, "bogus"),
               -1);
     ASSERT_EQ(nm_config_runtime_set(c, "bogus", "x"), -1);
+    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, "0"),
+              -1);
+    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT,
+                                    "abc"),
+              -1);
+    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT,
+                                    "1024"),
+              0);
+    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT, NULL),
+                  "1024");
 
     /* Nothing was persisted. */
     ASSERT_STR_EQ(read_file_at(g_shadow), "");

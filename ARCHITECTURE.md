@@ -933,8 +933,10 @@ the ledger answers. It lives and dies with the agent.
 - **Output clamps are per family.** One-shot tools (file tools, web_search,
   `web_fetch`, `run_command`) use `nm_clamp_output` (head-only; `read_file`'s
   carries a resumable offset, `web_fetch`'s a fetch-something-narrower
-  footer). Job tools use `nm_clamp_job_output` (70/30 head/tail, since
-  a build log's failures live at the tail). Both flow through
+  footer) — `nm_clamp_output_max` is the same clamp at a caller-chosen budget,
+  which only `web_fetch` passes (its `web_fetch_max_output` key) through
+  `nm_tool_result_head_budget`. Job tools use `nm_clamp_job_output` (70/30
+  head/tail, since a build log's failures live at the tail). Both flow through
   `nm_tool_result_body`, so the shape is identical.
 - **`write_atomic`** (`tools_file.c`) is the one path behind `write_file` and
   `edit_file`. A rename replaces the inode, so it resolves the path to the file
@@ -981,7 +983,13 @@ the ledger answers. It lives and dies with the agent.
   `Fetched <final-url> (HTTP <status>)` (`NM_TOOL_OK` iff 2xx; a non-2xx still
   carries its decoded body): the untrusted-content notice, the decoded text,
   and — through `nm_truncate_tail` — the fetch-something-narrower footer when
-  the raw body, the output cap or the converter cut it. `text/html` goes
+  the raw body, the output cap or the converter cut it. The output cap is the
+  `web_fetch_max_output` key (default `NM_TOOL_MAX_OUTPUT`, 30000 bytes; the
+  tool clamps the effective value to `NM_WEBFETCH_MAX_OUTPUT_CEILING`, 256
+  KiB, well under the protocol's 1 MiB cap) and the tool finishes through
+  `nm_tool_result_head_budget` so the shared clamp cannot cut a raised budget
+  back to 30 KB; the wire description names both deployment caps (timeout and
+  output cap), config-derived only. `text/html` goes
   through the pure one-pass `html_text.c` converter (no DOM, no recursion, no
   regex, no per-tag allocation: script/style/head/hidden subtrees and
   landmark markup — `nav`/`aside`/`footer` and the ARIA navigation/banner/

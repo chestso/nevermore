@@ -241,6 +241,11 @@ extern "C" {
  * dialing for local testing. Env spelling:
  * NEVERMORE_WEB_FETCH_ALLOW_PRIVATE. */
 #define NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE "web_fetch_allow_private"
+/* The web_fetch output body budget in bytes, a positive integer
+ * (default NM_WEBFETCH_DEFAULT_MAX_OUTPUT; the tool clamps the
+ * effective value to NM_WEBFETCH_MAX_OUTPUT_CEILING). Env spelling:
+ * NEVERMORE_WEB_FETCH_MAX_OUTPUT. */
+#define NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT "web_fetch_max_output"
 /* run_command's inactivity budget, in ms: a child that produces no
  * output for this long is stopped (group-kill) and its partial output
  * returned, so a wedged command cannot hold the turn — Ctrl+C is the
