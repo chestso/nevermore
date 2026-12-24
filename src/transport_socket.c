@@ -996,6 +996,7 @@ static int conn_redial(NmConnection *conn, const char *reason);
 static void reset_response_state(NmConnection *conn)
 {
     conn->body_started = 0;
+    conn->head_len = 0;
     conn->scratch_len = 0;
     conn->pending_len = 0;
     conn->body_read = 0;
@@ -1064,7 +1065,7 @@ static int conn_redial(NmConnection *conn, const char *reason)
     /* The trigger's second half: NO response byte landed. A byte in
      * the scratch (a partial head) or a started body is a failure the
      * redial must not paper over. */
-    if (conn->body_started || conn->scratch_len > 0)
+    if (conn->body_started || conn->head_len > 0 || conn->scratch_len > 0)
         return 0;
     conn->redial_ok = 0; /* one redial per exchange */
     long old_id = conn->conn_id;
@@ -1325,18 +1326,46 @@ static int hdr_value_is(const char *line, size_t llen, size_t name_len,
     return 0;
 }
 
-/* Parse the response head from conn->scratch once the blank line is
+/* Grow the connection's response-head accumulator to hold at least
+ * `need` bytes, capped at NM_RESPONSE_HEAD_MAX. First allocation is
+ * 4096; growth doubles (capacity is reused across exchanges on a pooled
+ * connection, like req_buf). Returns 0, or -1 on OOM. */
+static int head_grow(NmConnection *conn, size_t need)
+{
+    if (need <= conn->head_cap)
+        return 0;
+    size_t cap = conn->head_cap ? conn->head_cap : 4096;
+    while (cap < need && cap < NM_RESPONSE_HEAD_MAX) {
+        if (cap > NM_RESPONSE_HEAD_MAX / 2) {
+            cap = NM_RESPONSE_HEAD_MAX;
+            break;
+        }
+        cap *= 2;
+    }
+    if (cap > NM_RESPONSE_HEAD_MAX)
+        cap = NM_RESPONSE_HEAD_MAX;
+    if (cap < need)
+        return -1;
+    char *p = realloc(conn->head, cap);
+    if (!p)
+        return -1;
+    conn->head = p;
+    conn->head_cap = cap;
+    return 0;
+}
+
+/* Parse the response head from conn->head once the blank line is
  * present. Character-level, case-insensitive header names we care
  * about; everything else is skipped. Returns:
- *   0  head parsed, body bytes (if any) left in scratch
+ *   0  head parsed, body bytes (if any) moved to scratch
  *   -1 need more bytes (head incomplete)
  *   -2 malformed head
  * Side effects: fills conn->resp (status, content_type, chunked,
  * content_len), sets http_minor, advances head-parsing state. */
 static int parse_head(NmConnection *conn)
 {
-    char *s = conn->scratch;
-    size_t n = conn->scratch_len;
+    char *s = conn->head;
+    size_t n = conn->head_len;
 
     /* Find the blank line: \r\n\r\n (or tolerant \n\n). Scan
      * character-level; remember: scratch is NUL-safe but not
@@ -1357,13 +1386,8 @@ static int parse_head(NmConnection *conn)
             }
         }
     }
-    if (!found) {
-        /* Head too large for the scratch? Callers grow it; for now
-         * refuse rather than corrupt. */
-        if (n >= sizeof(conn->scratch))
-            return -2;
+    if (!found)
         return -1;
-    }
 
     /* Status line: HTTP/1.x NNN reason */
     if (n < 12 || memcmp(s, "HTTP/1.", 7) != 0 || s[8] != ' ')
@@ -1549,10 +1573,10 @@ static int parse_head(NmConnection *conn)
     conn->resp_head_hdr_n = conn->resp_hdr_n;
 
     /* response-head capture point: the head is fully parsed. Fires
-     * BEFORE the body-byte relocation below — the memmove overwrites
-     * the scratch's front, and the status text is read from there.
-     * The reason phrase is everything between the status code and
-     * the line end ("OK", "Not Found", ...). */
+     * BEFORE the body-byte relocation below — head_len is cleared there
+     * and the status text is read from conn->head. The reason phrase is
+     * everything between the status code and the line end ("OK",
+     * "Not Found", ...). */
     {
         char status_text[64];
         size_t rl = 0;
@@ -1611,16 +1635,25 @@ static int parse_head(NmConnection *conn)
     }
 
     /* Body bytes that arrived with the head: move them to the front
-     * of the scratch as pending body input. */
-    conn->pending_len = n - head_end;
-    if (conn->pending_len)
-        memmove(conn->scratch, s + head_end, conn->pending_len);
+     * of the scratch as pending body input. head_pump reads at most
+     * sizeof(scratch) bytes per round, so the remainder past the blank
+     * line is always smaller than scratch — the guard is defensive. */
+    size_t pending = n - head_end;
+    if (pending > sizeof(conn->scratch)) {
+        conn_set_err_detail(conn, "response head overrun: %zu pending bytes",
+                            pending);
+        return -2;
+    }
+    conn->pending_len = pending;
+    if (pending)
+        memcpy(conn->scratch, s + head_end, pending);
     conn->scratch_len = conn->pending_len;
     conn->body_started = 1;
+    conn->head_len = 0; /* capacity reused by the next head */
     return 0;
 }
 
-/* One head pump: parse what the scratch holds; when the head is
+/* One head pump: parse what the head buffer holds; when the head is
  * incomplete, pull more bytes and resume. The ONE owner of the
  * head-scan loop and its three verdicts (malformed head, oversized
  * head, peer gone before the head completed) — nm_socket_head_step and
@@ -1647,18 +1680,29 @@ static int head_pump(NmConnection *conn)
             return -1;
         }
         /* -1: need more bytes */
-        if (conn->scratch_len >= sizeof(conn->scratch)) {
+        if (conn->head_len >= NM_RESPONSE_HEAD_MAX) {
             conn->err = NM_TRANSPORT_ERR_PROTOCOL; /* oversized head */
-            conn_set_err_detail(conn, "response head exceeds %zu bytes",
-                                sizeof(conn->scratch));
+            conn_set_err_detail(conn, "response head exceeds %u bytes",
+                                NM_RESPONSE_HEAD_MAX);
             conn_tap_error(conn);
             return -1;
         }
-        long n = nm_conn_read(conn, conn->scratch + conn->scratch_len,
-                              sizeof(conn->scratch) - conn->scratch_len);
+        if (conn->head_len == conn->head_cap &&
+            head_grow(conn, conn->head_len + 1) != 0) {
+            conn->err = NM_TRANSPORT_ERR_NOMEM;
+            conn_set_err_detail(conn, "response head buffer: out of memory");
+            conn_tap_error(conn);
+            return -1;
+        }
+        /* Read at most sizeof(scratch) bytes per round: the leftover
+         * body past a blank line found in this chunk must fit scratch. */
+        size_t want = conn->head_cap - conn->head_len;
+        if (want > sizeof(conn->scratch))
+            want = sizeof(conn->scratch);
+        long n = nm_conn_read(conn, conn->head + conn->head_len, want);
         if (n == NM_READ_WOULD_BLOCK) {
             /* Head incomplete, no bytes pending. The partial head
-             * stays in scratch; resume on the next call. */
+             * stays in conn->head; resume on the next call. */
             return 0;
         }
         if (n <= 0) {
@@ -1677,7 +1721,7 @@ static int head_pump(NmConnection *conn)
             conn_tap_error(conn);
             return -1;
         }
-        conn->scratch_len += (size_t)n;
+        conn->head_len += (size_t)n;
         conn->redial_ok = 0; /* a response byte landed: failures are final */
     }
 }

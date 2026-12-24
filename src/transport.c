@@ -813,6 +813,7 @@ void nm_connection_close(NmConnection *conn)
     nm_socket_shutdown(conn->fd);
     free(conn->resp.content_type);
     free(conn->req_buf);
+    free(conn->head);
     nm_inflate_free(conn->gz);
     free(conn);
 }

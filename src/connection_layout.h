@@ -44,6 +44,10 @@ struct NmInflate;
  * the connection — no per-connect allocation (memory-reuse). */
 #define NM_CONNECT_MAX_ADDRS 8
 
+/* Response-head protocol bound (status line + headers). The growable
+ * head buffer is capped here; a peer past it is refused by name. */
+#define NM_RESPONSE_HEAD_MAX (64u * 1024u)
+
 struct NmConnection
 {
     int fd;
@@ -159,14 +163,20 @@ struct NmConnection
     double hs_t0;
     int hs_want_write;
 
-    /* Response-head accumulation: bytes arrive into scratch until the
-     * blank line; afterwards scratch holds only body bytes pending
-     * delivery to the caller (never both at once). Fixed size: the
-     * head (status line + headers we care about) is far below 4KB in
-     * practice; error pages larger than that are refused as protocol
-     * errors — the head scan is bounded, not grown. */
+    /* Response-head accumulation: the head lands in a growable,
+     * connection-owned buffer (geometric growth, capacity reused across
+     * exchanges on a pooled connection, capped at NM_RESPONSE_HEAD_MAX).
+     * Modern CSP-heavy heads routinely pass 4 KB; the cap is a protocol
+     * bound, not a buffer size. scratch stays the fixed body staging /
+     * pending window: once the terminating blank line is found, any body
+     * bytes that arrived with it are moved here. head_pump reads at most
+     * sizeof(scratch) bytes per round, so those pending bytes always fit
+     * scratch. */
+    char *head;
+    size_t head_len; /* bytes accumulated (before parse) */
+    size_t head_cap; /* allocated capacity, kept across exchanges */
     char scratch[4096];
-    size_t scratch_len; /* head bytes accumulated (before parse) */
+    size_t scratch_len; /* bytes in scratch (pending body after the head) */
     size_t pending_len; /* body bytes buffered in scratch (after) */
 
     /* Wire-tap correlation ids: conn_id is

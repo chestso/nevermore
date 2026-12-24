@@ -510,6 +510,165 @@ static void test_web_fetch_body_cap_truncates(void)
     free(resp);
 }
 
+/* A response head over the old 4 KiB scratch (CSP-heavy sites) must
+ * succeed: the head buffer grows with the response. */
+static void test_web_fetch_large_response_head_succeeds(void)
+{
+    size_t cap = 40000;
+    char *resp = malloc(cap);
+    ASSERT_NOT_NULL(resp);
+    size_t off = (size_t)snprintf(resp, cap, "HTTP/1.1 200 OK\r\n");
+    for (int i = 0; i < 300; i++)
+        off += (size_t)snprintf(
+            resp + off, cap - off,
+            "X-Pad-%03d: 0123456789012345678901234567890123456789\r\n", i);
+    snprintf(resp + off, cap - off,
+             "Content-Type: text/plain\r\nContent-Length: 2\r\n"
+             "Connection: close\r\n\r\nOK");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/big-head\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "OK"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+}
+
+/* A large head on a redirect hop must not poison the next hop: the
+ * head length resets (capacity is reused). */
+static void test_web_fetch_redirect_resets_head_buffer(void)
+{
+    size_t cap = 24000;
+    char *r302 = malloc(cap);
+    ASSERT_NOT_NULL(r302);
+    size_t off = (size_t)snprintf(r302, cap,
+                                  "HTTP/1.1 302 Found\r\nLocation: /next\r\n");
+    for (int i = 0; i < 160; i++)
+        off += (size_t)snprintf(
+            r302 + off, cap - off,
+            "X-Pad-%03d: 0123456789012345678901234567890123456789\r\n", i);
+    snprintf(r302 + off, cap - off,
+             "Content-Length: 0\r\nConnection: close\r\n\r\n");
+
+    char r200[512];
+    set_reply(r200, sizeof(r200), 200, "OK", "text/plain", "landed");
+    const NmTsRound rs[] = { { .reply = r302, .close_after_reply = 1 },
+                             { .reply = r200, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/dir/start\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    ASSERT_NOT_NULL(strstr(r.output, "landed"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(r302);
+}
+
+/* A single header line past the parser's 1 KiB line buffer is skipped
+ * whole; the framing headers after it must still parse. */
+static void test_web_fetch_long_header_line_is_skipped(void)
+{
+    size_t cap = 4096;
+    char *resp = malloc(cap);
+    ASSERT_NOT_NULL(resp);
+    size_t off = (size_t)snprintf(resp, cap,
+                                  "HTTP/1.1 200 OK\r\nX-Huge: ");
+    memset(resp + off, 'x', 2000);
+    off += 2000;
+    snprintf(resp + off, cap - off,
+             "\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+             "Connection: close\r\n\r\nOK");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/long-line\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "OK"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+}
+
+/* Past the 64 KiB cap the error names the limit; it is not a
+ * "malformed response head". */
+static void test_web_fetch_oversized_response_head_is_named(void)
+{
+    static const size_t pad = 66000;
+    size_t cap = pad + 256;
+    char *resp = malloc(cap);
+    ASSERT_NOT_NULL(resp);
+    size_t off = (size_t)snprintf(resp, cap,
+                                  "HTTP/1.1 200 OK\r\nX-Huge: ");
+    memset(resp + off, 'x', pad);
+    off += pad;
+    resp[off++] = '\r';
+    resp[off++] = '\n';
+    resp[off] = '\0';
+    const NmTsRound rs[] = { { .reply = resp,
+                               .reply_len = off,
+                               .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/huge-head\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "response head exceeds 65536 bytes"));
+    ASSERT_NULL(strstr(r.output, "malformed response head"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+}
+
+static void test_web_fetch_malformed_head_still_named(void)
+{
+    const char *resp = "NOTHTTP 200 OK\r\n\r\n";
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/bad-head\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "malformed response head"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 /* The parent's deadline seam: the budget is VIRTUAL here, so the loop
  * moves the clock past it and the parent kills the worker. */
 static void test_web_fetch_timeout_parent_kill(void)
@@ -634,6 +793,11 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);
+    RUN_TEST(test_web_fetch_large_response_head_succeeds);
+    RUN_TEST(test_web_fetch_redirect_resets_head_buffer);
+    RUN_TEST(test_web_fetch_long_header_line_is_skipped);
+    RUN_TEST(test_web_fetch_oversized_response_head_is_named);
+    RUN_TEST(test_web_fetch_malformed_head_still_named);
     RUN_TEST(test_web_fetch_timeout_parent_kill);
     RUN_TEST(test_web_fetch_worker_timeout_no_latch);
     TEST_SUMMARY();

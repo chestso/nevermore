@@ -471,6 +471,14 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   (`vsnprintf(NULL, 0, ...)` + `va_copy`) before formatting into the growable
   buffer. A fixed scratch once dropped the tail of a long request line and glued
   the next header onto it (a 400).
+- **The response head grows; its bound is a protocol limit.** The head
+  accumulates in a connection-owned growable buffer (`head`, geometric growth,
+  64 KiB cap `NM_RESPONSE_HEAD_MAX`, capacity reused across a pooled
+  connection's exchanges); `scratch[4096]` is only the body staging/pending
+  window, and each head read is at most 4096 bytes so body bytes arriving with
+  the blank line always fit it. Past the cap is a named `response head exceeds
+  65536 bytes` protocol error, not a generic malformed-head verdict — CSP-heavy
+  sites (GitHub, Wikipedia) routinely exceed the old fixed 4 KiB scratch.
 - **Connect is a bounded address walk** in the step machine. Addresses are
   dialled one at a time and a black-holed
   one (the v6-first address on a v4-only network) is abandoned after
