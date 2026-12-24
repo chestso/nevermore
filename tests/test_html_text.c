@@ -5,6 +5,7 @@
 #include "html_text.h"
 #include "url.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "test_helpers.h"
@@ -164,6 +165,53 @@ static void test_html_links_and_images(void)
     free(s);
 }
 
+static void test_html_entities_wide(void)
+{
+    char *s = conv("<p>&eacute; &euro; &rarr; &NotEqualTilde; &alpha;</p>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s,
+                  "\xC3\xA9 \xE2\x82\xAC \xE2\x86\x92 \xE2\x89\x82\xCC\xB8 "
+                  "\xCE\xB1");
+    free(s);
+
+    /* Decoded once: &amp;lt; is the text "&lt;", not "<". */
+    s = conv("<p>&amp;lt;</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "&lt;");
+    free(s);
+
+    /* Unknown and invalid numeric references stay literal. */
+    s = conv("<p>&bogus; &#0; &#xD800; &#x110000;</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "&bogus; &#0; &#xD800; &#x110000;");
+    free(s);
+}
+
+static void test_html_attribute_entities(void)
+{
+    char *s = conv("<p><a href=\"/x?a=1&amp;b=2&amp;c=3\">link</a></p>",
+                   "https://example.com/page", 0, NULL);
+    ASSERT_STR_EQ(s, "[link](https://example.com/x?a=1&b=2&c=3)");
+    free(s);
+
+    s = conv("<p><img alt=\"a &quot;quote&quot; &#39;s&#x27; &amp; more\" "
+             "src=\"/i.png?a=1&amp;b=2\"></p>",
+             "https://example.com/a", 0, NULL);
+    ASSERT_STR_EQ(s,
+                  "![a \"quote\" 's' & more]"
+                  "(https://example.com/i.png?a=1&b=2)");
+    free(s);
+
+    /* Alt truncation is whole-entity: 127 two-byte entities fit the 255-byte
+     * value cap; the 128th is dropped rather than split. */
+    char html[2 * 1024];
+    size_t off = (size_t)snprintf(html, sizeof(html), "<img alt=\"");
+    for (int i = 0; i < 128; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off, "&eacute;");
+    snprintf(html + off, sizeof(html) - off, "\">");
+    s = conv(html, NULL, 0, NULL);
+    ASSERT_EQ(strlen(s), 127 * 2);
+    free(s);
+}
+
 static void test_html_inline_markup(void)
 {
     char *s = conv("<p><strong>bold</strong> <em>it</em> <code>x&lt;y</code>"
@@ -236,6 +284,8 @@ int main(void)
     RUN_TEST(test_html_blocks_and_entities);
     RUN_TEST(test_html_drops_invisible_content);
     RUN_TEST(test_html_links_and_images);
+    RUN_TEST(test_html_entities_wide);
+    RUN_TEST(test_html_attribute_entities);
     RUN_TEST(test_html_inline_markup);
     RUN_TEST(test_html_pre_and_table);
     RUN_TEST(test_html_malformed_input);

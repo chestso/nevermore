@@ -7,12 +7,13 @@
 
 #include "url.h"
 
-#define TAG_NAME_MAX    16
-#define ATTR_NAME_MAX   24
-#define ATTR_HREF_MAX   1024
-#define ATTR_ALT_MAX    256
-#define ENTITY_NAME_MAX 12
-#define MAX_SKIP_TAG    16
+#include "html_entities.h"
+
+#define TAG_NAME_MAX  16
+#define ATTR_NAME_MAX 24
+#define ATTR_HREF_MAX 1024
+#define ATTR_ALT_MAX  256
+#define MAX_SKIP_TAG  16
 
 typedef struct
 {
@@ -170,42 +171,6 @@ static void hard_break(Html *h)
 /* Entities                                                          */
 /* ---------------------------------------------------------------- */
 
-static const struct
-{
-    const char *name;
-    const char *utf8;
-} ENTITIES[] = {
-    { "amp", "&" },
-    { "lt", "<" },
-    { "gt", ">" },
-    { "quot", "\"" },
-    { "apos", "'" },
-    { "nbsp", " " },
-    { "copy", "\xC2\xA9" },
-    { "reg", "\xC2\xAE" },
-    { "hellip", "\xE2\x80\xA6" },
-    { "mdash", "\xE2\x80\x94" },
-    { "ndash", "\xE2\x80\x93" },
-    { "lsquo", "\xE2\x80\x98" },
-    { "rsquo", "\xE2\x80\x99" },
-    { "ldquo", "\xE2\x80\x9C" },
-    { "rdquo", "\xE2\x80\x9D" },
-    { "times", "\xC3\x97" },
-    { "middot", "\xC2\xB7" },
-    { "euro", "\xE2\x82\xAC" },
-    { "pound", "\xC2\xA3" },
-    { "yen", "\xC2\xA5" },
-    { "deg", "\xC2\xB0" },
-    { "sect", "\xC2\xA7" },
-    { "laquo", "\xC2\xAB" },
-    { "raquo", "\xC2\xBB" },
-    { "trade", "\xE2\x84\xA2" },
-    { "bull", "\xE2\x80\xA2" },
-    { "rarr", "\xE2\x86\x92" },
-    { "larr", "\xE2\x86\x90" },
-    { "harr", "\xE2\x86\x94" },
-};
-
 static int utf8_encode(unsigned long cp, char *out)
 {
     if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
@@ -234,24 +199,38 @@ static int utf8_encode(unsigned long cp, char *out)
 
 static void emit_decoded(Html *h, const char *s, size_t n)
 {
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) {
+        /* &nbsp; (U+00A0) reads as a space in the collapsed text. */
+        if ((unsigned char)s[i] == 0xC2 && i + 1 < n &&
+            (unsigned char)s[i + 1] == 0xA0) {
+            text_char(h, ' ');
+            i++;
+            continue;
+        }
         text_char(h, s[i]);
+    }
 }
 
-static void entity(Html *h)
+/* Decode one semicolon-terminated HTML entity reference starting at
+ * s[0] ('&') within s[0..avail). On success writes the UTF-8 expansion
+ * to out (at least HTML_ENTITY_UTF8_MAX bytes) and sets *out_len, then
+ * returns the consumed bytes (including '&' and ';'). Returns 0 when the
+ * reference is malformed or unknown — the caller keeps the literal '&'. */
+static size_t decode_entity_ref(const char *s, size_t avail, char *out,
+                                size_t out_cap, size_t *out_len)
 {
-    size_t start = h->pos;
-    size_t end = start + 1;
-    while (end < h->len && end - start <= ENTITY_NAME_MAX &&
-           h->in[end] != ';' && h->in[end] != '&' && h->in[end] != '<')
+    if (avail < 3 || s[0] != '&')
+        return 0;
+    size_t lim = HTML_ENTITY_NAME_MAX + 2; /* '&' + name + ';' */
+    if (lim > avail)
+        lim = avail;
+    size_t end = 1;
+    while (end < lim && s[end] != ';' && s[end] != '&' && s[end] != '<')
         end++;
-    if (end >= h->len || h->in[end] != ';' || end == start + 1) {
-        text_char(h, '&');
-        h->pos++;
-        return;
-    }
-    const char *name = h->in + start + 1;
-    size_t nlen = end - start - 1;
+    if (end >= avail || s[end] != ';' || end == 1)
+        return 0;
+    const char *name = s + 1;
+    size_t nlen = end - 1;
     if (name[0] == '#') {
         unsigned long cp = 0;
         int ok = nlen > 1;
@@ -289,22 +268,47 @@ static void entity(Html *h)
         }
         char enc[4];
         int elen = ok ? utf8_encode(cp, enc) : 0;
-        if (elen > 0) {
-            emit_decoded(h, enc, (size_t)elen);
-            h->pos = end + 1;
-            return;
-        }
-        text_char(h, '&');
-        h->pos++;
-        return;
+        if (elen <= 0 || (size_t)elen > out_cap)
+            return 0;
+        memcpy(out, enc, (size_t)elen);
+        *out_len = (size_t)elen;
+        return end + 1;
     }
-    for (size_t i = 0; i < sizeof(ENTITIES) / sizeof(ENTITIES[0]); i++) {
-        if (strlen(ENTITIES[i].name) == nlen &&
-            memcmp(ENTITIES[i].name, name, nlen) == 0) {
-            emit_decoded(h, ENTITIES[i].utf8, strlen(ENTITIES[i].utf8));
-            h->pos = end + 1;
-            return;
+    int lo = 0, hi = HTML_ENTITY_COUNT - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        const char *tn = HTML_ENTITIES[mid].name;
+        size_t tl = strlen(tn);
+        size_t m = tl < nlen ? tl : nlen;
+        int cmp = memcmp(tn, name, m);
+        if (cmp == 0 && tl != nlen)
+            cmp = tl < nlen ? -1 : 1;
+        if (cmp == 0) {
+            size_t vlen = strlen(HTML_ENTITIES[mid].utf8);
+            if (vlen > out_cap)
+                return 0;
+            memcpy(out, HTML_ENTITIES[mid].utf8, vlen);
+            *out_len = vlen;
+            return end + 1;
         }
+        if (cmp < 0)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return 0;
+}
+
+static void entity(Html *h)
+{
+    char enc[HTML_ENTITY_UTF8_MAX];
+    size_t enc_len = 0;
+    size_t consumed = decode_entity_ref(h->in + h->pos, h->len - h->pos, enc,
+                                        sizeof(enc), &enc_len);
+    if (consumed > 0) {
+        emit_decoded(h, enc, enc_len);
+        h->pos += consumed;
+        return;
     }
     text_char(h, '&');
     h->pos++;
@@ -365,12 +369,35 @@ static void enter_skip(Html *h, const char *name)
     h->skip_head = strcmp(name, "head") == 0;
 }
 
-static void copy_attr(char *dst, size_t cap, const char *src, size_t n)
+/* Copy an attribute value with HTML entity references decoded once
+ * (href/src/alt): the same decoder as text, bounded by cap. An entity
+ * expansion is copied whole or not at all, so the value never ends at a
+ * split UTF-8 sequence. */
+static void decode_attr(char *dst, size_t cap, const char *src, size_t n)
 {
-    if (n >= cap)
-        n = cap - 1;
-    memcpy(dst, src, n);
-    dst[n] = '\0';
+    if (cap == 0)
+        return;
+    size_t o = 0;
+    for (size_t i = 0; i < n;) {
+        char enc[HTML_ENTITY_UTF8_MAX];
+        size_t enc_len = 0;
+        size_t consumed = 0;
+        if (src[i] == '&')
+            consumed = decode_entity_ref(src + i, n - i, enc, sizeof(enc),
+                                         &enc_len);
+        if (consumed > 0) {
+            if (o + enc_len > cap - 1)
+                break;
+            memcpy(dst + o, enc, enc_len);
+            o += enc_len;
+            i += consumed;
+        } else {
+            if (o + 1 > cap - 1)
+                break;
+            dst[o++] = src[i++];
+        }
+    }
+    dst[o] = '\0';
 }
 
 static void parse_tag(Html *h, Tag *t)
@@ -442,13 +469,13 @@ static void parse_tag(Html *h, Tag *t)
             }
         }
         if (strcmp(aname, "href") == 0) {
-            copy_attr(t->href, sizeof(t->href), value, vlen);
+            decode_attr(t->href, sizeof(t->href), value, vlen);
             t->has_href = 1;
         } else if (strcmp(aname, "src") == 0) {
-            copy_attr(t->src, sizeof(t->src), value, vlen);
+            decode_attr(t->src, sizeof(t->src), value, vlen);
             t->has_src = 1;
         } else if (strcmp(aname, "alt") == 0) {
-            copy_attr(t->alt, sizeof(t->alt), value, vlen);
+            decode_attr(t->alt, sizeof(t->alt), value, vlen);
             t->has_alt = 1;
         } else if (strcmp(aname, "hidden") == 0) {
             t->hidden = 1;

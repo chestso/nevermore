@@ -67,6 +67,7 @@ EXTRA_DIST = \
     clock.h \
     drive.h \
     highlight.h \
+    html_entities.h \
     html_text.h \
     image.h \
     image_bytes.h \
