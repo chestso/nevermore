@@ -15,6 +15,37 @@
 #define ATTR_ALT_MAX  256
 #define MAX_SKIP_TAG  16
 
+/* Link-farm heuristic: a candidate container is dropped when it has no
+ * heading or <pre> and its visible bytes are at least this many and at
+ * least this percent link text. */
+#define LINKFARM_MIN   80
+#define LINKFARM_RATIO 85
+/* Nested candidate stack limit; a container opened past it is content. */
+#define CAND_MAX_DEPTH 8
+
+/* One link-farm candidate frame: the buffered output of an open
+ * container plus the emission state to restore if it is discarded. */
+typedef struct
+{
+    char tag[MAX_SKIP_TAG];
+    int depth;
+    size_t total;
+    size_t link;
+    int veto; /* a heading or <pre> was seen: content, keep it */
+    int sv_started;
+    int sv_pending_break;
+    int sv_pending_space;
+    int sv_line_start;
+    int sv_in_link;
+    int sv_in_bold;
+    int sv_in_italic;
+    int sv_in_code;
+    int sv_table_depth;
+    int sv_table_first_row;
+    int sv_table_row_cells;
+    NmStrBuf buf;
+} Cand;
+
 typedef struct
 {
     char name[TAG_NAME_MAX];
@@ -27,6 +58,7 @@ typedef struct
     char src[ATTR_HREF_MAX];
     int has_alt;
     char alt[ATTR_ALT_MAX];
+    char role[24];
 } Tag;
 
 typedef struct
@@ -54,7 +86,21 @@ typedef struct
     NmStrBuf scratch;  /* resolved img src (reused) */
     char skip_tag[MAX_SKIP_TAG];
     int skip_head; /* head: also ends at a <body> start tag */
+    /* Skip depth: container skips count same-name open/close tags so a
+     * nested <div>/<nav> inside a skipped one does not end the skip. */
+    int skip_nested;
+    int skip_depth;
+    /* Link-farm candidates (stacked): emitted output is captured in the
+     * top frame's buffer until its container closes; the emission state
+     * is snapshotted per frame so a discard leaves no trace. */
+    Cand cand[CAND_MAX_DEPTH];
+    int ncand;
 } Html;
+
+static Cand *cand_top(Html *h)
+{
+    return h->ncand > 0 ? &h->cand[h->ncand - 1] : NULL;
+}
 
 static int is_alpha(char c)
 {
@@ -90,6 +136,47 @@ static void emit_bytes(Html *h, const char *s, size_t n)
 {
     if (h->stop || n == 0)
         return;
+    if (h->ncand > 0) {
+        size_t cap = h->opts && h->opts->max_out ? h->opts->max_out : 0;
+        size_t buffered = 0;
+        for (int i = 0; i < h->ncand; i++)
+            buffered += h->cand[i].buf.len;
+        if (cap && h->out->len + buffered + n > cap) {
+            /* The candidate stack reached the budget: flush every frame
+             * in order (outermost first), then let the rest stream
+             * through the normal path. */
+            h->truncated = 1;
+            for (int i = 0; i < h->ncand && !h->stop; i++) {
+                Cand *c = &h->cand[i];
+                size_t blen = c->buf.len;
+                size_t room = cap > h->out->len ? cap - h->out->len : 0;
+                size_t keep = blen < room ? blen : room;
+                if (keep > 0)
+                    nm_strbuf_add(h->out, c->buf.p ? c->buf.p : "", keep);
+                if (!nm_strbuf_ok(h->out) || keep < blen ||
+                    h->out->len >= cap)
+                    h->stop = 1;
+                nm_strbuf_reset(&c->buf);
+            }
+            h->ncand = 0;
+            /* fall through to the normal emission path */
+        } else {
+            Cand *c = cand_top(h);
+            if (!nm_strbuf_ok(&c->buf)) {
+                h->stop = 1;
+                return;
+            }
+            nm_strbuf_add(&c->buf, s, n);
+            if (!nm_strbuf_ok(&c->buf)) {
+                h->stop = 1;
+                return;
+            }
+            c->total += n;
+            if (h->in_link)
+                c->link += n;
+            return;
+        }
+    }
     check_stop(h);
     if (h->stop)
         return;
@@ -348,6 +435,9 @@ static const char *const SKIP_TAGS[] = {
     "embed",
     "svg",
     "head",
+    "nav",
+    "aside",
+    "footer",
 };
 
 static int is_void_tag(const char *name)
@@ -366,10 +456,130 @@ static int is_skip_tag(const char *name)
     return 0;
 }
 
+/* The raw-text elements: their content is text/code, so a same-name
+ * open tag inside is not real nesting and must not raise skip depth. */
+static int is_raw_skip_tag(const char *name)
+{
+    return strcmp(name, "script") == 0 || strcmp(name, "style") == 0 ||
+           strcmp(name, "noscript") == 0;
+}
+
+/* ARIA landmark roles dropped with their subtree. `main` is kept: it is
+ * content by definition. */
+static int is_landmark_role(const char *role)
+{
+    return strcmp(role, "navigation") == 0 || strcmp(role, "banner") == 0 ||
+           strcmp(role, "contentinfo") == 0 ||
+           strcmp(role, "complementary") == 0;
+}
+
+/* Container candidates for the link-farm heuristic: `table` is left out
+ * (data tables are linky), `header` is content. */
+static int is_candidate_tag(const char *name)
+{
+    return strcmp(name, "div") == 0 || strcmp(name, "section") == 0 ||
+           strcmp(name, "ul") == 0 || strcmp(name, "ol") == 0;
+}
+
 static void enter_skip(Html *h, const char *name)
 {
     snprintf(h->skip_tag, sizeof(h->skip_tag), "%s", name);
     h->skip_head = strcmp(name, "head") == 0;
+    h->skip_nested = !h->skip_head && !is_raw_skip_tag(name);
+    h->skip_depth = 1;
+}
+
+static void skip_end(Html *h)
+{
+    h->skip_tag[0] = '\0';
+    h->skip_head = 0;
+    h->skip_nested = 0;
+    h->skip_depth = 0;
+}
+
+static void cand_begin(Html *h, const char *tag)
+{
+    if (h->ncand >= CAND_MAX_DEPTH)
+        return;
+    Cand *c = &h->cand[h->ncand++];
+    snprintf(c->tag, sizeof(c->tag), "%s", tag);
+    c->depth = 1;
+    c->total = 0;
+    c->link = 0;
+    c->veto = 0;
+    c->sv_started = h->started;
+    c->sv_pending_break = h->pending_break;
+    c->sv_pending_space = h->pending_space;
+    c->sv_line_start = h->line_start;
+    c->sv_in_link = h->in_link;
+    c->sv_in_bold = h->in_bold;
+    c->sv_in_italic = h->in_italic;
+    c->sv_in_code = h->in_code;
+    c->sv_table_depth = h->table_depth;
+    c->sv_table_first_row = h->table_first_row;
+    c->sv_table_row_cells = h->table_row_cells;
+    nm_strbuf_reset(&c->buf);
+}
+
+static void cand_restore(Html *h, const Cand *c)
+{
+    h->started = c->sv_started;
+    h->pending_break = c->sv_pending_break;
+    h->pending_space = c->sv_pending_space;
+    h->line_start = c->sv_line_start;
+    h->in_link = c->sv_in_link;
+    h->in_bold = c->sv_in_bold;
+    h->in_italic = c->sv_in_italic;
+    h->in_code = c->sv_in_code;
+    h->table_depth = c->sv_table_depth;
+    h->table_first_row = c->sv_table_first_row;
+    h->table_row_cells = c->sv_table_row_cells;
+}
+
+/* Finish the top candidate frame: drop a link farm, commit anything
+ * else to the parent frame (or, for the outermost, to the output). */
+static void cand_end(Html *h)
+{
+    if (h->ncand <= 0)
+        return;
+    Cand *c = &h->cand[h->ncand - 1];
+    int discard = !c->veto && c->total >= LINKFARM_MIN &&
+                  c->link * 100 >= c->total * LINKFARM_RATIO;
+    if (discard) {
+        cand_restore(h, c);
+        nm_strbuf_reset(&c->buf);
+        h->ncand--;
+        return;
+    }
+    if (h->ncand > 1) {
+        Cand *p = &h->cand[h->ncand - 2];
+        size_t n = c->buf.len;
+        if (n > 0)
+            nm_strbuf_add(&p->buf, c->buf.p ? c->buf.p : "", n);
+        if (!nm_strbuf_ok(&p->buf))
+            h->stop = 1;
+        p->total += c->total;
+        p->link += c->link;
+        p->veto |= c->veto;
+        nm_strbuf_reset(&c->buf);
+        h->ncand--;
+        return;
+    }
+    if (!h->stop && c->buf.len > 0) {
+        size_t cap = h->opts && h->opts->max_out ? h->opts->max_out : 0;
+        size_t n = c->buf.len;
+        if (cap && h->out->len + n > cap) {
+            n = cap > h->out->len ? cap - h->out->len : 0;
+            h->truncated = 1;
+            h->stop = 1;
+        }
+        if (n > 0)
+            nm_strbuf_add(h->out, c->buf.p ? c->buf.p : "", n);
+        if (!nm_strbuf_ok(h->out))
+            h->stop = 1;
+    }
+    nm_strbuf_reset(&c->buf);
+    h->ncand--;
 }
 
 /* Copy an attribute value with HTML entity references decoded once
@@ -486,6 +696,19 @@ static void parse_tag(Html *h, Tag *t)
                    lower(value[0]) == 't' && lower(value[1]) == 'r' &&
                    lower(value[2]) == 'u' && lower(value[3]) == 'e') {
             t->hidden = 1;
+        } else if (strcmp(aname, "role") == 0) {
+            decode_attr(t->role, sizeof(t->role), value, vlen);
+            for (char *r = t->role; *r; r++)
+                *r = lower(*r);
+            char *r = t->role;
+            while (*r == ' ' || *r == '\t')
+                r++;
+            if (r != t->role)
+                memmove(t->role, r, strlen(r) + 1);
+            size_t rl = strlen(t->role);
+            while (rl > 0 && (t->role[rl - 1] == ' ' ||
+                              t->role[rl - 1] == '\t'))
+                t->role[--rl] = '\0';
         }
     }
     if (p < h->len && h->in[p] == '>')
@@ -520,8 +743,7 @@ static void skip_scan(Html *h)
         if (h->skip_head) {
             if (ci_starts(h->in + h->pos + 1, avail - 1, "body") &&
                 (avail < 6 || tag_boundary(h->in[h->pos + 5]))) {
-                h->skip_tag[0] = '\0';
-                h->skip_head = 0;
+                skip_end(h);
                 return; /* let the body tag parse normally */
             }
             if (h->pos + 1 < h->len && h->in[h->pos + 1] == '/' &&
@@ -531,15 +753,14 @@ static void skip_scan(Html *h)
                 while (end < h->len && h->in[end] != '>')
                     end++;
                 h->pos = end < h->len ? end + 1 : h->len;
-                h->skip_tag[0] = '\0';
-                h->skip_head = 0;
+                skip_end(h);
                 return;
             }
             h->pos++;
             continue;
         }
+        size_t tn = strlen(h->skip_tag);
         if (avail >= 3 && h->in[h->pos + 1] == '/') {
-            size_t tn = strlen(h->skip_tag);
             if (avail > 2 + tn &&
                 ci_starts(h->in + h->pos + 2, avail - 2, h->skip_tag) &&
                 tag_boundary(h->in[h->pos + 2 + tn])) {
@@ -547,14 +768,30 @@ static void skip_scan(Html *h)
                 while (end < h->len && h->in[end] != '>')
                     end++;
                 h->pos = end < h->len ? end + 1 : h->len;
-                h->skip_tag[0] = '\0';
-                return;
+                if (!h->skip_nested || --h->skip_depth <= 0) {
+                    skip_end(h);
+                    return;
+                }
+                continue;
+            }
+        } else if (h->skip_nested && avail > 1 + tn &&
+                   ci_starts(h->in + h->pos + 1, avail - 1, h->skip_tag) &&
+                   tag_boundary(h->in[h->pos + 1 + tn])) {
+            /* A same-name open tag inside a container skip: count it
+             * unless it is self-closing. */
+            size_t end = h->pos + 1 + tn;
+            while (end < h->len && h->in[end] != '>')
+                end++;
+            if (end < h->len) {
+                if (h->in[end - 1] != '/')
+                    h->skip_depth++;
+                h->pos = end + 1;
+                continue;
             }
         }
         h->pos++;
     }
-    h->skip_tag[0] = '\0';
-    h->skip_head = 0;
+    skip_end(h);
 }
 
 /* ---------------------------------------------------------------- */
@@ -613,7 +850,7 @@ static void open_tag(Html *h, const Tag *t)
             hard_break(h);
         return;
     }
-    if (is_skip_tag(n) && !is_void_tag(n)) {
+    if ((is_skip_tag(n) || is_landmark_role(t->role)) && !is_void_tag(n)) {
         enter_skip(h, n);
         return;
     }
@@ -646,7 +883,18 @@ static void open_tag(Html *h, const Tag *t)
         }
         return;
     }
+    /* Link-farm bookkeeping: a heading or <pre> marks content (veto),
+     * and same-name opens extend the current candidate's depth. */
     int hl = heading_level(n);
+    if ((hl > 0 || strcmp(n, "pre") == 0) && h->ncand > 0)
+        cand_top(h)->veto = 1;
+    if (!t->self_closing) {
+        Cand *top = cand_top(h);
+        if (top && strcmp(n, top->tag) == 0)
+            top->depth++;
+        else if (hl == 0 && is_candidate_tag(n))
+            cand_begin(h, n);
+    }
     if (hl > 0) {
         block_break(h, 2);
         emit_inline(h, "######", (size_t)hl);
@@ -792,6 +1040,13 @@ static void close_tag(Html *h, const Tag *t)
         h->table_depth--;
     if (is_block_tag(n))
         block_break(h, 2);
+    Cand *top = cand_top(h);
+    if (top && strcmp(n, top->tag) == 0) {
+        if (top->depth > 0)
+            top->depth--;
+        if (top->depth == 0)
+            cand_end(h);
+    }
 }
 
 int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
@@ -865,8 +1120,14 @@ int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
         text_char(&h, c);
         h.pos++;
     }
+    /* An unclosed candidate at EOF (truncated input) still delivers its
+     * buffered output; an open link farm is still dropped. */
+    while (h.ncand > 0)
+        cand_end(&h);
     int truncated = h.truncated;
     nm_strbuf_free(&h.link_url);
     nm_strbuf_free(&h.scratch);
+    for (int i = 0; i < CAND_MAX_DEPTH; i++)
+        nm_strbuf_free(&h.cand[i].buf);
     return truncated;
 }

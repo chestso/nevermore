@@ -983,7 +983,12 @@ the ledger answers. It lives and dies with the agent.
   and — through `nm_truncate_tail` — the fetch-something-narrower footer when
   the raw body, the output cap or the converter cut it. `text/html` goes
   through the pure one-pass `html_text.c` converter (no DOM, no recursion, no
-  regex, no per-tag allocation: script/style/head/hidden subtrees dropped,
+  regex, no per-tag allocation: script/style/head/hidden subtrees and
+  landmark markup — `nav`/`aside`/`footer` and the ARIA navigation/banner/
+  contentinfo/complementary roles, depth-tracked so nested containers close
+  with their opener — dropped, link-farm containers (`div`/`section`/`ul`/
+  `ol` with no heading or `<pre>`, ≥80 bytes and ≥85% link text, buffered in
+  a bounded candidate stack and discarded whole) dropped, `<header>` kept,
   block/heading/list/pre/link/image/table markup (Markdown header separator),
   HTML5 named and numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,

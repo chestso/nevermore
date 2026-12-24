@@ -927,6 +927,58 @@ static void test_web_fetch_worker_timeout_no_latch(void)
 
 TEST_KEEPALIVE_PIN_CHECK();
 
+/* A Wikipedia-like page: nav chrome, a language link list and an
+ * article paragraph. The chrome and the language list are dropped; the
+ * article survives. */
+static void test_web_fetch_boilerplate_dropped(void)
+{
+    static char body[8192];
+    size_t off = 0;
+    off += (size_t)snprintf(body + off, sizeof(body) - off,
+                            "<html><body><nav><a href=\"/menu\">Menu</a>");
+    for (int i = 0; i < 10 && off < sizeof(body) - 512; i++)
+        off += (size_t)snprintf(body + off, sizeof(body) - off,
+                                "<a href=\"/n%d\">Nav %d</a>", i, i);
+    off += (size_t)snprintf(body + off, sizeof(body) - off,
+                            "</nav><h1>Article</h1>"
+                            "<div id=\"p-lang-btn\"><div><ul>");
+    for (int i = 0; i < 30 && off < sizeof(body) - 512; i++)
+        off += (size_t)snprintf(body + off, sizeof(body) - off,
+                                "<li><a href=\"/l%d\">Language %d</a></li>",
+                                i, i);
+    off += (size_t)snprintf(body + off, sizeof(body) - off,
+                            "</ul></div></div>"
+                            "<div><p>Lead paragraph with a "
+                            "<a href=\"/cite\">citation</a>.</p></div>"
+                            "</body></html>");
+
+    size_t cap = off + 512;
+    char *resp = malloc(cap);
+    ASSERT_NOT_NULL(resp);
+    set_reply(resp, cap, 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/wiki/Article\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "# Article"));
+    ASSERT_NOT_NULL(strstr(r.output, "Lead paragraph"));
+    ASSERT_NOT_NULL(strstr(r.output, "[citation]("));
+    ASSERT_NULL(strstr(r.output, "Language 0"));
+    ASSERT_NULL(strstr(r.output, "Menu"));
+    ASSERT_NULL(strstr(r.output, "Content truncated"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -984,5 +1036,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_malformed_head_still_named);
     RUN_TEST(test_web_fetch_timeout_parent_kill);
     RUN_TEST(test_web_fetch_worker_timeout_no_latch);
+    RUN_TEST(test_web_fetch_boilerplate_dropped);
     TEST_SUMMARY();
 }

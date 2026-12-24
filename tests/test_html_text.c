@@ -284,6 +284,122 @@ static void test_html_max_out_truncates(void)
     free(s);
 }
 
+static void test_html_boilerplate_landmarks(void)
+{
+    char *s = conv("<nav><a href=\"/a\">Menu</a><ul><li>One</li></ul></nav>"
+                   "<main><p>Body</p></main><aside>Side</aside>"
+                   "<footer>Foot</footer>",
+                   "https://example.com/", 0, NULL);
+    ASSERT_STR_EQ(s, "Body");
+    free(s);
+
+    /* Nested nav: depth counting keeps the whole skip closed. */
+    s = conv("<nav><nav>inner</nav>still nav</nav><p>after</p>", NULL, 0,
+             NULL);
+    ASSERT_STR_EQ(s, "after");
+    free(s);
+
+    /* header is kept: page titles live there. */
+    s = conv("<header><h1>Title</h1></header><p>Body</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "# Title\n\nBody");
+    free(s);
+
+    /* ARIA landmark roles drop their whole subtree (nested divs too). */
+    s = conv("<div role=\"navigation\"><div>inner</div>menu</div>"
+             "<div role=\"main\"><p>Body</p></div>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "Body");
+    free(s);
+}
+
+static void test_html_boilerplate_link_farms(void)
+{
+    const char *base = "https://example.com/";
+    char html[4096];
+    size_t off;
+
+    /* An all-links list is a link farm: dropped whole. */
+    off = (size_t)snprintf(html, sizeof(html), "<ul>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                "<li><a href=\"/l%d\">Language %d</a></li>",
+                                i, i);
+    snprintf(html + off, sizeof(html) - off, "</ul><p>Article text.</p>");
+    char *s = conv(html, base, 0, NULL);
+    ASSERT_STR_EQ(s, "Article text.");
+    free(s);
+
+    /* Prose with a link is content. */
+    s = conv("<div><p>Some real prose with a <a href=\"/x\">link</a> in it, "
+             "long enough to be meaningful and not a link farm at all, "
+             "because prose is the majority of the text emitted here.</p>"
+             "</div>",
+             base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "Some real prose"));
+    ASSERT_NOT_NULL(strstr(s, "[link](https://example.com/x)"));
+    free(s);
+
+    /* A heading vetoes the discard of its own candidate container. */
+    off = (size_t)snprintf(html, sizeof(html), "<div><h2>See also</h2>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                "<a href=\"/s%d\">See %d</a> ", i, i);
+    snprintf(html + off, sizeof(html) - off, "</div>");
+    s = conv(html, base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "## See also"));
+    ASSERT_NOT_NULL(strstr(s, "See 19"));
+    free(s);
+
+    /* A nested link-farm list is still dropped under a heading; the
+     * heading itself stays. */
+    off = (size_t)snprintf(html, sizeof(html),
+                           "<div><h2>See also</h2><ul>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                "<li><a href=\"/s%d\">See %d</a></li>", i,
+                                i);
+    snprintf(html + off, sizeof(html) - off, "</ul></div>");
+    s = conv(html, base, 0, NULL);
+    ASSERT_STR_EQ(s, "## See also");
+    free(s);
+
+    /* <pre> vetoes the discard too. */
+    off = (size_t)snprintf(html, sizeof(html), "<div><pre>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                "<a href=\"/p%d\">P%d</a>", i, i);
+    snprintf(html + off, sizeof(html) - off, "</pre></div>");
+    s = conv(html, base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "```"));
+    ASSERT_NOT_NULL(strstr(s, "P19"));
+    free(s);
+
+    /* Below the 80-byte minimum a tiny link list stays. */
+    s = conv("<ul><li><a href=\"/one\">One</a></li></ul>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "- [One](https://example.com/one)");
+    free(s);
+}
+
+static void test_html_linkfarm_capture_bounded(void)
+{
+    char big[2200];
+    memset(big, 'x', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    char html[2300];
+    snprintf(html, sizeof(html), "<div>%s</div>", big);
+    int trunc = 0;
+    char *s = conv(html, NULL, 100, &trunc);
+    ASSERT_EQ(trunc, 1);
+    ASSERT_TRUE(strlen(s) >= 100);
+    ASSERT_TRUE(strlen(s) <= 130);
+    free(s);
+
+    /* An unclosed candidate at EOF still delivers its buffered output. */
+    s = conv("<p>a</p><div>tail", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "a\n\ntail");
+    free(s);
+}
+
 int main(void)
 {
     printf("test_html_text:\n");
@@ -300,5 +416,8 @@ int main(void)
     RUN_TEST(test_html_pre_and_table);
     RUN_TEST(test_html_malformed_input);
     RUN_TEST(test_html_max_out_truncates);
+    RUN_TEST(test_html_boilerplate_landmarks);
+    RUN_TEST(test_html_boilerplate_link_farms);
+    RUN_TEST(test_html_linkfarm_capture_bounded);
     TEST_SUMMARY();
 }

@@ -7,9 +7,13 @@
  * Markdown header separator, decoded HTML5 named and numeric entities
  * (in text and in href/src/alt attributes) — to a caller-owned growable
  * buffer. Input must be valid UTF-8 (web_fetch normalizes the charset
- * before calling; charset.c owns that). Script/style/head and hidden
- * elements are dropped; whitespace outside <pre> collapses; relative
- * links are resolved against opts->base_url through url.h.
+ * before calling; charset.c owns that). Script/style/head, hidden
+ * elements, landmark markup (nav/aside/footer and the ARIA
+ * navigation/banner/contentinfo/complementary roles) and link-farm
+ * containers (a div/section/ul/ol with no heading or <pre> and at least
+ * 80 bytes of at least 85% link text) are dropped; <header> is kept.
+ * Whitespace outside <pre> collapses; relative links are resolved
+ * against opts->base_url through url.h.
  *
  * Not a browser: malformed markup degrades to literal text, unclosed
  * skip elements run to EOF, and the conversion stops early once the
