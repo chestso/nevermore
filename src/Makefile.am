@@ -199,6 +199,8 @@ nevermore_SOURCES = \
     charset.c \
     url.h \
     url.c \
+    idna.h \
+    idna.c \
     tools_file.c \
     tools_websearch.c \
     tools_webfetch.c \

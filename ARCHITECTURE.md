@@ -90,9 +90,10 @@ docs/               wire specs and platform notes
 - `agent.c`: agent loop state machine
 - `session.c`, `context.c`, `skills.c`, `file_ledger.c`:
   conversation state
-- `tools*.c`, `httpget.c`, `html_text.c`, `url.c`, `proc*.c`: tools, the
-  shared bounded GET, the HTML-to-text converter, the URL resolver and the
-  process-job registry
+- `tools*.c`, `httpget.c`, `html_text.c`, `url.c`, `idna.c`, `proc*.c`:
+  tools, the shared bounded GET, the HTML-to-text converter, the URL
+  resolver (with the punycode host encoder behind it) and the process-job
+  registry
 - `chat_app.c`, `markdown*.c`, `colors.c`, `spinner.c`, `image*.c`, `sysout.c`,
   `banner.c`: the TUI
 - `columns.c`, `size.c`: the two formatters a row shares — a field filled to a

@@ -27,6 +27,7 @@ check_PROGRAMS = \
     test_scratch \
     test_helpers \
     test_strbuf \
+    test_idna \
     test_html_text \
     test_charset \
     test_addr_policy \
@@ -411,6 +412,12 @@ test_helpers_CFLAGS = $(TEST_CFLAGS)
 # sticky OOM latch. Pure C.
 test_strbuf_SOURCES = test_strbuf.c ../src/strbuf.c
 test_strbuf_CFLAGS = $(TEST_CFLAGS)
+
+# The DNS host encoder (src/idna.c): RFC 3492 punycode for a non-ASCII
+# label, byte-exact passthrough for an ASCII host, the refusals. Pure
+# strings: no network, no nacre, no tables.
+test_idna_SOURCES = test_idna.c ../src/idna.c
+test_idna_CFLAGS = $(TEST_CFLAGS)
 
 # The pure web-text half: the http(s) reference resolver (src/url.c) and
 # the one-pass HTML to markdown-ish converter (src/html_text.c). Canned
