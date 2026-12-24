@@ -1870,6 +1870,50 @@ static void test_web_fetch_empty_body(void)
     nm_ts_stop(s);
 }
 
+/* The empty-body shape matrix: the status line carries the HTTP code (and
+ * the canonical reason and media type), the body is the structural
+ * `(empty)` marker, and no sentence is invented. */
+static void test_web_fetch_empty_body_status_shapes(void)
+{
+    struct Case
+    {
+        int status;
+        const char *reason;
+        const char *ctype;
+        const char *want;
+        int ok;
+    };
+    static const struct Case CASES[] = {
+        { 200, "OK", "text/plain", "(HTTP 200 OK, text/plain)", 1 },
+        { 204, "No Content", "text/plain",
+          "(HTTP 204 No Content, text/plain)", 1 },
+        /* 304 is not 2xx, so it is an error result (the one rule: OK iff
+         * 2xx) even though it still renders the structural empty body. */
+        { 304, "Not Modified", NULL, "(HTTP 304 Not Modified)", 0 },
+    };
+    for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        char resp[256];
+        set_reply(resp, sizeof(resp), CASES[i].status, CASES[i].reason,
+                  CASES[i].ctype, "");
+        const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+        NmTsServer *s = wf_start(rs, 1);
+        ASSERT_NOT_NULL(s);
+        char base[64];
+        base_for(nm_ts_port(s), base, sizeof(base));
+        char args[160];
+        snprintf(args, sizeof(args), "{\"url\":\"%s/empty\"}", base);
+        NmToolset *ts = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts, args);
+        ASSERT_EQ(r.status, CASES[i].ok ? NM_TOOL_OK : NM_TOOL_ERR);
+        ASSERT_NOT_NULL(strstr(r.output, CASES[i].want));
+        ASSERT_NOT_NULL(strstr(r.output, "(empty)"));
+        ASSERT_NULL(strstr(r.output, "External web content follows."));
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts);
+        nm_ts_stop(s);
+    }
+}
+
 /* A body that had bytes and decodes to no readable text says so instead of
  * looking like a zero-byte response: the tool-authored sentence replaces
  * the empty product, and the untrusted notice stays absent because no page
@@ -2446,6 +2490,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_offset_in_status_line);
     RUN_TEST(test_web_fetch_empty_body);
+    RUN_TEST(test_web_fetch_empty_body_status_shapes);
     RUN_TEST(test_web_fetch_page_without_text);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_footer_reserve_is_exact);

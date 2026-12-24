@@ -1015,11 +1015,11 @@ the ledger answers. It lives and dies with the agent.
   when the code is unknown; the normalized Content-Type when the response
   carried one, omitted otherwise; and `, offset <N>` only on a resumed call
   (`offset > 0`), so a continuation names where it starts from its first
-  line
-  (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body, and a
-  2xx or non-2xx response with an empty body renders the structural
-  `(empty)` marker while the status line still gives the code): the
-  untrusted-content notice, the decoded text, and a truncation footer naming
+  line. (`NM_TOOL_OK` iff 2xx; a non-2xx still carries its decoded body, and
+  a 2xx or non-2xx response with an empty body renders the structural
+  `(empty)` marker while the status line still gives the code.) The result
+  then carries the untrusted-content notice, the decoded text, and a
+  truncation footer naming
   the next offset (`Call web_fetch with offset=<next> to continue, or fetch
   a more specific URL.`) when more page text exists; the next offset is
   computed from the page bytes that actually fit, so consecutive pages stitch
