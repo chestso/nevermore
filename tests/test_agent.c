@@ -6220,9 +6220,11 @@ static void test_agent_cancel_drops_pending_image_fanout(void)
      * queued for the round's fan-out; the state stays RUNNING_TOOL (the
      * tail fan-out runs on the NEXT step). */
     for (int i = 0; i < 2000 && g_end_image_id < 0; i++) {
-        int fd = agent_fd(agent);
-        if (fd >= 0)
-            nm_ts_wait(s, fd, agent_interest(agent), 10);
+        /* The tool worker's source: a waitable HANDLE on Windows, so
+         * the whole source travels, not agent_fd's truncated int. */
+        NmSource src = nm_agent_source(agent);
+        if (src.handle >= 0 && src.flags)
+            nm_ts_wait_src(s, &src, 10);
         ASSERT_EQ(nm_agent_step(agent), 0);
     }
     ASSERT_EQ(g_end_image_id, 0);
