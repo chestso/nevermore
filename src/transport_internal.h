@@ -30,6 +30,14 @@ struct NmConnection;
 /* transport_socket.c */
 NmConnection *nm_socket_connect_async(const char *host, int port,
                                       unsigned policy, NmConnectInfo *info);
+
+/* The Host header value for `host` at `port` over plain (tls == 0) or TLS:
+ * bare host on the scheme's default port (80 plain, 443 TLS), host:port
+ * otherwise, [v6] bracketed. Pure: the request serializer and the tests
+ * are its callers. 0 on success, -1 on an empty/hostile host or a
+ * too-small buffer. */
+int nm_host_header_value(const char *host, int port, int tls, char *out,
+                         size_t cap);
 int nm_socket_connect_probe(NmConnection *conn);
 NmTransportStatus nm_socket_request_queue(NmConnection *conn,
                                           const char *method, const char *path,

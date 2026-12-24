@@ -110,13 +110,15 @@ struct NmConnection
     unsigned connect_policy; /* NM_CONNECT_POLICY_* bits: resolved addresses
                               * are filtered per connection before the
                               * walk (address cache stays unfiltered) */
-    char host[256];          /* Host header source, set at connect */
+    char host[256];          /* Host header value of the serialized request
+                                 (nm_host_header_value, set at queue time
+                                 when the scheme — tls != NULL — is known);
+                                 the wire recorder's authority. */
     char tls_host[256];      /* bare hostname (no port): TLS SNI + cert
-                                 verification target. host above carries
-                                 host:port for the Host header; the async
-                                 handshake path must NOT feed the ported
-                                 value to the TLS backend (SNI/cert name
-                                 mismatch = handshake failure). */
+                                 verification target. The async handshake
+                                 path must NOT feed a ported value to the
+                                 TLS backend (SNI/cert name mismatch fails
+                                 it). */
     int body_started;        /* response head fully parsed */
     int phase;               /* NM_CONN_* — see the enum above */
 

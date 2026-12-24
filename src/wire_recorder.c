@@ -305,9 +305,10 @@ static void tap_request(const NmConnection *conn, const char *method,
         return;
     stash_headers(headers, n_headers);
 
-    /* Absolute URL: scheme://host[:port] + path. conn->host carries
-     * host[:port] already (the Host header source) and tls_host the
-     * bare name — the scheme decides the port's defaultness. */
+    /* Absolute URL: scheme://authority + path. conn->host is the Host
+     * header value the serializer just wrote (host[:port], the default
+     * port dropped for the scheme), so the authority and the header
+     * cannot disagree. */
     snprintf(g_rec.url, sizeof(g_rec.url), "%s://%s%s",
              conn->tls ? "https" : "http", conn->host, path);
 

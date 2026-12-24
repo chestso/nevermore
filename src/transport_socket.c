@@ -196,6 +196,42 @@ static int nm_socket_open(int fam)
     return fd;
 }
 
+/* The Host header value for `host` at `port` over plain or TLS: the bare
+ * host when the port is the scheme's default (80 plain, 443 TLS) and
+ * host:port otherwise — RFC 7230's host[:port] authority, minus the
+ * default port every server fills in anyway. An IPv6 literal is bracketed
+ * (RFC 3986) so the colons inside it cannot be mistaken for the port
+ * colon. `tls` is the connection's verdict at request time (the transport
+ * attaches the backend after the dial), so the header is built when the
+ * request serializes, not at connect. Returns 0 on success, -1 when the
+ * host is empty, carries a byte a header line cannot (control, space) or
+ * does not fit `cap`. */
+int nm_host_header_value(const char *host, int port, int tls, char *out,
+                         size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    if (!host || !*host)
+        return -1;
+    for (const char *p = host; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c == 0x7f)
+            return -1;
+    }
+    int default_port = tls ? (port == 443) : (port == 80);
+    int n;
+    if (default_port)
+        n = snprintf(out, cap, "%s", host);
+    else if (strchr(host, ':'))
+        n = snprintf(out, cap, "[%s]:%d", host, port);
+    else
+        n = snprintf(out, cap, "%s:%d", host, port);
+    if (n < 0 || (size_t)n >= cap)
+        return -1;
+    return 0;
+}
+
 /* Allocate + fill a connection around an existing fd (the connect path). */
 static long g_conn_seq; /* wire-tap correlation ids: monotonic, never reused */
 
@@ -212,23 +248,13 @@ static NmConnection *nm_socket_conn_new(int fd, const char *host, int port)
     conn->resp.content_len = -1;
     conn->conn_id = ++g_conn_seq;
     conn->xchg = 0; /* bumped per queued request (1-based) */
-    /* Both host fields: host carries host[:port] (the Host header
-     * needs the port on non-defaults), tls_host carries the bare
-     * name (SNI + certificate verification reject the ported
-     * form). */
+    /* The bare name: SNI + certificate verification reject a ported
+     * form, and the Host header is built from it at request time
+     * (nm_host_header_value: the scheme decides whether the port rides
+     * along, and the scheme is not known until the TLS backend is
+     * attached). */
     snprintf(conn->tls_host, sizeof(conn->tls_host), "%s",
              host ? host : "");
-    /* Host header value: host[:port] per RFC 7230 — the port must
-     * ride along for non-default ports (loopback test servers, local
-     * daemons on odd ports). An IPv6 literal is bracketed (RFC 3986),
-     * so the colons inside it cannot be mistaken for the port colon. */
-    if (port == 80)
-        snprintf(conn->host, sizeof(conn->host), "%s", host ? host : "");
-    else if (host && strchr(host, ':'))
-        snprintf(conn->host, sizeof(conn->host), "[%s]:%d", host, port);
-    else
-        snprintf(conn->host, sizeof(conn->host), "%s:%d", host ? host : "",
-                 port);
     return conn;
 }
 
@@ -1192,6 +1218,15 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
      * the head's verdict refuses anything the decoder does not speak. */
     conn->req_len = 0;
     conn->req_off = 0;
+    /* The Host header value: host[:port] per RFC 7230, the port dropped on
+     * the scheme's default (80 plain, 443 TLS) and bracketed for an IPv6
+     * literal (RFC 3986). Built here, not at connect, because the scheme
+     * is what decides the default — the transport attaches the TLS
+     * backend after the dial. The wire recorder reads the same value as
+     * the request's authority. */
+    if (nm_host_header_value(conn->tls_host, conn->port, conn->tls != NULL,
+                             conn->host, sizeof(conn->host)) != 0)
+        return NM_TRANSPORT_ERR_SEND;
     if (rb_printf(conn, "%s %s HTTP/1.1\r\n", method, path) != 0 ||
         rb_printf(conn, "Host: %s\r\n", conn->host) != 0 ||
         rb_puts(conn, "Accept-Encoding: gzip\r\n") != 0)

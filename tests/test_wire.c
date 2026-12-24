@@ -88,6 +88,44 @@ static void knobs_clear_family_policy(void)
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_FAMILY_SKIP);
 }
 
+/* The Host header value is built at request time from the bare host, the
+ * port and the scheme: the scheme's default port never rides along (a
+ * `Host: example.com:443` is what servers used to see on every HTTPS
+ * fetch), anything else does, and an IPv6 literal is bracketed. */
+static void test_host_header_value(void)
+{
+    char out[64];
+    ASSERT_EQ(nm_host_header_value("example.com", 80, 0, out, sizeof(out)),
+              0);
+    ASSERT_STR_EQ(out, "example.com");
+    ASSERT_EQ(nm_host_header_value("example.com", 443, 1, out, sizeof(out)),
+              0);
+    ASSERT_STR_EQ(out, "example.com");
+    /* The other scheme's default port is NOT the default here. */
+    ASSERT_EQ(nm_host_header_value("example.com", 80, 1, out, sizeof(out)),
+              0);
+    ASSERT_STR_EQ(out, "example.com:80");
+    ASSERT_EQ(nm_host_header_value("example.com", 443, 0, out, sizeof(out)),
+              0);
+    ASSERT_STR_EQ(out, "example.com:443");
+    /* Non-default ports always ride along (loopback test servers). */
+    ASSERT_EQ(nm_host_header_value("127.0.0.1", 8080, 0, out, sizeof(out)),
+              0);
+    ASSERT_STR_EQ(out, "127.0.0.1:8080");
+    /* IPv6 literals are bracketed so the colons cannot be read as a port. */
+    ASSERT_EQ(nm_host_header_value("::1", 8443, 1, out, sizeof(out)), 0);
+    ASSERT_STR_EQ(out, "[::1]:8443");
+    ASSERT_EQ(nm_host_header_value("::1", 443, 1, out, sizeof(out)), 0);
+    ASSERT_STR_EQ(out, "::1");
+    /* Refusals: a header line cannot carry these, and a short buffer is
+     * an error rather than a truncation. */
+    ASSERT_EQ(nm_host_header_value("", 80, 0, out, sizeof(out)), -1);
+    ASSERT_EQ(nm_host_header_value(NULL, 80, 0, out, sizeof(out)), -1);
+    ASSERT_EQ(nm_host_header_value("a b", 80, 0, out, sizeof(out)), -1);
+    ASSERT_EQ(nm_host_header_value("a\r\nb", 80, 0, out, sizeof(out)), -1);
+    ASSERT_EQ(nm_host_header_value("example.com", 80, 0, out, 4), -1);
+}
+
 /* ---------------------------------------------------------------- */
 /* Dummy server                                                      */
 /* ---------------------------------------------------------------- */
@@ -2492,6 +2530,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_queue_refuses_an_exchange_in_flight);
     RUN_TEST(test_reuse_verdict);
     RUN_TEST(test_wire_connection_field_switch);
+    RUN_TEST(test_host_header_value);
     RUN_TEST(test_wire_chunked_sse);
     RUN_TEST(test_wire_chunk_extension);
     RUN_TEST(test_wire_response_headers_and_trailers);
