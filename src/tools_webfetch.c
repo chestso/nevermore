@@ -9,6 +9,9 @@
  * reason from a static canonical table, omitted when the code is
  * unknown), an untrusted-content notice, the decoded text, and a
  * truncation footer naming the next offset when more page text exists.
+ * The cut pulls back to a line boundary when one is within WF_SNAP_MAX
+ * bytes of it, so a resumed page starts on a line and a markdown link is
+ * never torn across the footer; the footer offset stays byte-exact.
  *
  * Process-backed (the event-driven principle): the request runs in the
  * hidden tool worker (tool_worker.c) over the shared bounded GET
@@ -326,6 +329,25 @@ static size_t utf8_align_forward(const char *p, size_t n, size_t at)
     return at;
 }
 
+/* A paged cut lands on a line boundary when one is close to the end of
+ * the window: a markdown link and a sentence live inside one line, so a
+ * raw byte cut can tear the href a reader (or a resumed page) needs.
+ * Bounded slack: a document with giant lines (minified JSON, a base64
+ * blob) still pages at the raw byte budget rather than one line a call. */
+#define WF_SNAP_MAX 2048
+
+/* `kept` pulled back to just after the last '\n' in the final WF_SNAP_MAX
+ * bytes of page[0..kept); `kept` itself when none is there (or the last
+ * byte is the newline — nothing to pull back from). */
+static size_t wf_snap_cut(const char *p, size_t kept)
+{
+    size_t floor = kept > WF_SNAP_MAX ? kept - WF_SNAP_MAX : 0;
+    for (size_t i = kept; i > floor; i--)
+        if (p[i - 1] == '\n')
+            return i;
+    return kept;
+}
+
 /* The truncation footer naming the offset that continues the page.
  * The full spelling is the normal one; the short one is for a budget
  * too small to hold it. */
@@ -396,7 +418,9 @@ static const struct
  * one-pass converter can know what the offset means). Sets *more when
  * page text remains past the returned slice, *past when offset is at or
  * beyond the end of the page text (with *total filled), and returns 0 or
- * -1 on OOM. */
+ * -1 on OOM. The tool's own paging cut (wf_snap_cut) pulls the slice back
+ * to a line boundary when one is close, so the next offset it names is a
+ * line start while staying byte-exact. */
 static int wf_page_text(const char *body, size_t body_n, int html,
                         const char *base_url, size_t offset, size_t room,
                         NmStrBuf *out, int *more, int *past, size_t *total)
@@ -762,6 +786,12 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                 if (reserve && kept > room_full - reserve)
                     kept = nm_utf8_clamp_len(page.p, kept,
                                              room_full - reserve);
+                /* The next offset keeps naming a byte-exact position
+                 * (pages still stitch); it just stops on a line start
+                 * when the window has one near its end. A source-capped
+                 * body offers no offset, so it is not snapped. */
+                if (reserve && more && !source_cut)
+                    kept = wf_snap_cut(page.p, kept);
                 if (reserve) {
                     if (source_cut)
                         marker_len = wf_body_limit_footer(

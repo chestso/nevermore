@@ -1445,6 +1445,219 @@ static void test_web_fetch_offset_landmark_paging(void)
     nm_ts_stop(s);
 }
 
+/* 1 when every markdown link `](…)` in part is closed inside part: a
+ * paged cut that landed inside an href leaves one open. */
+static int links_closed(const char *part)
+{
+    const char *p = part;
+    while ((p = strstr(p, "](")) != NULL) {
+        const char *close = strchr(p, ')');
+        const char *nl = strchr(p, '\n');
+        if (!close || (nl && close > nl))
+            return 0;
+        p = close;
+    }
+    return 1;
+}
+
+/* A paged cut ends on a line boundary: a raw byte budget would stop
+ * mid-line, and the resumed page would begin mid-word. */
+static void test_web_fetch_paging_snaps_to_line(void)
+{
+    static char body[8192];
+    size_t bl = 0;
+    for (int i = 0; i < 60; i++) {
+        bl += (size_t)snprintf(body + bl, sizeof(body) - bl, "line %03d ", i);
+        memset(body + bl, 'a' + (i % 26), 100);
+        bl += 100;
+        body[bl++] = '\n';
+    }
+    body[bl] = '\0';
+
+    static char resp[16384];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char *joined = malloc(bl + 1);
+    ASSERT_NOT_NULL(joined);
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char args[192];
+        snprintf(args, sizeof(args), "{\"url\":\"%s/lines\",\"offset\":%zu}",
+                 base, off);
+        wf_set_max_output(512);
+        NmToolset *ts = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts, args);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(pl > 0);
+        ASSERT_TRUE(jl + pl <= bl);
+        long next = wf_footer_offset(r.output);
+        if (next >= 0) {
+            /* A paged chunk ends on the newline (the cut never sits
+             * mid-line), and the footer's offset is its exact end. */
+            ASSERT_EQ(part[pl - 1], '\n');
+            ASSERT_EQ((size_t)next, off + pl);
+        }
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 60);
+    }
+    joined[jl] = '\0';
+    ASSERT_TRUE(pages > 1);
+    ASSERT_EQ(jl, bl);
+    ASSERT_TRUE(strcmp(joined, body) == 0);
+    free(joined);
+    nm_ts_stop(s);
+}
+
+/* A document with no newline in the window (minified JSON, a base64 blob)
+ * keeps the raw byte budget: no snap, no crawl. */
+static void test_web_fetch_paging_without_newlines_raw_cuts(void)
+{
+    static char body[4096];
+    memset(body, 'x', sizeof(body) - 1);
+    body[sizeof(body) - 1] = '\0';
+
+    static char resp[8192];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    size_t total = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char args[192];
+        snprintf(args, sizeof(args), "{\"url\":\"%s/one\",\"offset\":%zu}",
+                 base, off);
+        wf_set_max_output(512);
+        NmToolset *ts = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts, args);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        long next = wf_footer_offset(r.output);
+        if (next >= 0) {
+            /* The raw budget (cap − notice − footer), not a crawl. */
+            ASSERT_TRUE(pl > 250);
+            ASSERT_EQ((size_t)next, off + pl);
+        }
+        total += pl;
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 20);
+    }
+    ASSERT_TRUE(pages > 1);
+    ASSERT_EQ(total, strlen(body));
+    nm_ts_stop(s);
+}
+
+/* The link case the snap exists for: a paged HTML page never splits a
+ * markdown link across the footer, and the resumed pages still stitch
+ * with a single fetch at a raised cap. */
+static void test_web_fetch_paging_does_not_tear_a_link(void)
+{
+    static char body[8192];
+    size_t bl = 0;
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl,
+                           "<html><body><h1>Title</h1>");
+    for (int i = 0; i < 40; i++)
+        bl += (size_t)snprintf(
+            body + bl, sizeof(body) - bl,
+            "<p>Paragraph %d with a <a href=\"/docs/%d\">anchor %d</a> "
+            "and some prose around it.</p>",
+            i, i, i);
+    bl += (size_t)snprintf(body + bl, sizeof(body) - bl, "</body></html>");
+
+    static char resp[16384];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/page\"}", base);
+    wf_set_max_output(60000);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult whole = wf_drive(s, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(whole.status, NM_TOOL_OK);
+    char *expected = wf_page_part(whole.output);
+    ASSERT_NOT_NULL(expected);
+    size_t el = strlen(expected);
+    nm_tool_result_free(&whole);
+    nm_toolset_free(ts);
+
+    char *joined = malloc(el + 1);
+    ASSERT_NOT_NULL(joined);
+    size_t jl = 0;
+    size_t off = 0;
+    int pages = 0;
+    for (;;) {
+        char pargs[192];
+        snprintf(pargs, sizeof(pargs),
+                 "{\"url\":\"%s/page\",\"offset\":%zu}", base, off);
+        wf_set_max_output(512);
+        NmToolset *ts2 = nm_toolset_new_defaults();
+        NmToolResult r = wf_drive(s, ts2, pargs);
+        wf_clear_max_output();
+        ASSERT_EQ(r.status, NM_TOOL_OK);
+        char *part = wf_page_part(r.output);
+        ASSERT_NOT_NULL(part);
+        size_t pl = strlen(part);
+        ASSERT_TRUE(jl + pl <= el);
+        long next = wf_footer_offset(r.output);
+        if (next >= 0) {
+            ASSERT_EQ(part[pl - 1], '\n');
+            ASSERT_TRUE(links_closed(part));
+            ASSERT_EQ((size_t)next, off + pl);
+        }
+        memcpy(joined + jl, part, pl);
+        jl += pl;
+        free(part);
+        nm_tool_result_free(&r);
+        nm_toolset_free(ts2);
+        if (next < 0)
+            break;
+        off = (size_t)next;
+        ASSERT_TRUE(++pages < 60);
+    }
+    joined[jl] = '\0';
+    ASSERT_TRUE(pages > 1);
+    ASSERT_EQ(jl, el);
+    ASSERT_TRUE(strcmp(joined, expected) == 0);
+    free(joined);
+    free(expected);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_offset_past_end(void)
 {
     char resp[512];
@@ -2117,6 +2330,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_offset_text_paging);
     RUN_TEST(test_web_fetch_offset_html_paging);
     RUN_TEST(test_web_fetch_offset_landmark_paging);
+    RUN_TEST(test_web_fetch_paging_snaps_to_line);
+    RUN_TEST(test_web_fetch_paging_without_newlines_raw_cuts);
+    RUN_TEST(test_web_fetch_paging_does_not_tear_a_link);
     RUN_TEST(test_web_fetch_offset_past_end);
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_empty_body);

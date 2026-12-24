@@ -1020,7 +1020,10 @@ the ledger answers. It lives and dies with the agent.
   the next offset (`Call web_fetch with offset=<next> to continue, or fetch
   a more specific URL.`) when more page text exists; the next offset is
   computed from the page bytes that actually fit, so consecutive pages stitch
-  with no gap or overlap, and a tiny output budget falls back to a short
+  with no gap or overlap, and the cut pulls back to just after the last `\n`
+  within 2 KiB of it when the window has one there (a document with giant
+  lines pages at the raw byte budget instead), so a resumed page starts on a
+  line and a markdown link is never torn across the footer; a tiny output budget falls back to a short
   footer (`(Content truncated; offset=<next>)`). A source body that hit the
   2 MiB fetch cap names that limit in the footer (`(Content truncated: the
   page exceeded the 2 MiB fetch limit, so the remaining text is
