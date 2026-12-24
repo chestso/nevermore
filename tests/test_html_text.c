@@ -100,6 +100,23 @@ static char *conv_keep(const char *html, const char *base, size_t max_out,
     return r;
 }
 
+/* conv_keep plus the link-farm switch, for the last-resort pass. */
+static char *conv_farms(const char *html, const char *base, size_t max_out,
+                        int keep_landmarks, int keep_linkfarms, int *trunc)
+{
+    NmStrBuf out = { 0 };
+    NmHtmlTextOpts o = { .base_url = base,
+                         .max_out = max_out,
+                         .keep_landmarks = keep_landmarks,
+                         .keep_linkfarms = keep_linkfarms };
+    int t = nm_html_text(html, strlen(html), &o, &out);
+    if (trunc)
+        *trunc = t;
+    char *r = out.p ? strdup(out.p) : strdup("");
+    nm_strbuf_free(&out);
+    return r;
+}
+
 static char *conv(const char *html, const char *base, size_t max_out,
                   int *trunc)
 {
@@ -369,6 +386,48 @@ static void test_html_keep_landmarks(void)
     free(s);
 }
 
+/* keep_linkfarms: the last-resort switch a caller sets when every other
+ * pass came back empty. It turns off the link-farm drop ONLY — the
+ * landmark switch keeps its own meaning, and the raw-text tags stay
+ * dropped either way. */
+static void test_html_keep_linkfarms(void)
+{
+    const char *base = "https://example.com/";
+    char menu[2048];
+    size_t off = (size_t)snprintf(menu, sizeof(menu), "<nav><ul>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(menu + off, sizeof(menu) - off,
+                                "<li><a href=\"/l%d\">Language %d</a></li>", i,
+                                i);
+    snprintf(menu + off, sizeof(menu) - off, "</ul></nav>");
+
+    /* keep_landmarks alone leaves the rule on: the menu is still empty. */
+    char *s = conv_farms(menu, base, 0, 1, 0, NULL);
+    ASSERT_STR_EQ(s, "");
+    free(s);
+
+    /* The switch returns the links (the caller sets both, so the nav's
+     * landmark drop is off too). */
+    s = conv_farms(menu, base, 0, 1, 1, NULL);
+    ASSERT_NOT_NULL(strstr(s, "[Language 0](https://example.com/l0)"));
+    ASSERT_NOT_NULL(strstr(s, "[Language 19](https://example.com/l19)"));
+    free(s);
+
+    /* Script text is not content, switch or no switch. */
+    char page[2400];
+    off = (size_t)snprintf(page, sizeof(page),
+                           "<div><script>alert(1)</script>");
+    for (int i = 0; i < 20; i++)
+        off += (size_t)snprintf(page + off, sizeof(page) - off,
+                                "<a href=\"/l%d\">Language %d</a>", i, i);
+    snprintf(page + off, sizeof(page) - off, "</div>");
+    s = conv_farms(page, base, 0, 0, 1, NULL);
+    ASSERT_NOT_NULL(strstr(s, "Language 0"));
+    ASSERT_NOT_NULL(strstr(s, "Language 19"));
+    ASSERT_NULL(strstr(s, "alert(1)"));
+    free(s);
+}
+
 static void test_html_boilerplate_link_farms(void)
 {
     const char *base = "https://example.com/";
@@ -579,6 +638,7 @@ int main(void)
     RUN_TEST(test_html_boilerplate_landmarks);
     RUN_TEST(test_html_keep_landmarks);
     RUN_TEST(test_html_repeated_heading_collapses);
+    RUN_TEST(test_html_keep_linkfarms);
     RUN_TEST(test_html_boilerplate_link_farms);
     RUN_TEST(test_html_linkfarm_urls_are_not_text);
     RUN_TEST(test_html_linkfarm_prose_floor);

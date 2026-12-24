@@ -587,7 +587,8 @@ static void cand_end(Html *h)
     if (h->ncand <= 0)
         return;
     Cand *c = &h->cand[h->ncand - 1];
-    int discard = !c->veto && c->total >= LINKFARM_MIN &&
+    int keep_farms = h->opts && h->opts->keep_linkfarms;
+    int discard = !keep_farms && !c->veto && c->total >= LINKFARM_MIN &&
                   c->link * 100 >= c->total * LINKFARM_RATIO &&
                   c->total - c->link < LINKFARM_PROSE_MAX;
     if (discard) {

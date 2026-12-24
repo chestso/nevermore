@@ -46,6 +46,12 @@ typedef struct NmHtmlTextOpts
                            * retries with 1 when the first pass came back
                            * nearly empty: some pages keep their content
                            * inside a landmark. */
+    int keep_linkfarms;   /* 0 = drop link-only containers (the link-farm
+                           * rule); 1 = keep them. Independent of
+                           * keep_landmarks: a caller's last-resort pass
+                           * sets both, for a page that is nothing but
+                           * links. The raw-text tags (script/style/head,
+                           * hidden elements) are dropped either way. */
 } NmHtmlTextOpts;
 
 /* Convert html[0..len) and append the text to `out` (existing content is
