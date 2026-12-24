@@ -47,6 +47,9 @@ typedef struct
     int in_bold;
     int in_italic;
     int in_code;
+    int table_depth;
+    int table_first_row;
+    int table_row_cells;
     NmStrBuf link_url; /* resolved href of the open link (reused) */
     NmStrBuf scratch;  /* resolved img src (reused) */
     char skip_tag[MAX_SKIP_TAG];
@@ -657,11 +660,19 @@ static void open_tag(Html *h, const Tag *t)
     }
     if (strcmp(n, "tr") == 0) {
         hard_break(h);
+        if (h->table_depth > 0)
+            h->table_row_cells = 0;
         return;
     }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
         emit_inline(h, "| ", 2);
+        if (h->table_depth > 0)
+            h->table_row_cells++;
         return;
+    }
+    if (strcmp(n, "table") == 0) {
+        if (h->table_depth++ == 0)
+            h->table_first_row = 1;
     }
     if (strcmp(n, "pre") == 0) {
         block_break(h, 2);
@@ -724,8 +735,23 @@ static void close_tag(Html *h, const Tag *t)
         block_break(h, 1);
         return;
     }
-    if (strcmp(n, "tr") == 0)
-        return; /* the next row's open_tag emits the line break */
+    if (strcmp(n, "tr") == 0) {
+        /* Close the row, then emit the Markdown header separator after
+         * the table's first non-empty row. The next row's open_tag
+         * emits the line break. */
+        if (h->table_depth > 0 && h->table_row_cells > 0) {
+            emit_inline(h, "|", 1);
+            if (h->table_first_row) {
+                hard_break(h);
+                for (int i = 0; i < h->table_row_cells; i++)
+                    emit_inline(h, "| --- ", 6);
+                emit_inline(h, "|", 1);
+                h->table_first_row = 0;
+            }
+            h->table_row_cells = 0;
+        }
+        return;
+    }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
         emit_inline(h, " ", 1);
         return;
@@ -762,6 +788,8 @@ static void close_tag(Html *h, const Tag *t)
         }
         return;
     }
+    if (strcmp(n, "table") == 0 && h->table_depth > 0)
+        h->table_depth--;
     if (is_block_tag(n))
         block_break(h, 2);
 }

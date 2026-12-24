@@ -230,7 +230,17 @@ static void test_html_pre_and_table(void)
     s = conv("<table><tr><th>a</th><th>b</th></tr>"
              "<tr><td>1</td><td>2</td></tr></table>",
              NULL, 0, NULL);
-    ASSERT_STR_EQ(s, "| a | b \n| 1 | 2 ");
+    ASSERT_STR_EQ(s, "| a | b |\n| --- | --- |\n| 1 | 2 |");
+    free(s);
+
+    s = conv("<table><tr><td>only</td></tr></table><p>after</p>", NULL, 0,
+             NULL);
+    ASSERT_STR_EQ(s, "| only |\n| --- |\n\nafter");
+    free(s);
+
+    /* An empty first row does not consume the header slot. */
+    s = conv("<table><tr></tr><tr><td>x</td></tr></table>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| x |\n| --- |");
     free(s);
 }
 

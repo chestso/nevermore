@@ -984,7 +984,8 @@ the ledger answers. It lives and dies with the agent.
   the raw body, the output cap or the converter cut it. `text/html` goes
   through the pure one-pass `html_text.c` converter (no DOM, no recursion, no
   regex, no per-tag allocation: script/style/head/hidden subtrees dropped,
-  block/heading/list/pre/link/image markup, HTML5 named and numeric entities
+  block/heading/list/pre/link/image/table markup (Markdown header separator),
+  HTML5 named and numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,
   relative links resolved against the final URL, early stop at the output
   cap); other text types and JSON/XML pass through verbatim; any other
