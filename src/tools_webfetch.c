@@ -716,8 +716,21 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                      offset, total);
             nm_strbuf_puts(&out, line);
         } else if (page.len == 0) {
-            /* Nothing but the prefix: the structural empty product. */
             nm_strbuf_reset(&out);
+            if (body_n > 0) {
+                /* Bytes were fetched and nothing readable came out of
+                 * them (a script-only shell, a challenge page). Say so in
+                 * the tool's own voice; a zero-byte body keeps the
+                 * structural empty product below. */
+                char line[160];
+                snprintf(line, sizeof(line),
+                         "web_fetch: no readable text in the page body "
+                         "(%zu bytes fetched).",
+                         body_n);
+                nm_strbuf_puts(&out, line);
+            }
+            /* body_n == 0: nothing but the prefix, the structural empty
+             * product. */
         } else {
             size_t kept = page.len;
             char marker[160];

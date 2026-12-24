@@ -1544,6 +1544,50 @@ static void test_web_fetch_empty_body(void)
     nm_ts_stop(s);
 }
 
+/* A body that had bytes and decodes to no readable text says so instead of
+ * looking like a zero-byte response: the tool-authored sentence replaces
+ * the empty product, and the untrusted notice stays absent because no page
+ * text is shown. */
+static void test_web_fetch_page_without_text(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<html><head><title>T</title></head><body>"
+              "<script>var a = 1;</script><!-- c --></body></html>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 },
+                             { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/shell\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, text/html)"));
+    ASSERT_NOT_NULL(strstr(r.output, "no readable text in the page body"));
+    ASSERT_NOT_NULL(strstr(r.output, "bytes fetched)."));
+    ASSERT_NULL(strstr(r.output, "External web content follows."));
+    ASSERT_NULL(strstr(r.output, "offset "));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+
+    /* An offset past a text-less body keeps the past-end sentence. */
+    snprintf(args, sizeof(args),
+             "{\"url\":\"%s/shell\",\"offset\":50}", base);
+    ts = nm_toolset_new_defaults();
+    NmToolResult p = wf_drive(s, ts, args);
+    ASSERT_EQ(p.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(
+        strstr(p.output, "offset 50 is past the end of the page text"));
+    ASSERT_NULL(strstr(p.output, "no readable text"));
+    nm_tool_result_free(&p);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_output_truncation(void)
 {
     static char resp[64 * 1024];
@@ -2017,6 +2061,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_offset_past_end);
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_empty_body);
+    RUN_TEST(test_web_fetch_page_without_text);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);
     RUN_TEST(test_web_fetch_body_cap_beats_offset);
