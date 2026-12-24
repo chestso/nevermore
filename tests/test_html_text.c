@@ -308,6 +308,54 @@ static void test_html_pre_and_table(void)
     free(s);
 }
 
+/* A table row is one line: a break inside a cell is a space, and the
+ * line-level markup (list bullet, pre fence, a nested table's pipes) is
+ * suppressed inside a cell. */
+static void test_html_table_cell_keeps_the_row(void)
+{
+    char *s = conv("<table><tr><th>Request has<br>payload body</th>"
+                   "<th>b</th></tr>"
+                   "<tr><td><p>one</p><p>two</p></td>"
+                   "<td><ul><li>x</li><li>y</li></ul></td></tr></table>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| Request has payload body | b |\n| --- | --- |\n"
+                     "| one two | \xc2\xb7 x \xc2\xb7 y |");
+    free(s);
+
+    /* A <pre> in a cell collapses like any other text. */
+    s = conv("<table><tr><td><pre>a\nb</pre></td></tr></table>", NULL, 0,
+             NULL);
+    ASSERT_STR_EQ(s, "| a b |\n| --- |");
+    free(s);
+
+    /* A nested table contributes its text, not pipes inside the cell. */
+    s = conv("<table><tr><td><table><tr><td>n</td></tr></table></td>"
+             "</tr></table>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| n |\n| --- |");
+    free(s);
+
+    /* An <hr> in a cell is dropped. */
+    s = conv("<table><tr><td><hr>x</td></tr></table>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| x |\n| --- |");
+    free(s);
+}
+
+/* A link label is one line too: a block element inside the label is a
+ * space, not a newline, and leaves no leading or trailing space. */
+static void test_html_link_label_on_one_line(void)
+{
+    char *s = conv("<p><a href=\"https://x/y\"><div>two</div>"
+                   "<div>words</div></a></p>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "[two words](https://x/y)");
+    free(s);
+
+    s = conv("<p><a href=\"https://x/y\">a<br>b</a></p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "[a b](https://x/y)");
+    free(s);
+}
+
 static void test_html_malformed_input(void)
 {
     /* A literal '<' that does not start a tag is text. */
@@ -722,6 +770,8 @@ int main(void)
     RUN_TEST(test_html_attribute_entities);
     RUN_TEST(test_html_inline_markup);
     RUN_TEST(test_html_pre_and_table);
+    RUN_TEST(test_html_table_cell_keeps_the_row);
+    RUN_TEST(test_html_link_label_on_one_line);
     RUN_TEST(test_html_malformed_input);
     RUN_TEST(test_html_max_out_truncates);
     RUN_TEST(test_html_boilerplate_landmarks);

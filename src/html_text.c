@@ -52,6 +52,7 @@ typedef struct
     int sv_table_depth;
     int sv_table_first_row;
     int sv_table_row_cells;
+    int sv_cell_depth;
     NmStrBuf buf;
 } Cand;
 
@@ -91,6 +92,7 @@ typedef struct
     int table_depth;
     int table_first_row;
     int table_row_cells;
+    int cell_depth;    /* open td/th frames, nested tables included */
     NmStrBuf link_url; /* resolved href of the open link (reused) */
     NmStrBuf scratch;  /* resolved img src (reused) */
     char skip_tag[MAX_SKIP_TAG];
@@ -258,10 +260,49 @@ static void text_char(Html *h, char c)
     h->line_start = 0;
 }
 
+/* The last byte emitted anywhere, walking the candidate stack from the
+ * top down and falling back to the output. '\0' when nothing was emitted. */
+static char last_emitted(const Html *h)
+{
+    for (int i = h->ncand - 1; i >= 0; i--)
+        if (h->cand[i].buf.len > 0)
+            return h->cand[i].buf.p[h->cand[i].buf.len - 1];
+    if (h->out && h->out->len > 0)
+        return h->out->p[h->out->len - 1];
+    return '\0';
+}
+
+/* A row cell or a link label is one output line: markdown has no way to
+ * continue a table row or a link label across a newline. Inside one, a
+ * break is a collapsed space and the line-level markup (the heading
+ * prefix, the list bullet, the pre fence, the row and separator pipes)
+ * is suppressed. */
+static int in_inline_scope(const Html *h)
+{
+    return h->cell_depth > 0 || h->in_link;
+}
+
+/* An inline-scope break: a space after content, nothing next to a space
+ * already emitted or right after a link's '[' (a block element at the
+ * start of a label leaves no leading space). */
+static void inline_break(Html *h)
+{
+    if (!h->started || h->line_start)
+        return;
+    char c = last_emitted(h);
+    if (c == ' ' || c == '[')
+        return;
+    h->pending_space = 1;
+}
+
 static void block_break(Html *h, int n)
 {
     if (!h->started || h->in_pre)
         return;
+    if (in_inline_scope(h)) {
+        inline_break(h);
+        return;
+    }
     if (n > h->pending_break)
         h->pending_break = n;
     h->pending_space = 0;
@@ -279,6 +320,10 @@ static void hard_break(Html *h)
     }
     if (!h->started)
         return;
+    if (in_inline_scope(h)) {
+        inline_break(h);
+        return;
+    }
     flush_prefix(h);
     emit_bytes(h, "\n", 1, 0);
     h->line_start = 1;
@@ -572,6 +617,7 @@ static void cand_begin(Html *h, const char *tag)
     c->sv_table_depth = h->table_depth;
     c->sv_table_first_row = h->table_first_row;
     c->sv_table_row_cells = h->table_row_cells;
+    c->sv_cell_depth = h->cell_depth;
     nm_strbuf_reset(&c->buf);
 }
 
@@ -588,6 +634,7 @@ static void cand_restore(Html *h, const Cand *c)
     h->table_depth = c->sv_table_depth;
     h->table_first_row = c->sv_table_first_row;
     h->table_row_cells = c->sv_table_row_cells;
+    h->cell_depth = c->sv_cell_depth;
 }
 
 /* Finish the top candidate frame: drop a link farm, commit anything
@@ -923,6 +970,8 @@ static void open_tag(Html *h, const Tag *t)
         if (strcmp(n, "br") == 0) {
             hard_break(h);
         } else if (strcmp(n, "hr") == 0) {
+            if (in_inline_scope(h))
+                return;
             block_break(h, 2);
             emit_inline(h, "---", 3);
             block_break(h, 2);
@@ -957,25 +1006,35 @@ static void open_tag(Html *h, const Tag *t)
     }
     if (hl > 0) {
         block_break(h, 2);
+        if (in_inline_scope(h))
+            return;
         emit_inline(h, "######", (size_t)hl);
         emit_inline(h, " ", 1);
         return;
     }
     if (strcmp(n, "li") == 0) {
         block_break(h, 2);
+        if (in_inline_scope(h)) {
+            emit_inline(h, "\xc2\xb7 ", 3); /* · */
+            return;
+        }
         emit_inline(h, "- ", 2);
         return;
     }
     if (strcmp(n, "tr") == 0) {
-        hard_break(h);
-        if (h->table_depth > 0)
-            h->table_row_cells = 0;
+        if (!in_inline_scope(h)) {
+            hard_break(h);
+            if (h->table_depth > 0)
+                h->table_row_cells = 0;
+        }
         return;
     }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
-        emit_inline(h, "| ", 2);
-        if (h->table_depth > 0)
+        if (!in_inline_scope(h) && h->table_depth > 0) {
+            emit_inline(h, "| ", 2);
             h->table_row_cells++;
+        }
+        h->cell_depth++;
         return;
     }
     if (strcmp(n, "table") == 0) {
@@ -983,6 +1042,8 @@ static void open_tag(Html *h, const Tag *t)
             h->table_first_row = 1;
     }
     if (strcmp(n, "pre") == 0) {
+        if (in_inline_scope(h))
+            return;
         block_break(h, 2);
         emit_inline(h, "```\n", 4);
         h->in_pre = 1;
@@ -1049,7 +1110,8 @@ static void close_tag(Html *h, const Tag *t)
         /* Close the row, then emit the Markdown header separator after
          * the table's first non-empty row. The next row's open_tag
          * emits the line break. */
-        if (h->table_depth > 0 && h->table_row_cells > 0) {
+        if (!in_inline_scope(h) && h->table_depth > 0 &&
+            h->table_row_cells > 0) {
             emit_inline(h, "|", 1);
             if (h->table_first_row) {
                 hard_break(h);
@@ -1063,7 +1125,12 @@ static void close_tag(Html *h, const Tag *t)
         return;
     }
     if (strcmp(n, "td") == 0 || strcmp(n, "th") == 0) {
-        emit_inline(h, " ", 1);
+        if (h->cell_depth > 0)
+            h->cell_depth--;
+        if (!in_inline_scope(h) && h->table_depth > 0) {
+            h->pending_space = 0; /* the cell's own trailing space stands in */
+            emit_inline(h, " ", 1);
+        }
         return;
     }
     if (strcmp(n, "code") == 0) {
@@ -1089,6 +1156,8 @@ static void close_tag(Html *h, const Tag *t)
     }
     if (strcmp(n, "a") == 0) {
         if (h->in_link) {
+            h->pending_space = 0; /* a break inside the label leaves no
+                                   * trailing space before ']' */
             emit_inline(h, "](", 2);
             emit_inline(h, h->link_url.p ? h->link_url.p : "",
                         h->link_url.len);

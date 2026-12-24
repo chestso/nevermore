@@ -18,8 +18,13 @@
  * the 80-byte floor, since a masthead's link text is short), and
  * opts->keep_landmarks turns the landmark drop off for a caller that
  * wants a second look at a page whose visible text lived in there.
- * Whitespace outside <pre> collapses; relative links are resolved
- * against opts->base_url through url.h.
+ * A table row and a link label stay on one line: inside a cell or a link
+ * a block break is a collapsed space, and the line-level markup — the
+ * heading prefix, the list bullet (a "· " separator instead), the pre
+ * fence, an <hr>, the row and separator pipes of a nested table — is
+ * suppressed, because markdown cannot continue a row or a label across a
+ * newline. Whitespace outside <pre> collapses; relative links are
+ * resolved against opts->base_url through url.h.
  *
  * Not a browser: malformed markup degrades to literal text, unclosed
  * skip elements run to EOF, and the conversion stops early once the
