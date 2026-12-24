@@ -66,6 +66,19 @@ static const char E_TAIL[] = "trailing bytes after gzip stream";
 static const char E_EMPTY[] = "empty gzip stream";
 static const char E_CRC[] = "gzip checksum mismatch";
 static const char E_ISIZE[] = "gzip size mismatch";
+static const char E_DDICT[] = "deflate preset dictionary not supported";
+static const char E_ADLER[] = "deflate checksum mismatch";
+static const char E_TRUNC_DF[] = "truncated deflate stream";
+static const char E_TAIL_DF[] = "trailing bytes after deflate stream";
+static const char E_EMPTY_DF[] = "empty deflate stream";
+
+/* Which framing the stream carries (inflate.h): gzip members, or one
+ * deflate stream whose zlib-or-raw framing ST_DF_HDR sniffs. */
+typedef enum
+{
+    INF_MODE_GZIP = 0,
+    INF_MODE_DEFLATE
+} InfMode;
 
 /* ---------------------------------------------------------------- */
 /* Canonical Huffman tree (built per dynamic block; the fixed presets
@@ -192,8 +205,11 @@ enum
     ST_SYMBOL,        /* the literal/length walk                      */
     ST_EXTRA_BITS,    /* a length's or a distance's extra bits        */
     ST_DIST,          /* the distance walk                            */
-    ST_TRAILER,       /* CRC32 + ISIZE (8 bytes)                      */
-    ST_MEMBER_DONE,   /* aligned: peek for another member's magic     */
+    ST_TRAILER,       /* gzip: CRC32 + ISIZE (8 bytes)                */
+    ST_MEMBER_DONE,   /* gzip: aligned; peek for another member's magic */
+    ST_DF_HDR,        /* deflate: peek the 2-byte zlib/raw framing    */
+    ST_ADLER,         /* deflate: the 4-byte zlib Adler-32 trailer    */
+    ST_DF_DONE,       /* deflate: aligned single-stream end           */
     ST_FINISHED
 };
 
@@ -241,6 +257,12 @@ struct NmInflate
     int stage;
     int bfinal; /* the current block's FINAL bit, held across the block */
     size_t stored_left;
+
+    /* Framing (inflate.h). Gzip is the default; deflate sniffs its own
+     * framing at ST_DF_HDR (df_zlib: 1 = RFC 1950, header consumed). */
+    InfMode mode;
+    int df_zlib;
+    uint32_t adler_a, adler_b; /* running Adler-32 (zlib trailer) */
 
     /* Member-header option fields. */
     int gh_todo;         /* remaining optional-field flags, in RFC order */
@@ -343,6 +365,11 @@ static int emit_byte(NmInflate *s, uint8_t b)
     for (int i = 0; i < 8; i++)
         s->crc = (s->crc >> 1) ^
                  (0xEDB88320u & (uint32_t)(-(int32_t)(s->crc & 1)));
+    /* Adler-32 (RFC 1950), the zlib framing's checksum; gzip ignores it. */
+    s->adler_a += b;
+    if (s->adler_a >= 65521u)
+        s->adler_a -= 65521u;
+    s->adler_b = (s->adler_b + s->adler_a) % 65521u;
     return 0;
 }
 
@@ -431,15 +458,28 @@ static uint32_t rd_u32(NmInflate *s, size_t off)
 /* Lifecycle                                                        */
 /* ---------------------------------------------------------------- */
 
-NmInflate *nm_inflate_new(size_t max_out)
+static NmInflate *inflate_new(size_t max_out, InfMode mode)
 {
     NmInflate *s = calloc(1, sizeof(*s));
     if (!s)
         return NULL;
     s->max_out = max_out;
-    s->stage = ST_GH_HDR;
+    s->mode = mode;
+    s->stage = mode == INF_MODE_DEFLATE ? ST_DF_HDR : ST_GH_HDR;
     s->crc = 0xFFFFFFFFu;
+    s->adler_a = 1;
+    s->adler_b = 0;
     return s;
+}
+
+NmInflate *nm_inflate_new(size_t max_out)
+{
+    return inflate_new(max_out, INF_MODE_GZIP);
+}
+
+NmInflate *nm_inflate_new_deflate(size_t max_out)
+{
+    return inflate_new(max_out, INF_MODE_DEFLATE);
 }
 
 void nm_inflate_free(NmInflate *s)
@@ -764,6 +804,25 @@ static int do_copy(NmInflate *s)
     return 0;
 }
 
+/* The stream's final block ended: align to the byte boundary and go where
+ * the framing's end lives — gzip's CRC32+ISIZE trailer, or the deflate
+ * trailer (zlib's Adler-32) / the aligned end of a raw stream. */
+static void end_of_stream(NmInflate *s)
+{
+    align_bits(s);
+    if (s->mode == INF_MODE_GZIP) {
+        s->stage = ST_TRAILER;
+    } else if (s->df_zlib) {
+        s->stage = ST_ADLER;
+    } else {
+        /* Raw deflate has no trailer: the final block's end IS the
+         * stream's end (members_done is the "a stream completed" flag
+         * finish() checks in both modes). */
+        s->members_done++;
+        s->stage = ST_DF_DONE;
+    }
+}
+
 /* ---------------------------------------------------------------- */
 /* The stage machine                                                */
 /* ---------------------------------------------------------------- */
@@ -787,6 +846,66 @@ static int process(NmInflate *s)
         case ST_GH_FHCRC:
             r = process_header(s);
             break;
+
+        case ST_DF_HDR:
+        {
+            /* The deflate framing sniff (inflate.h): a valid RFC 1950
+             * header — CM 8, CINFO <= 7, the FCHECK rule — selects the
+             * zlib framing (header consumed, FDICT refused), anything
+             * else is raw DEFLATE starting on these very bytes. */
+            if (bytes_have(s) < 2)
+                return 0;
+            unsigned cmf = s->in[s->ip];
+            unsigned flg = s->in[s->ip + 1];
+            int zlib = (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 &&
+                       ((cmf << 8) | flg) % 31 == 0;
+            if (zlib && (flg & 0x20)) {
+                set_err(s, E_DDICT);
+                return -1;
+            }
+            if (zlib) {
+                s->df_zlib = 1;
+                s->ip += 2;
+            }
+            phase_begin(s, 3);
+            s->stage = ST_BLOCK_HDR;
+            r = 1;
+            break;
+        }
+
+        case ST_ADLER:
+        {
+            align_bits(s);
+            if (bytes_have(s) < 4)
+                return 0;
+            uint32_t want = ((uint32_t)s->in[s->ip] << 24) |
+                            ((uint32_t)s->in[s->ip + 1] << 16) |
+                            ((uint32_t)s->in[s->ip + 2] << 8) |
+                            (uint32_t)s->in[s->ip + 3];
+            s->ip += 4;
+            uint32_t got = (s->adler_b << 16) | s->adler_a;
+            if (want != got) {
+                set_err(s, E_ADLER);
+                return -1;
+            }
+            s->members_done++;
+            s->stage = ST_DF_DONE;
+            r = 1;
+            break;
+        }
+
+        case ST_DF_DONE:
+        {
+            /* A deflate body is ONE stream: any byte past its end is a
+             * peer's bug, named rather than ignored (gzip's concatenation
+             * rule is the gzip framing's own). */
+            align_bits(s);
+            if (bytes_have(s) > 0) {
+                set_err(s, E_TAIL_DF);
+                return -1;
+            }
+            return 0;
+        }
 
         case ST_BLOCK_HDR:
         {
@@ -836,8 +955,7 @@ static int process(NmInflate *s)
             if (s->stored_left)
                 return 0; /* resume the run on more input */
             if (s->bfinal) {
-                align_bits(s);
-                s->stage = ST_TRAILER;
+                end_of_stream(s);
             } else {
                 phase_begin(s, 3);
                 s->stage = ST_BLOCK_HDR;
@@ -866,8 +984,7 @@ static int process(NmInflate *s)
                 r = 1;
             } else if (sym == 256) {
                 if (s->bfinal) {
-                    align_bits(s);
-                    s->stage = ST_TRAILER;
+                    end_of_stream(s);
                 } else {
                     phase_begin(s, 3);
                     s->stage = ST_BLOCK_HDR;
@@ -1094,6 +1211,33 @@ int nm_inflate_finish(NmInflate *s, const char **err)
         if (err)
             *err = NULL;
         return 0;
+    }
+    if (s->mode == INF_MODE_DEFLATE) {
+        align_bits(s);
+        if (s->stage == ST_DF_DONE) {
+            if (bytes_have(s) > 0) {
+                set_err(s, E_TAIL_DF);
+                if (err)
+                    *err = s->err;
+                return -1;
+            }
+            if (!s->members_done) {
+                set_err(s, E_EMPTY_DF);
+                if (err)
+                    *err = s->err;
+                return -1;
+            }
+            s->done = 1;
+            s->stage = ST_FINISHED;
+            if (err)
+                *err = NULL;
+            return 0;
+        }
+        set_err(s, s->fed_total == 0 && s->stage == ST_DF_HDR ? E_EMPTY_DF
+                                                              : E_TRUNC_DF);
+        if (err)
+            *err = s->err;
+        return -1;
     }
     align_bits(s);
     if (s->stage == ST_MEMBER_DONE) {

@@ -106,6 +106,23 @@ if SLICE and SLICE != "-" and os.path.exists(SLICE):
 else:
     REAL_LEN = 0
 
+# --------------------------------------------------- deflate fixtures
+# `Content-Encoding: deflate` streams: RFC 1950 zlib framing and raw
+# RFC 1951, the two shapes the decoder sniffs between (inflate.h). The
+# payload is short so the expected plaintext stays a small array.
+DFL_TEXT = TEXT_A[:180]
+DFL_Z = zlib.compress(DFL_TEXT)
+_co = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS)
+DFL_RAW = _co.compress(DFL_TEXT) + _co.flush()
+add("dfl_zlib", DFL_Z, DFL_TEXT)
+add("dfl_raw", DFL_RAW, DFL_TEXT)
+
+# The FDICT flag (RFC 1950 bit 5 of FLG): a valid header claiming a
+# preset dictionary, which no decoder without the dictionary can honour.
+FDICT_HDR = next(
+    bytes([0x78, flg]) for flg in range(256) if (0x7800 | flg) % 31 == 0 and flg & 0x20
+)
+
 # ------------------------------------------------------------ negatives
 blob_of = {n: b for n, b, _ in FIX}
 base = blob_of["gz_text_b"]
@@ -152,10 +169,31 @@ corp = bytearray(base)
 corp[26] ^= 0xFF
 addneg("neg_payload_bitflip", bytes(corp))
 
+# Deflate negatives: the four verdicts the zlib framing adds on top of the
+# block machine (checksum, truncation, trailing bytes, preset dictionary).
+adler_bad = bytearray(DFL_Z)
+adler_bad[-1] ^= 0x01
+addneg("neg_dfl_adler", bytes(adler_bad))
+addneg("neg_dfl_trunc", DFL_Z[:-3])
+addneg("neg_dfl_tail", DFL_Z + b"\x00")
+addneg("neg_dfl_fdict", FDICT_HDR + b"\x03\x00")
+
 # ------------------------------------------------------- external proof
-# Every positive must survive the system gzip and reproduce its plaintext.
+# Every positive must survive the reference decoder and reproduce its
+# plaintext: gzip members through the system gzip, the deflate streams
+# through zlib (the framing's own reference, wbits -15 for the raw one).
 os.makedirs("/tmp/nmfx", exist_ok=True)
 for name, blob, payload in FIX:
+    if name.startswith("dfl_"):
+        try:
+            got = zlib.decompress(
+                blob, zlib.MAX_WBITS if name == "dfl_zlib" else -zlib.MAX_WBITS
+            )
+        except zlib.error as exc:
+            sys.exit("FAIL: zlib rejected %s: %s" % (name, exc))
+        if got != payload:
+            sys.exit("FAIL: %s zlib round trip differs" % name)
+        continue
     p = "/tmp/nmfx/%s.gz" % name
     with open(p, "wb") as fh:
         fh.write(blob)
@@ -167,7 +205,7 @@ for name, blob, payload in FIX:
             "FAIL: %s round trip differs (%d vs %d bytes)"
             % (name, len(out.stdout), len(payload))
         )
-print("external proof: all %d positives verified by system gzip" % len(FIX))
+print("external proof: all %d positives verified by gzip/zlib" % len(FIX))
 
 
 # ------------------------------------------------------------- emit
@@ -204,6 +242,10 @@ with open(OUT, "w") as f:
  * FNAME and FEXTRA headers, a spec-correct FHCRC, a two-member
  * concatenation, a 64 KiB zero run (the cap/bomb shape), and a 24 KB
  * slice of the real catalog document%s.
+ * The dfl_* rows are the `Content-Encoding: deflate` framings: an RFC
+ * 1950 zlib stream and a raw RFC 1951 stream (verified against zlib's own
+ * decoder). Their neg_* rows are the framing's verdicts: a flipped Adler
+ * bit, a truncation, a trailing byte and an FDICT header.
  * The neg_* rows are mutations of the positives: bad magic, unsupported
  * CM, a reserved block type, a lying stored length, mid-stream and
  * trailer truncations, flipped CRC32/ISIZE bits, appended garbage tails,

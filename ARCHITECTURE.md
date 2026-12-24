@@ -595,7 +595,10 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   reach a parser, which is what turns a misbehaving peer's compressed answer into a named error instead of one
   opaque "not JSON". The decoder is `src/inflate.c`: hand-rolled DEFLATE/gzip member decode (zero dependencies),
   incremental (feed/drain/finish, positions kept across would-block), CRC32+ISIZE verified per member, concatenated
-  members supported, overlap-safe match copies. `nm_read_body` routes an armed exchange through a wrapper that feeds
+  members supported, overlap-safe match copies. It also speaks `Content-Encoding: deflate`
+  (`nm_inflate_new_deflate`): one RFC 1951 stream whose framing is sniffed from its first two bytes — a valid
+  RFC 1950 header selects the zlib framing (header consumed, Adler-32 verified; FDICT refused), anything else is
+  raw DEFLATE on those bytes; one stream only, bytes past its end are a named error. `nm_read_body` routes an armed exchange through a wrapper that feeds
   the untouched inner reader's wire bytes to the decoder and hands DECODED output to the caller — so every consumer
   above counts decoded bytes, the fetch caps are already the bomb backstop, and SSE stays incremental. The module
   keeps its own absolute ceiling (`NM_GZIP_MAX_OUT`) and an input budget over incompressible junk. No decode state

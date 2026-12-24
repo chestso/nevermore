@@ -110,6 +110,70 @@ static long decode_all(const uint8_t *blob, size_t blen, size_t chunk,
     return rc;
 }
 
+/* The deflate-mode twin of decode_all: the same chunking/drain discipline,
+ * over nm_inflate_new_deflate (the `Content-Encoding: deflate` decoder). */
+static long decode_deflate(const uint8_t *blob, size_t blen, size_t chunk,
+                           size_t drain_step, size_t max_out, OutBuf *out,
+                           const char **err_out)
+{
+    *err_out = NULL;
+    out->len = 0;
+    NmInflate *inf = nm_inflate_new_deflate(max_out);
+    if (!inf) {
+        *err_out = NM_INFLATE_E_OOM;
+        return -1;
+    }
+    int failed = 0;
+    size_t off = 0;
+    while (!failed) {
+        size_t n = blen - off;
+        if (n > chunk)
+            n = chunk;
+        if (nm_inflate_feed(inf, blob + off, n, err_out)) {
+            failed = 1;
+            break;
+        }
+        off += n;
+        for (;;) {
+            size_t room = out->cap - out->len;
+            if (room == 0) {
+                *err_out = "test buffer too small";
+                failed = 1;
+                break;
+            }
+            size_t want = room;
+            if (drain_step && want > drain_step)
+                want = drain_step;
+            long d = nm_inflate_drain(inf, out->buf + out->len, want, err_out);
+            if (d < 0) {
+                failed = 1;
+                break;
+            }
+            if (d == 0)
+                break;
+            out->len += (size_t)d;
+        }
+        if (off >= blen)
+            break;
+    }
+    if (!failed) {
+        if (nm_inflate_finish(inf, err_out)) {
+            failed = 1;
+        } else {
+            while (out->len < out->cap) {
+                long d = nm_inflate_drain(inf, out->buf + out->len,
+                                          out->cap - out->len, err_out);
+                if (d <= 0)
+                    break;
+                out->len += (size_t)d;
+            }
+        }
+    }
+    long rc = failed ? -1 : (long)out->len;
+    nm_inflate_free(inf);
+    return rc;
+}
+
 /* The seeded-split drive: chunk sizes come from a local LCG (identical on
  * every platform and run — no rand(), no seeding drift). */
 static unsigned lcg_next(unsigned *s)
@@ -322,6 +386,100 @@ static void test_negatives_are_refused(void)
 }
 
 /* ---------------------------------------------------------------- */
+/* The deflate framings (`Content-Encoding: deflate`)              */
+/* ---------------------------------------------------------------- */
+
+static void check_dfl(const struct Row *r, size_t chunk, size_t drain_step)
+{
+    OutBuf out = { g_buf, 0, sizeof(g_buf) };
+    const char *err = NULL;
+    long got = decode_deflate(r->blob, r->blen, chunk, drain_step, MAX_CEIL,
+                              &out, &err);
+    if (got < 0)
+        fprintf(stderr, "  (%s chunk %zu decoded as: %s)\n", r->name, chunk,
+                err ? err : "?");
+    check_row(r, &out, got);
+}
+
+/* zlib framing: the RFC 1950 header selects it and the Adler-32 trailer
+ * verifies it, at every feed shape (1-byte feeds stall everywhere). */
+static void test_deflate_zlib_decodes(void)
+{
+    static const struct Row R = { "dfl_zlib", dfl_zlib, dfl_zlib_LEN,
+                                  EXP_dfl_zlib, EXP_dfl_zlib_LEN, 0 };
+    static const size_t CHUNKS[] = { 1, 3, 7, 0 }; /* 0 = the whole blob */
+    for (size_t c = 0; c < sizeof(CHUNKS) / sizeof(CHUNKS[0]); c++)
+        check_dfl(&R, CHUNKS[c] ? CHUNKS[c] : dfl_zlib_LEN, 0);
+    /* A partial drain forces the decoder to hold output across calls. */
+    check_dfl(&R, 13, 7);
+}
+
+/* Raw DEFLATE (RFC 1951): the sniff rejects no framing, so the block
+ * machine starts on the first byte, and nothing trails the final block. */
+static void test_deflate_raw_decodes(void)
+{
+    static const struct Row R = { "dfl_raw", dfl_raw, dfl_raw_LEN,
+                                  EXP_dfl_raw, EXP_dfl_raw_LEN, 0 };
+    static const size_t CHUNKS[] = { 1, 3, 7, 0 };
+    for (size_t c = 0; c < sizeof(CHUNKS) / sizeof(CHUNKS[0]); c++)
+        check_dfl(&R, CHUNKS[c] ? CHUNKS[c] : dfl_raw_LEN, 0);
+    check_dfl(&R, 13, 7);
+}
+
+/* Every deflate framing verdict is NAMED, under both feed shapes. */
+static void test_deflate_negatives_are_named(void)
+{
+    static const struct
+    {
+        const uint8_t *blob;
+        size_t blen;
+        const char *needle;
+    } ROWS_NEG[] = {
+        { neg_dfl_adler, neg_dfl_adler_LEN, "checksum" },
+        { neg_dfl_trunc, neg_dfl_trunc_LEN, "truncated" },
+        { neg_dfl_tail, neg_dfl_tail_LEN, "trailing" },
+        { neg_dfl_fdict, neg_dfl_fdict_LEN, "preset dictionary" },
+    };
+    for (size_t i = 0; i < sizeof(ROWS_NEG) / sizeof(ROWS_NEG[0]); i++) {
+        for (int shape = 0; shape < 2; shape++) {
+            OutBuf out = { g_buf, 0, sizeof(g_buf) };
+            const char *err = NULL;
+            long got = decode_deflate(ROWS_NEG[i].blob, ROWS_NEG[i].blen,
+                                      shape ? 1 : ROWS_NEG[i].blen, 0,
+                                      MAX_CEIL, &out, &err);
+            ASSERT_TRUE(got < 0);
+            ASSERT_NOT_NULL(err);
+            if (err)
+                ASSERT_TRUE(strstr(err, ROWS_NEG[i].needle) != NULL);
+        }
+    }
+}
+
+/* The decoded-size ceiling bounds deflate too (the same bomb backstop). */
+static void test_deflate_cap_refuses(void)
+{
+    OutBuf out = { g_buf, 0, sizeof(g_buf) };
+    const char *err = NULL;
+    long got = decode_deflate(dfl_zlib, dfl_zlib_LEN, dfl_zlib_LEN, 0,
+                              EXP_dfl_zlib_LEN - 1, &out, &err);
+    ASSERT_TRUE(got < 0);
+    ASSERT_NOT_NULL(err);
+    if (err)
+        ASSERT_TRUE(strstr(err, "cap") != NULL);
+}
+
+/* finish() semantics in deflate mode: nothing fed is an EMPTY stream. */
+static void test_deflate_finish_empty_is_named(void)
+{
+    const char *err = NULL;
+    NmInflate *inf = nm_inflate_new_deflate(MAX_CEIL);
+    ASSERT_NOT_NULL(inf);
+    ASSERT_EQ(nm_inflate_finish(inf, &err), -1);
+    ASSERT_TRUE(err && strstr(err, "empty") != NULL);
+    nm_inflate_free(inf);
+}
+
+/* ---------------------------------------------------------------- */
 /* The caps                                                        */
 /* ---------------------------------------------------------------- */
 
@@ -462,6 +620,11 @@ int main(void)
     RUN_TEST(test_rows_seeded_splits);
     RUN_TEST(test_rows_small_drains);
     RUN_TEST(test_negatives_are_refused);
+    RUN_TEST(test_deflate_zlib_decodes);
+    RUN_TEST(test_deflate_raw_decodes);
+    RUN_TEST(test_deflate_negatives_are_named);
+    RUN_TEST(test_deflate_cap_refuses);
+    RUN_TEST(test_deflate_finish_empty_is_named);
     RUN_TEST(test_output_cap_refuses);
     RUN_TEST(test_input_backstop_refuses);
     RUN_TEST(test_handcrafted_stored_member);
