@@ -1020,7 +1020,10 @@ the ledger answers. It lives and dies with the agent.
   percent-encoded), with the request body capped at 2 MiB. GET
   only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity
   and `Accept` is `text/html, text/markdown;q=0.9, text/plain;q=0.8, */*;q=0.1`
-  (a site that negotiates markdown lands in the verbatim `text/` path).
+  (a site that negotiates markdown lands in the verbatim `text/` path); the
+  transport adds `Accept-Encoding: gzip, deflate`. No `Accept-Language` is
+  sent: the tool makes no locale claim, so a multilingual site's own default
+  stands.
   The result keeps the canonical shape with an honest status line
   `Fetched <final-url> (HTTP <status> <reason>, <media-type>[, offset <N>])`
   — the reason from a static canonical table in the tool (the transport

@@ -2036,6 +2036,9 @@ static void test_web_fetch_request_headers(void)
                "*/*;q=0.1"));
     ASSERT_NOT_NULL(strstr(g_req_capture, "User-Agent: nevermore/"));
     ASSERT_NOT_NULL(strstr(g_req_capture, "Accept-Encoding: gzip, deflate"));
+    /* No locale claim: the tool has no user locale and a multilingual
+     * site's own default stands. */
+    ASSERT_NULL(strstr(g_req_capture, "Accept-Language"));
     ASSERT_NULL(strstr(g_req_capture, "\r\nContent-Length:"));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
