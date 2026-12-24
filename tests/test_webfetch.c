@@ -740,6 +740,32 @@ static void test_web_fetch_euc_jp_decodes(void)
     nm_ts_stop(s);
 }
 
+/* Big5 is decoded from its Content-Type charset: 一 (0xA4 0x40) reads
+ * as its UTF-8 with no unsupported-charset note. */
+static void test_web_fetch_big5_decodes(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=big5",
+              "<html><body><p>\xA4\x40</p></body></html>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/big5\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "\xE4\xB8\x80")); /* 一 */
+    ASSERT_NULL(strstr(r.output, "Note: the page declares"));
+    ASSERT_NULL(strstr(r.output, "\xEF\xBF\xBD"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 /* An XML body's charset can come from its own declaration when the HTTP
  * header does not name one (application/xml passes through verbatim,
  * decoded). */
@@ -1822,6 +1848,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_unsupported_charset_note);
     RUN_TEST(test_web_fetch_shift_jis_decodes);
     RUN_TEST(test_web_fetch_euc_jp_decodes);
+    RUN_TEST(test_web_fetch_big5_decodes);
     RUN_TEST(test_web_fetch_xml_declaration_charset);
     RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_missing_content_type);

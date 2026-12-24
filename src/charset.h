@@ -11,7 +11,7 @@
  * lowercased, trimmed and alias-resolved (utf8, latin1/cp1252, sjis/
  * cp932, ucs-2, …) before anything reads them. Supported labels:
  * utf-8, utf-16 (LE/BE), us-ascii, shift_jis (Windows-932 pair table),
- * euc-jp (JIS X 0208/0212 pair tables),
+ * euc-jp (JIS X 0208/0212 pair tables), big5 (HKSCS included),
  * and the single-byte tables (charset_tables.h): windows-1252,
  * windows-1250/1251/1254, the iso-8859-2/5/7/15 family and
  * koi8-r/koi8-u — iso-8859-1 decodes as windows-1252 (the HTML C1

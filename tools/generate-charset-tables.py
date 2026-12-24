@@ -3,8 +3,9 @@
 
 WHAT IT IS
     src/charset_tables.h holds the byte-to-Unicode maps charset.c decodes:
-    every single-byte encoding, the Shift_JIS pair table and the EUC-JP
-    (JIS X 0208 + JIS X 0212) pair tables. The tables are RESOLVED
+    every single-byte encoding, the Shift_JIS pair table, the EUC-JP
+    (JIS X 0208 + JIS X 0212) pair tables and the Big5 table. The tables
+    are RESOLVED
     from Python's codec tables (the Unicode mapping data shipped with the
     interpreter), never hand-written; regenerate with `make charset-tables`
     - a release-time step that `make` and `make check` never run, like the
@@ -125,6 +126,38 @@ def euc_jp_table(prefix=b""):
     return t
 
 
+# Big5 pair space (WHATWG layout): leads 0x81..0xFE (126), trails
+# 0x40..0x7E and 0xA1..0xFE (63 + 94 = 157) -> 19782 pointers, the
+# pointer formula (lead - 0x81) * 157 + (trail - offset), offset 0x40
+# below 0x7F and 0x62 above. The HKSCS mapping reaches the astral plane,
+# so the table is 32-bit.
+BIG5_LEADS = list(range(0x81, 0xFF))
+BIG5_TRAILS = list(range(0x40, 0x7F)) + list(range(0xA1, 0xFF))
+BIG5_POINTERS = len(BIG5_LEADS) * len(BIG5_TRAILS)
+
+
+def big5_table():
+    """The 19782 Big5 pointers (0 = unmapped), resolved from Python's
+    big5hkscs codec. The four WHATWG pointers that expand to two code
+    points decode to a two-character string here and are left 0; the
+    decoder maps them explicitly."""
+    t = [0] * BIG5_POINTERS
+    for lead in BIG5_LEADS:
+        for trail in BIG5_TRAILS:
+            off = 0x40 if trail < 0x7F else 0x62
+            ptr = (lead - 0x81) * 157 + (trail - off)
+            try:
+                s = bytes([lead, trail]).decode("big5hkscs")
+            except UnicodeDecodeError:
+                continue
+            if len(s) != 1:
+                continue
+            cp = ord(s)
+            if 0 < cp <= 0x10FFFF and ptr < BIG5_POINTERS:
+                t[ptr] = cp
+    return t
+
+
 def header_text():
     out = [
         "/* charset_tables.h - GENERATED charset tables.",
@@ -148,6 +181,13 @@ def header_text():
         " * spaces (WHATWG pointer layout: leads and trails 0xA1..0xFE, 94x94",
         " * = 8836 pointers; 0 = unmapped), resolved from euc_jp (JIS X 0208",
         " * and, with the 0x8F prefix, JIS X 0212).",
+        " *",
+        " * nm_big5_table is the Big5 double-byte space (WHATWG pointer",
+        " * layout: leads 0x81..0xFE, trails 0x40..0x7E and 0xA1..0xFE, 19782",
+        " * pointers; 0 = unmapped), resolved from big5hkscs. It is 32-bit",
+        " * because HKSCS reaches the astral plane; the four WHATWG",
+        " * two-codepoint pointers (1133, 1135, 1164, 1166) stay 0 here and",
+        " * are mapped by the decoder.",
         " */",
         "",
         "#ifndef NM_CHARSET_TABLES_H",
@@ -197,6 +237,17 @@ def header_text():
         out.append("    /* clang-format on */")
         out.append("};")
         out.append("")
+    out.append("#define NM_BIG5_POINTERS %d" % BIG5_POINTERS)
+    out.append("")
+    out.append("static const unsigned long nm_big5_table[NM_BIG5_POINTERS] = {")
+    out.append("    /* clang-format off */")
+    b5 = big5_table()
+    for i in range(0, BIG5_POINTERS, 8):
+        row = ", ".join("0x%04X" % cp for cp in b5[i : i + 8])
+        out.append("    %s," % row)
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
     out.append("#endif /* NM_CHARSET_TABLES_H */")
     out.append("")
     return "\n".join(out)

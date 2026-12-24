@@ -558,6 +558,65 @@ static void decode_euc_jp(const char *src, size_t len, NmStrBuf *out)
     }
 }
 
+/* Big5 (the WHATWG algorithm): ASCII as itself, a lead 0x81..0xFE plus
+ * a trail (0x40..0x7E, 0xA1..0xFE) indexes the Big5 table, and the four
+ * pointers the standard carries as two-codepoint sequences (1133, 1135,
+ * 1164, 1166) are expanded here because a one-codepoint table cannot
+ * hold them. Anything malformed is U+FFFD; an ASCII trail after a broken
+ * lead is handed back to the loop, never swallowed. */
+static void decode_big5(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80) {
+            put_byte(out, (char)c);
+            i++;
+            continue;
+        }
+        if (c < 0x81 || c > 0xFE) {
+            put_replacement(out);
+            i++;
+            continue;
+        }
+        i++;
+        if (i >= len) {
+            put_replacement(out);
+            break;
+        }
+        unsigned char t = (unsigned char)src[i];
+        if (!((t >= 0x40 && t <= 0x7E) || (t >= 0xA1 && t <= 0xFE))) {
+            put_replacement(out);
+            if (t >= 0x80)
+                i++;
+            continue;
+        }
+        i++;
+        size_t off = t < 0x7F ? 0x40 : 0x62;
+        size_t ptr = (size_t)(c - 0x81) * 157 + (t - off);
+        if (ptr == 1133) {
+            put_utf8(out, 0xCA);
+            put_utf8(out, 0x304);
+        } else if (ptr == 1135) {
+            put_utf8(out, 0xCA);
+            put_utf8(out, 0x30C);
+        } else if (ptr == 1164) {
+            put_utf8(out, 0xEA);
+            put_utf8(out, 0x304);
+        } else if (ptr == 1166) {
+            put_utf8(out, 0xEA);
+            put_utf8(out, 0x30C);
+        } else {
+            unsigned long cp =
+                ptr < NM_BIG5_POINTERS ? nm_big5_table[ptr] : 0;
+            if (cp)
+                put_utf8(out, cp);
+            else
+                put_replacement(out);
+        }
+    }
+}
+
 static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
 {
     size_t i = 0;
@@ -656,6 +715,10 @@ static const struct
     { "gb18030", "gb18030" },
     { "big5", "big5" },
     { "big5-hkscs", "big5" },
+    { "big5hkscs", "big5" },
+    { "cn-big5", "big5" },
+    { "csbig5", "big5" },
+    { "x-x-big5", "big5" },
     { "euc-kr", "euc-kr" },
     { "ks_c_5601-1987", "euc-kr" },
     { "cp949", "euc-kr" },
@@ -719,7 +782,8 @@ static int canonical_supported(const char *lab)
     return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf-16") == 0 ||
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
            strcmp(lab, "us-ascii") == 0 || strcmp(lab, "shift_jis") == 0 ||
-           strcmp(lab, "euc-jp") == 0 || singlebyte_map(lab) != NULL;
+           strcmp(lab, "euc-jp") == 0 || strcmp(lab, "big5") == 0 ||
+           singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -758,6 +822,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_shift_jis(src, len, out);
     } else if (strcmp(lab, "euc-jp") == 0) {
         decode_euc_jp(src, len, out);
+    } else if (strcmp(lab, "big5") == 0) {
+        decode_big5(src, len, out);
     } else if (singlebyte_map(lab)) {
         decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {

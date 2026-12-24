@@ -492,6 +492,62 @@ static void test_charset_decode_euc_jp(void)
     free(s);
 }
 
+static void test_charset_decode_big5(void)
+{
+    /* 一 (0xA4 0x40). */
+    char *s = dec("\xA4\x40", 2, "big5");
+    ASSERT_STR_EQ(s, "\xE4\xB8\x80");
+    free(s);
+
+    /* HKSCS 0x87 0x40 is U+43F0 䏰. */
+    s = dec("\x87\x40", 2, "big5-hkscs");
+    ASSERT_STR_EQ(s, "\xE4\x8F\xB0");
+    free(s);
+
+    /* HKSCS reaches the astral plane: 0x87 0x45 is U+27267. */
+    s = dec("\x87\x45", 2, "big5");
+    ASSERT_STR_EQ(s, "\xF0\xA7\x89\xA7");
+    free(s);
+
+    /* The four WHATWG two-codepoint pointers. */
+    s = dec("\x88\x62", 2, "big5");
+    ASSERT_STR_EQ(s, "\xC3\x8A\xCC\x84"); /* Ê + U+0304 */
+    free(s);
+    s = dec("\x88\x64", 2, "big5");
+    ASSERT_STR_EQ(s, "\xC3\x8A\xCC\x8C"); /* Ê + U+030C */
+    free(s);
+    s = dec("\x88\xA3", 2, "big5");
+    ASSERT_STR_EQ(s, "\xC3\xAA\xCC\x84"); /* ê + U+0304 */
+    free(s);
+    s = dec("\x88\xA5", 2, "big5");
+    ASSERT_STR_EQ(s, "\xC3\xAA\xCC\x8C"); /* ê + U+030C */
+    free(s);
+
+    /* ASCII rides through. */
+    s = dec("hi", 2, "cn-big5");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* An unmapped valid pair (0x81 0x40) is U+FFFD. */
+    s = dec("\x81\x40", 2, "big5");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+
+    /* A lead at EOF, and a lead whose trail is outside the two trail
+     * ranges (space is ASCII: handed back, not swallowed). */
+    s = dec("\xA4", 1, "big5");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\xA4 ", 2, "big5");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD ");
+    free(s);
+
+    /* Bytes that start nothing: 0x80, 0xFF. */
+    s = dec("\x80\xFF", 2, "big5");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\xEF\xBF\xBD");
+    free(s);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -524,6 +580,10 @@ static void test_charset_supported(void)
     ASSERT_EQ(nm_charset_supported("shift_jis"), 1);
     /* EUC-JP has its JIS X 0208/0212 pair tables. */
     ASSERT_EQ(nm_charset_supported("euc-jp"), 1);
+    /* Big5 has its own pair table. */
+    ASSERT_EQ(nm_charset_supported("big5"), 1);
+    ASSERT_EQ(nm_charset_supported("big5-hkscs"), 1);
+    ASSERT_EQ(nm_charset_supported("cn-big5"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
@@ -544,5 +604,6 @@ int main(void)
     RUN_TEST(test_charset_decode_singlebyte_tables);
     RUN_TEST(test_charset_decode_shift_jis);
     RUN_TEST(test_charset_decode_euc_jp);
+    RUN_TEST(test_charset_decode_big5);
     TEST_SUMMARY();
 }
