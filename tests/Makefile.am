@@ -28,6 +28,7 @@ check_PROGRAMS = \
     test_helpers \
     test_strbuf \
     test_idna \
+    test_url \
     test_html_text \
     test_charset \
     test_addr_policy \
@@ -232,7 +233,7 @@ test_provider_SOURCES = test_provider.c net_server.c ../src/clock.c ../src/conf.
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
 test_provider_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_provider_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_provider_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -245,7 +246,7 @@ test_source_SOURCES = test_source.c ../src/clock.c ../src/source.c ../src/conf.c
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
 test_source_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_source_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_source_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -268,7 +269,7 @@ test_wire_LDADD = -lpthread $(TEST_TLS_LIBS)
 test_keepalive_SOURCES = test_keepalive.c net_server.c fake_clock.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c \
     ../src/conf.c ../src/wire_recorder.c ../src/json.c ../src/sse.c \
-    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE) ../src/idna.c
+    ../src/openai_client.c ../src/size.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
 test_keepalive_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_keepalive_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_keepalive_LDADD = $(TEST_TLS_LIBS)
@@ -295,7 +296,7 @@ test_openai_client_SOURCES = test_openai_client.c net_server.c ../src/clock.c \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
     ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/conf.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) \
     ../src/nevermore.c ../src/authinfo.c ../src/conversation_id.c \
-    $(TEST_PROVIDER_SOURCES) ../src/idna.c
+    $(TEST_PROVIDER_SOURCES) ../src/idna.c ../src/url.c ../src/strbuf.c
 test_openai_client_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_openai_client_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_openai_client_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
@@ -418,6 +419,11 @@ test_strbuf_CFLAGS = $(TEST_CFLAGS)
 # strings: no network, no nacre, no tables.
 test_idna_SOURCES = test_idna.c ../src/idna.c
 test_idna_CFLAGS = $(TEST_CFLAGS)
+
+# The pure URL module: authority split, path prefix, http-scheme check,
+# reference resolver. Canned strings only: no network, no nacre.
+test_url_SOURCES = test_url.c ../src/url.c ../src/idna.c ../src/strbuf.c
+test_url_CFLAGS = $(TEST_CFLAGS)
 
 # The pure web-text half: the http(s) reference resolver (src/url.c) and
 # the one-pass HTML to markdown-ish converter (src/html_text.c). Canned
@@ -609,7 +615,7 @@ test_credit_SOURCES = test_credit.c net_server.c fake_clock.c ../src/conf.c \
     ../src/conversation_id.c \
     $(TEST_PROVIDER_SOURCES) \
     ../src/openai_client.c ../src/size.c ../src/json.c ../src/sse.c \
-    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c
+    ../src/transport.c ../src/transport_socket.c ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c ../src/wire_recorder.c $(TEST_TLS_SOURCE) ../src/idna.c ../src/url.c ../src/strbuf.c
 test_credit_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
 test_credit_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
 test_credit_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)

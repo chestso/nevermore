@@ -198,24 +198,6 @@ int nm_openai_chat_wait_ms(NmChatStream *h);
  * .chat_finishing. */
 int nm_openai_chat_finishing(NmChatStream *h);
 void nm_openai_chat_end(NmChatStream *h);
-/* Split "http(s)://host[:port]" into host/port/mode (shared with the
- * providers' catalog fetches). Writes into caller buffers. 0 on
- * success. */
-int nm_openai_split_base_url(const char *url, char *host, size_t host_cap,
-                             int *port, NmTransportMode *mode);
-
-/* THE URL parser (one implementation for every split: the chat/fetch
- * base above AND the web_search tool's full query URL, so the pool
- * key cannot learn a second opinion). Split
- * "http(s)://host[:port][/path]" into host/port/mode, and — when
- * path_out is non-NULL — the path as a BORROWED pointer into `url`
- * (the part after the authority, "" when the URL carries none): the
- * caller keeps url alive as long as it reads the path. The port is
- * strict (digits only, <= 65535, ending at '/' or the string end);
- * bracketed IPv6 literals are accepted. 0 on success, -1 malformed. */
-int nm_openai_split_url(const char *url, char *host, size_t host_cap,
-                        int *port, NmTransportMode *mode,
-                        const char **path);
 
 /* Blocking one-shot JSON fetch — GONE (2026-10-07): the catalog seam
  * below is the only one-shot fetch. `nm_fetch_json` and

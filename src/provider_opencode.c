@@ -46,6 +46,7 @@
 #include <string.h>
 
 #include "openai_client.h"
+#include "url.h"               /* nm_url_path_prefix */
 #include "provider_internal.h" /* nm_conversation_id_new */
 #include "provider_openaicompat.h"
 
@@ -305,51 +306,28 @@ typedef struct
 
 static OcFetch g_oc_fetches[2];
 
-/* The path prefix of a base URL ("" or "/v1"): the tier's models
- * endpoint is under it. */
-static const char *oc_path_prefix(const char *url)
-{
-    const char *p = strstr(url, "://");
-    if (!p)
-        return "";
-    p = strchr(p + 3, '/');
-    return p ? p : "";
-}
-
 /* The tier's list: GET {base}/models — tokenless, with the session
  * header (consistency; the tier answers without it, and the header
  * costs nothing). */
 static NmFetchStream *oc_list_begin(const char *base)
 {
     char path[512];
-    snprintf(path, sizeof(path), "%s/models", oc_path_prefix(base));
+    snprintf(path, sizeof(path), "%s/models", nm_url_path_prefix(base));
     NmExtraHeader hdrs[NM_EXTRA_HEADERS_MAX];
     opencode_session_header(opencode_catalog_conv(), hdrs);
     return nm_fetch_begin(base, "GET", path, NULL, NULL, hdrs, 1, NULL);
 }
 
-/* The document fetch: the URL split into the base (scheme://host[:port])
- * and the path. A URL without a path takes the document's own. */
+/* The document fetch: the document URL's path, with the full URL as
+ * the base (the split uses only its authority). A URL without a path
+ * takes the document's own default. */
 static NmFetchStream *oc_document_begin(void)
 {
     const char *url = oc_document_url();
-    const char *p = strstr(url, "://");
-    const char *slash = p ? strchr(p + 3, '/') : NULL;
-    char base[256];
-    const char *path = "/api.json";
-    if (slash) {
-        size_t n = (size_t)(slash - url);
-        if (n >= sizeof(base))
-            return NULL;
-        memcpy(base, url, n);
-        base[n] = '\0';
-        path = slash;
-    } else {
-        if (strlen(url) >= sizeof(base))
-            return NULL;
-        snprintf(base, sizeof(base), "%s", url);
-    }
-    return nm_fetch_begin_document(base, path, oc_document_keep,
+    const char *path = nm_url_path_prefix(url);
+    if (!*path)
+        path = "/api.json";
+    return nm_fetch_begin_document(url, path, oc_document_keep,
                                    sizeof(oc_document_keep) /
                                        sizeof(oc_document_keep[0]),
                                    OC_DOCUMENT_MAX_BODY);

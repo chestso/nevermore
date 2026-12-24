@@ -24,7 +24,7 @@
 
 #include "openai_client.h"
 #include "clock.h" /* nm_monotonic_seconds (the pump's deadline) */
-#include "idna.h"  /* a non-ASCII host -> its A-labels */
+#include "url.h"   /* nm_url_split / nm_url_path_prefix: the ONE URL parser */
 #include "sse.h"
 #include "size.h" /* nm_size_text (the body-cap refusal's human sizes) */
 #include "transport_internal.h"
@@ -166,113 +166,9 @@ static void request_headers_free(NmRequestHeaders *hs)
 /* URL / endpoint plumbing                                          */
 /* ---------------------------------------------------------------- */
 
-/* Strict port text: digits only, <= 65535, ending at '/' or the
- * string end — "host:abc" and "host:99999999" are malformed, not
- * port 0. Shared by both authority shapes below. */
-static int url_port(const char *s)
-{
-    if (!s || *s < '0' || *s > '9')
-        return 0;
-    int v = 0;
-    for (; *s >= '0' && *s <= '9'; s++) {
-        v = v * 10 + (*s - '0');
-        if (v > 65535)
-            return 0;
-    }
-    return (*s == '\0' || *s == '/') ? v : 0;
-}
-
-/* THE URL parser (see the header). One implementation for every
- * split — chat/fetch base and the websearch tool's query URL — so
- * the pool key cannot learn a second opinion. */
-int nm_openai_split_url(const char *url, char *host, size_t host_cap,
-                        int *port, NmTransportMode *mode, const char **path)
-{
-    *mode = NM_TRANSPORT_PLAIN;
-    *port = 80;
-    if (path)
-        *path = NULL;
-    if (!url)
-        return -1;
-    if (strncmp(url, "https://", 8) == 0) {
-        *mode = NM_TRANSPORT_TLS;
-        *port = 443;
-        url += 8;
-    } else if (strncmp(url, "http://", 7) == 0) {
-        url += 7;
-    } else {
-        return -1;
-    }
-    const char *slash = strchr(url, '/');
-    size_t hlen = slash ? (size_t)(slash - url) : strlen(url);
-    /* The path is the part after the authority: borrowed into url. */
-    if (path)
-        *path = slash ? slash : url + strlen(url);
-    /* Bracketed IPv6 literal ("[::1]:8080"): the colons inside the
-     * literal are not the port delimiter, so the split must skip to the
-     * closing bracket and only a colon AFTER it is the port. Without
-     * this a v6 endpoint was silently impossible: "[::1]:8080" split at
-     * the first colon, leaving the host as "[". */
-    if (hlen > 0 && url[0] == '[') {
-        const char *close = memchr(url, ']', hlen);
-        if (!close)
-            return -1; /* malformed: no closing bracket */
-        size_t lit_len = (size_t)(close - url - 1);
-        if (lit_len == 0 || lit_len >= host_cap)
-            return -1;
-        memcpy(host, url + 1, lit_len);
-        host[lit_len] = '\0';
-        if (close + 1 < url + hlen) {
-            if (close[1] != ':')
-                return -1; /* host:port — anything else is malformed */
-            *port = url_port(close + 2);
-            if (*port == 0)
-                return -1;
-        }
-        return 0;
-    }
-    const char *colon = memchr(url, ':', hlen);
-    if (colon) {
-        hlen = (size_t)(colon - url);
-        *port = url_port(colon + 1);
-        if (*port == 0)
-            return -1;
-    }
-    if (hlen == 0 || hlen >= host_cap)
-        return -1;
-    int high = 0;
-    for (size_t i = 0; i < hlen; i++)
-        if ((unsigned char)url[i] >= 0x80)
-            high = 1;
-    if (high) {
-        /* A non-ASCII host goes out as its A-labels, the same encoding
-         * the URL resolver gives a link's host. */
-        if (nm_idna_host(url, hlen, host, host_cap) != 0)
-            return -1;
-        return 0;
-    }
-    memcpy(host, url, hlen);
-    host[hlen] = '\0';
-    return 0;
-}
-
-int nm_openai_split_base_url(const char *url, char *host, size_t host_cap,
-                             int *port, NmTransportMode *mode)
-{
-    return nm_openai_split_url(url, host, host_cap, port, mode, NULL);
-}
-
-/* Path prefix from base_url ("" or "/v1"); the request path appends
- * "/chat/completions". base_url is caller-owned and lives through
- * the call, so the pointer is borrowed. */
-static const char *url_path_prefix(const char *url)
-{
-    const char *p = strstr(url, "://");
-    if (!p)
-        return "";
-    p = strchr(p + 3, '/');
-    return p ? p : "";
-}
+/* The authority/port/TLS split and the path-prefix helper live in
+ * url.c (nm_url_split / nm_url_path_prefix): the ONE URL parser every
+ * caller shares, so the pool key cannot learn a second opinion. */
 
 /* ---------------------------------------------------------------- */
 /* Request composition                                              */
@@ -1381,7 +1277,8 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
     char host[256];
     int port;
     NmTransportMode mode;
-    if (nm_openai_split_base_url(ep->base_url, host, sizeof(host), &port, &mode) != 0) {
+    if (nm_url_split(ep->base_url, host, sizeof(host), &port, &mode, NULL) !=
+        0) {
         if (err) {
             err->status = NM_CHAT_ERR_TRANSPORT;
             snprintf(err->message, sizeof(err->message),
@@ -1459,7 +1356,7 @@ NmChatStream *nm_openai_chat_begin(const NmOpenaiEndpoint *ep,
 
     char path[512];
     snprintf(path, sizeof(path), "%s/chat/completions",
-             url_path_prefix(ep->base_url));
+             nm_url_path_prefix(ep->base_url));
 
     NmChatStream *st = calloc(1, sizeof(*st));
     if (!st) {
@@ -2011,8 +1908,7 @@ static NmFetchStream *fetch_begin_common(const char *base_url,
     char host[256];
     int port;
     NmTransportMode mode;
-    if (nm_openai_split_base_url(base_url, host, sizeof(host), &port,
-                                 &mode) != 0)
+    if (nm_url_split(base_url, host, sizeof(host), &port, &mode, NULL) != 0)
         return NULL;
 
     /* Non-blocking connect via the POOL: a matching idle connection
@@ -2400,7 +2296,8 @@ NmFetchStream *nm_openai_models_begin(const NmOpenaiEndpoint *ep)
     if (!ep || !ep->base_url || !*ep->base_url)
         return NULL;
     char path[512];
-    snprintf(path, sizeof(path), "%s/models%s", url_path_prefix(ep->base_url),
+    snprintf(path, sizeof(path), "%s/models%s",
+             nm_url_path_prefix(ep->base_url),
              ep->catalog_query ? ep->catalog_query : "");
     return nm_fetch_begin(ep->base_url, "GET", path, ep->auth_header,
                           ep->api_key, ep->extra_headers, ep->n_extra_headers,

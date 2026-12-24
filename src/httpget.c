@@ -5,9 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "clock.h"         /* the total deadline */
-#include "drive.h"         /* nm_drive_run: the bounded synchronous pump */
-#include "openai_client.h" /* nm_openai_split_url: the ONE URL parser */
+#include "clock.h" /* the total deadline */
+#include "drive.h" /* nm_drive_run: the bounded synchronous pump */
+#include "url.h"   /* nm_url_split: the ONE URL parser */
 
 typedef struct
 {
@@ -128,8 +128,7 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
     int port = 0;
     NmTransportMode mode = NM_TRANSPORT_PLAIN;
     const char *path = NULL;
-    if (nm_openai_split_url(url, host, sizeof(host), &port, &mode, &path) !=
-        0) {
+    if (nm_url_split(url, host, sizeof(host), &port, &mode, &path) != 0) {
         snprintf(res->detail, sizeof(res->detail), "invalid URL");
         return NM_HTTPGET_BAD_URL;
     }

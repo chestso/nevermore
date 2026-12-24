@@ -70,7 +70,7 @@ typedef struct NmHttpGetResult
  * body is reset at entry (capacity retained); the other fields are
  * overwritten. Call nm_httpget_result_free once when done with it.
  * `url` must be an absolute http(s) URL whose authority/port/TLS split
- * nm_openai_split_url accepts; an empty path is sent as "/". */
+ * nm_url_split accepts; an empty path is sent as "/". */
 NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
                                NmHttpGetResult *res);
 

@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "openai_client.h"
+#include "url.h"               /* nm_url_path_prefix */
 #include "provider_internal.h" /* nm_unbidden_fetch_enabled */
 #include "provider_openaicompat.h"
 #include "catalog_data.h" /* the generated fallback catalog (every provider) */
@@ -346,21 +347,12 @@ static void ollama_commit(size_t slot, OllamaFetch *o)
  * The LOCAL daemon keeps the native machine: its /v1/models is the
  * OpenAI list without the verbose half, and its round trips are
  * milliseconds, so there is nothing to win there. */
-static const char *base_path_prefix(const char *url)
-{
-    const char *p = strstr(url, "://");
-    if (!p)
-        return "";
-    p = strchr(p + 3, '/');
-    return p ? p : "";
-}
-
 /* The verbose request: {chat_base} + {prefix}/models?verbose=true. */
 static NmFetchStream *verbose_begin(const char *base, const char *api_key)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/models?verbose=true",
-             base_path_prefix(base));
+             nm_url_path_prefix(base));
     return nm_fetch_begin(base, "GET", path, "Bearer %s", api_key, NULL, 0,
                           NULL);
 }

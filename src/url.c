@@ -6,6 +6,129 @@
 
 #include "idna.h"
 
+/* Strict port text: digits only, <= 65535, ending at '/' or the string
+ * end — "host:abc" and "host:99999999" are malformed, not port 0. */
+static int url_port(const char *s)
+{
+    if (!s || *s < '0' || *s > '9')
+        return 0;
+    int v = 0;
+    for (; *s >= '0' && *s <= '9'; s++) {
+        v = v * 10 + (*s - '0');
+        if (v > 65535)
+            return 0;
+    }
+    return (*s == '\0' || *s == '/') ? v : 0;
+}
+
+int nm_url_split(const char *url, char *host, size_t host_cap, int *port,
+                 NmTransportMode *mode, const char **path)
+{
+    *mode = NM_TRANSPORT_PLAIN;
+    *port = 80;
+    if (path)
+        *path = NULL;
+    if (!url)
+        return -1;
+    if (strncmp(url, "https://", 8) == 0) {
+        *mode = NM_TRANSPORT_TLS;
+        *port = 443;
+        url += 8;
+    } else if (strncmp(url, "http://", 7) == 0) {
+        url += 7;
+    } else {
+        return -1;
+    }
+    const char *slash = strchr(url, '/');
+    size_t hlen = slash ? (size_t)(slash - url) : strlen(url);
+    /* The path is the part after the authority: borrowed into url. */
+    if (path)
+        *path = slash ? slash : url + strlen(url);
+    /* Bracketed IPv6 literal ("[::1]:8080"): the colons inside the
+     * literal are not the port delimiter, so the split must skip to the
+     * closing bracket and only a colon AFTER it is the port. Without
+     * this a v6 endpoint was silently impossible: "[::1]:8080" split at
+     * the first colon, leaving the host as "[". */
+    if (hlen > 0 && url[0] == '[') {
+        const char *close = memchr(url, ']', hlen);
+        if (!close)
+            return -1; /* malformed: no closing bracket */
+        size_t lit_len = (size_t)(close - url - 1);
+        if (lit_len == 0 || lit_len >= host_cap)
+            return -1;
+        memcpy(host, url + 1, lit_len);
+        host[lit_len] = '\0';
+        if (close + 1 < url + hlen) {
+            if (close[1] != ':')
+                return -1; /* host:port — anything else is malformed */
+            *port = url_port(close + 2);
+            if (*port == 0)
+                return -1;
+        }
+        return 0;
+    }
+    const char *colon = memchr(url, ':', hlen);
+    if (colon) {
+        hlen = (size_t)(colon - url);
+        *port = url_port(colon + 1);
+        if (*port == 0)
+            return -1;
+    }
+    if (hlen == 0 || hlen >= host_cap)
+        return -1;
+    int high = 0;
+    for (size_t i = 0; i < hlen; i++)
+        if ((unsigned char)url[i] >= 0x80)
+            high = 1;
+    if (high) {
+        /* A non-ASCII host goes out as its A-labels, the same encoding
+         * the URL resolver gives a link's host. */
+        if (nm_idna_host(url, hlen, host, host_cap) != 0)
+            return -1;
+        return 0;
+    }
+    memcpy(host, url, hlen);
+    host[hlen] = '\0';
+    return 0;
+}
+
+const char *nm_url_path_prefix(const char *url)
+{
+    if (!url)
+        return "";
+    const char *p = strstr(url, "://");
+    if (!p)
+        return "";
+    p = strchr(p + 3, '/');
+    return p ? p : "";
+}
+
+int nm_url_http_scheme(const char *url)
+{
+    if (!url)
+        return 0;
+    const char *sep = strstr(url, "://");
+    if (!sep)
+        return 0;
+    size_t n = (size_t)(sep - url);
+    if (n != 4 && n != 5)
+        return 0;
+    static const char http[] = "http";
+    for (size_t i = 0; i < 4; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if (c != http[i])
+            return 0;
+    }
+    if (n == 4)
+        return 1;
+    char c = url[4];
+    if (c >= 'A' && c <= 'Z')
+        c = (char)(c - 'A' + 'a');
+    return c == 's';
+}
+
 /* Append "host[:port]" with a non-ASCII host encoded to its A-labels
  * (idna.h). A bracketed IPv6 literal is copied verbatim and an all-ASCII
  * host keeps its bytes and case; -1 when the host cannot be encoded. */

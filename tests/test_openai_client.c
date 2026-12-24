@@ -2743,76 +2743,6 @@ static void test_reasoning_details_nonobject_elements_skipped(void)
                   "[{\"type\":\"reasoning.text\",\"signature\":\"s\"}]");
 }
 
-/* base_url split: a bracketed IPv6 literal must survive, because
- * "http://[::1]:8080/v1" is the only way to point an endpoint at a v6
- * host (and the only way a test can drive one address). The old
- * first-colon split left the host as "[". */
-static void test_split_base_url_accepts_bracketed_ipv6(void)
-{
-    char host[256];
-    int port = 0;
-    NmTransportMode mode = NM_TRANSPORT_PLAIN;
-
-    ASSERT_EQ(nm_openai_split_base_url("http://[2001:db8:dead::1]:9/v1",
-                                       host, sizeof(host), &port, &mode),
-              0);
-    ASSERT_STR_EQ(host, "2001:db8:dead::1");
-    ASSERT_EQ(port, 9);
-    ASSERT_EQ(mode, NM_TRANSPORT_PLAIN);
-
-    /* TLS + the scheme's default port, bracketed literal. */
-    ASSERT_EQ(nm_openai_split_base_url("https://[::1]/v1", host,
-                                       sizeof(host), &port, &mode),
-              0);
-    ASSERT_STR_EQ(host, "::1");
-    ASSERT_EQ(port, 443);
-    ASSERT_EQ(mode, NM_TRANSPORT_TLS);
-
-    /* Plain host:port still splits on the colon. */
-    ASSERT_EQ(nm_openai_split_base_url("http://127.0.0.1:8123/v1", host,
-                                       sizeof(host), &port, &mode),
-              0);
-    ASSERT_STR_EQ(host, "127.0.0.1");
-    ASSERT_EQ(port, 8123);
-
-    /* Malformed brackets are refused, not silently half-parsed. */
-    ASSERT_TRUE(nm_openai_split_base_url("http://[::1/v1", host,
-                                         sizeof(host), &port, &mode) != 0);
-    ASSERT_TRUE(nm_openai_split_base_url("http://[]:80/v1", host,
-                                         sizeof(host), &port, &mode) != 0);
-}
-
-/* A base URL whose host carries a non-ASCII label splits to its A-labels,
- * the same encoding the URL resolver gives a link's host; a host that
- * cannot be encoded, or does not fit the caller's buffer, is refused. */
-static void test_split_base_url_punycodes_host(void)
-{
-    char host[256];
-    int port = 0;
-    NmTransportMode mode = NM_TRANSPORT_PLAIN;
-
-    ASSERT_EQ(nm_openai_split_base_url("https://bücher.de/v1", host,
-                                       sizeof(host), &port, &mode),
-              0);
-    ASSERT_STR_EQ(host, "xn--bcher-kva.de");
-    ASSERT_EQ(port, 443);
-    ASSERT_EQ(mode, NM_TRANSPORT_TLS);
-
-    ASSERT_EQ(nm_openai_split_url("http://münchen.de:8080/v1", host,
-                                  sizeof(host), &port, &mode, NULL),
-              0);
-    ASSERT_STR_EQ(host, "xn--mnchen-3ya.de");
-    ASSERT_EQ(port, 8080);
-
-    /* A host that is not representable is refused, not passed through. */
-    ASSERT_TRUE(nm_openai_split_base_url("http://bücher..de/v1", host,
-                                         sizeof(host), &port, &mode) != 0);
-    /* A buffer too small for the encoded host is refused. */
-    char tiny[8];
-    ASSERT_TRUE(nm_openai_split_base_url("https://bücher.de/v1", tiny,
-                                         sizeof(tiny), &port, &mode) != 0);
-}
-
 /* The pin's tripwire: file scope (a static function, not a nested one). */
 TEST_KEEPALIVE_PIN_CHECK();
 
@@ -2901,8 +2831,6 @@ int main(int argc, char *argv[])
     RUN_TEST(test_reasoning_details_absent_never_fires);
     RUN_TEST(test_reasoning_details_fire_without_reasoning_text);
     RUN_TEST(test_reasoning_details_nonobject_elements_skipped);
-    RUN_TEST(test_split_base_url_accepts_bracketed_ipv6);
-    RUN_TEST(test_split_base_url_punycodes_host);
     RUN_TEST(test_chat_body_extra_seam);
     RUN_TEST(test_chat_body_without_extra_is_unchanged);
     RUN_TEST(test_reasoning_effort_top_shape);
