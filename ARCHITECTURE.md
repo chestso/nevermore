@@ -1043,10 +1043,12 @@ the ledger answers. It lives and dies with the agent.
   landmark markup — `nav`/`aside`/`footer` and the ARIA navigation/banner/
   contentinfo/complementary roles, depth-tracked so nested containers close
   with their opener — dropped, link-farm containers (`div`/`section`/`ul`/
-  `ol` with no heading or `<pre>`, ≥80 bytes of visible text, ≥85% of it link
+  `ol`/`header` with no heading or `<pre>`, ≥80 bytes of visible text, ≥85% of it link
   text and under 400 bytes of non-link prose — markdown punctuation,
   collapsed whitespace and resolved URLs are not counted — buffered in a
-  bounded candidate stack and discarded whole) dropped, `<header>` kept,
+  bounded candidate stack and discarded whole; a `<header>` with two or more
+  links is judged without the 80-byte floor, because a masthead's link text
+  is short) dropped, a `<header>` with a heading or prose kept,
   block/heading/list/pre/link/image/table markup (Markdown header separator),
   HTML5 named and numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,

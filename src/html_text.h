@@ -13,7 +13,9 @@
  * containers (a div/section/ul/ol with no heading or <pre>, at least 80
  * bytes of visible text, at least 85% of it link text, and less than 400
  * bytes of non-link prose; markdown punctuation and URLs are not text)
- * are dropped; <header> is kept and
+ * are dropped; a <header> is content unless it is a link farm (no heading,
+ * no prose — a site masthead; one with two or more links is judged without
+ * the 80-byte floor, since a masthead's link text is short), and
  * opts->keep_landmarks turns the landmark drop off for a caller that
  * wants a second look at a page whose visible text lived in there.
  * Whitespace outside <pre> collapses; relative links are resolved

@@ -467,6 +467,55 @@ static void test_html_keep_linkfarms(void)
     free(s);
 }
 
+/* A link-only <header> is a site masthead, not content: the link-farm rule
+ * drops it like any other link container, while a header carrying a
+ * heading or prose stays. */
+static void test_html_header_linkfarm_dropped(void)
+{
+    const char *base = "https://example.com/";
+    char html[4096];
+    size_t off = (size_t)snprintf(html, sizeof(html), "<header>");
+    for (int i = 0; i < 12; i++)
+        off += (size_t)snprintf(html + off, sizeof(html) - off,
+                                "<a href=\"/s%d\">Section %d</a> ", i, i);
+    snprintf(html + off, sizeof(html) - off, "</header><p>Body prose.</p>");
+    char *s = conv(html, base, 0, NULL);
+    ASSERT_STR_EQ(s, "Body prose.");
+    free(s);
+
+    /* A real masthead's link text is short (a logo alt, "Search", a
+     * language link): two or more links drop the header even under the
+     * 80-byte floor. */
+    s = conv("<header><a href=\"/\"><img alt=\"Site\"></a>"
+             "<a href=\"/search\">Search</a></header><p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "Body.");
+    free(s);
+
+    /* One linked title is not a masthead: the header stays. */
+    s = conv("<header><a href=\"/post\">The Article Title</a></header>"
+             "<p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "[The Article Title](https://example.com/post)"));
+    free(s);
+
+    /* Its own heading vetoes the drop: the header is content. */
+    s = conv("<header><h1>Site</h1><a href=\"/s\">Home</a></header>"
+             "<p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "# Site"));
+    ASSERT_NOT_NULL(strstr(s, "[Home](https://example.com/s)"));
+    free(s);
+
+    /* A tagline is prose: the floor keeps the header. */
+    s = conv("<header><p>Tagline prose for this site</p>"
+             "<a href=\"/s\">Section</a></header><p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_NOT_NULL(strstr(s, "Tagline prose"));
+    ASSERT_NOT_NULL(strstr(s, "[Section](https://example.com/s)"));
+    free(s);
+}
+
 static void test_html_boilerplate_link_farms(void)
 {
     const char *base = "https://example.com/";
@@ -680,6 +729,7 @@ int main(void)
     RUN_TEST(test_html_repeated_heading_collapses);
     RUN_TEST(test_html_keep_linkfarms);
     RUN_TEST(test_html_boilerplate_link_farms);
+    RUN_TEST(test_html_header_linkfarm_dropped);
     RUN_TEST(test_html_linkfarm_urls_are_not_text);
     RUN_TEST(test_html_linkfarm_prose_floor);
     RUN_TEST(test_html_linkfarm_capture_bounded);

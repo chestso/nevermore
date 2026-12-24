@@ -16,14 +16,18 @@
 #define MAX_SKIP_TAG  16
 
 /* Link-farm heuristic: a candidate container is dropped when it has no
- * heading or <pre>, carries at least LINKFARM_MIN bytes of visible text,
- * at least LINKFARM_RATIO percent of that text is link text, and holds
- * less than LINKFARM_PROSE_MAX bytes of non-link text. Only document
- * text counts: markdown punctuation, collapsed whitespace and the
- * resolved URLs are neither link text nor prose. */
+ * heading or <pre>, at least LINKFARM_RATIO percent of its visible text
+ * is link text, and it holds less than LINKFARM_PROSE_MAX bytes of
+ * non-link text. It also needs LINKFARM_MIN bytes of visible text, EXCEPT
+ * a <header> with two or more links: a site masthead's link text is short
+ * (logo alts, "Search", a language link), and the 80-byte floor is there
+ * to spare small prose containers, not a header. Only document text
+ * counts: markdown punctuation, collapsed whitespace and the resolved
+ * URLs are neither link text nor prose. */
 #define LINKFARM_MIN       80
 #define LINKFARM_RATIO     85
 #define LINKFARM_PROSE_MAX 400
+#define HEADER_MIN_LINKS   2
 /* Nested candidate stack limit; a container opened past it is content. */
 #define CAND_MAX_DEPTH 8
 
@@ -35,7 +39,8 @@ typedef struct
     int depth;
     size_t total;
     size_t link;
-    int veto; /* a heading or <pre> was seen: content, keep it */
+    size_t links; /* links opened inside the frame (the header rule) */
+    int veto;     /* a heading or <pre> was seen: content, keep it */
     int sv_started;
     int sv_pending_break;
     int sv_pending_space;
@@ -518,11 +523,15 @@ static int open_is_skipped(const Html *h, const char *name, const char *role)
 }
 
 /* Container candidates for the link-farm heuristic: `table` is left out
- * (data tables are linky), `header` is content. */
+ * (data tables are linky); `header` is a candidate too — a masthead that
+ * is nothing but links is boilerplate (and judged without the 80-byte
+ * floor when it has two or more links, see cand_end), while a header
+ * carrying a heading (the veto) or real prose (the floor) stays content. */
 static int is_candidate_tag(const char *name)
 {
     return strcmp(name, "div") == 0 || strcmp(name, "section") == 0 ||
-           strcmp(name, "ul") == 0 || strcmp(name, "ol") == 0;
+           strcmp(name, "ul") == 0 || strcmp(name, "ol") == 0 ||
+           strcmp(name, "header") == 0;
 }
 
 static void enter_skip(Html *h, const char *name)
@@ -550,6 +559,7 @@ static void cand_begin(Html *h, const char *tag)
     c->depth = 1;
     c->total = 0;
     c->link = 0;
+    c->links = 0;
     c->veto = 0;
     c->sv_started = h->started;
     c->sv_pending_break = h->pending_break;
@@ -588,7 +598,10 @@ static void cand_end(Html *h)
         return;
     Cand *c = &h->cand[h->ncand - 1];
     int keep_farms = h->opts && h->opts->keep_linkfarms;
-    int discard = !keep_farms && !c->veto && c->total >= LINKFARM_MIN &&
+    int min_ok = c->total >= LINKFARM_MIN ||
+                 (strcmp(c->tag, "header") == 0 &&
+                  c->links >= HEADER_MIN_LINKS);
+    int discard = !keep_farms && !c->veto && min_ok &&
                   c->link * 100 >= c->total * LINKFARM_RATIO &&
                   c->total - c->link < LINKFARM_PROSE_MAX;
     if (discard) {
@@ -606,6 +619,7 @@ static void cand_end(Html *h)
             h->stop = 1;
         p->total += c->total;
         p->link += c->link;
+        p->links += c->links;
         p->veto |= c->veto;
         nm_strbuf_reset(&c->buf);
         h->ncand--;
@@ -1000,6 +1014,8 @@ static void open_tag(Html *h, const Tag *t)
             nm_url_resolve(h->opts ? h->opts->base_url : NULL, t->href,
                            &h->link_url) == 0) {
             h->in_link = 1;
+            if (h->ncand > 0)
+                cand_top(h)->links++;
             emit_inline(h, "[", 1);
         }
         return;
