@@ -319,6 +319,8 @@ void nm_ts_pump(NmTsServer *s)
                 s->req[0] = '\0';
                 s->req_len = 0;
                 s->out = NULL;
+                s->out_len = 0;
+                s->out_off = 0;
                 s->head_sent = 0;
             }
         }
