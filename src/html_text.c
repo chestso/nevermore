@@ -94,6 +94,15 @@ typedef struct
     int table_row_cells;
     int cell_depth;    /* open td/th frames, nested tables included */
     NmStrBuf link_url; /* resolved href of the open link (reused) */
+    /* The open link's rollback point: an empty label drops the whole
+     * link, so the emission state before '[' is kept. */
+    size_t link_pos;
+    size_t link_label;
+    int link_cand;
+    int link_started;
+    int link_line_start;
+    int link_pending_break;
+    int link_pending_space;
     char skip_tag[MAX_SKIP_TAG];
     int skip_head; /* head: also ends at a <body> start tag */
     /* Skip depth: container skips count same-name open/close tags so a
@@ -257,6 +266,13 @@ static void text_char(Html *h, char c)
     emit_bytes(h, &c, 1, 1);
     h->started = 1;
     h->line_start = 0;
+}
+
+/* The buffer the next emission lands in: the top candidate frame while
+ * one is open (emit_bytes), the caller's output otherwise. */
+static NmStrBuf *active_buf(Html *h)
+{
+    return h->ncand > 0 ? &cand_top(h)->buf : h->out;
 }
 
 /* The last byte emitted anywhere, walking the candidate stack from the
@@ -1067,9 +1083,16 @@ static void open_tag(Html *h, const Tag *t)
             nm_url_resolve(h->opts ? h->opts->base_url : NULL, t->href,
                            &h->link_url) == 0) {
             h->in_link = 1;
+            h->link_pos = active_buf(h)->len;
+            h->link_cand = h->ncand;
+            h->link_started = h->started;
+            h->link_line_start = h->line_start;
+            h->link_pending_break = h->pending_break;
+            h->link_pending_space = h->pending_space;
             if (h->ncand > 0)
                 cand_top(h)->links++;
             emit_inline(h, "[", 1);
+            h->link_label = active_buf(h)->len;
         }
         return;
     }
@@ -1148,12 +1171,29 @@ static void close_tag(Html *h, const Tag *t)
     }
     if (strcmp(n, "a") == 0) {
         if (h->in_link) {
-            h->pending_space = 0; /* a break inside the label leaves no
-                                   * trailing space before ']' */
-            emit_inline(h, "](", 2);
-            emit_inline(h, h->link_url.p ? h->link_url.p : "",
-                        h->link_url.len);
-            emit_inline(h, ")", 1);
+            NmStrBuf *b = active_buf(h);
+            if (h->ncand == h->link_cand && b->len == h->link_label) {
+                /* No label bytes: an icon, an image with no alt, a
+                 * stray <div> — drop the whole link, restoring the
+                 * buffer and the emission state the open changed. */
+                b->len = h->link_pos;
+                if (b->p)
+                    b->p[b->len] = '\0';
+                h->started = h->link_started;
+                h->line_start = h->link_line_start;
+                h->pending_break = h->link_pending_break;
+                h->pending_space = h->link_pending_space;
+                if (h->ncand == h->link_cand && h->ncand > 0 &&
+                    cand_top(h)->links > 0)
+                    cand_top(h)->links--;
+            } else {
+                h->pending_space = 0; /* a break inside the label leaves no
+                                       * trailing space before ']' */
+                emit_inline(h, "](", 2);
+                emit_inline(h, h->link_url.p ? h->link_url.p : "",
+                            h->link_url.len);
+                emit_inline(h, ")", 1);
+            }
             h->in_link = 0;
             nm_strbuf_reset(&h->link_url);
         }

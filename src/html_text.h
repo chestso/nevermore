@@ -24,7 +24,10 @@
  * heading prefix, the list bullet (a "· " separator instead), the pre
  * fence, an <hr>, the row and separator pipes of a nested table — is
  * suppressed, because markdown cannot continue a row or a label across a
- * newline. Whitespace outside <pre> collapses; relative links are
+ * newline. A link whose label produced no bytes (an icon, an image with
+ * no alt, a stray <div>) is dropped whole — no empty "[](url)" shell, and
+ * it does not count as a link for the header rule.
+ * Whitespace outside <pre> collapses; relative links are
  * resolved against opts->base_url through url.h.
  *
  * Not a browser: malformed markup degrades to literal text, unclosed

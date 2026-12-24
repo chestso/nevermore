@@ -364,6 +364,48 @@ static void test_html_link_label_on_one_line(void)
     free(s);
 }
 
+/* A link whose label produced no bytes (an icon, an image with no alt,
+ * a stray <div>) is dropped whole — no "[](url)" shell, and it does not
+ * count as a link for the header rule. */
+static void test_html_empty_link_dropped(void)
+{
+    const char *base = "https://example.com/";
+    char *s = conv("<p><a href=\"/v\"><div class=\"arrow\"></div></a>"
+                   "After</p>",
+                   base, 0, NULL);
+    ASSERT_STR_EQ(s, "After");
+    free(s);
+
+    s = conv("<p>x<a href=\"/v\"></a>y</p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "xy");
+    free(s);
+
+    s = conv("<p>x<a href=\"/v\"> </a>y</p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "xy");
+    free(s);
+
+    /* A source space around a dropped link stays one space. */
+    s = conv("<p>x <a href=\"/v\"></a>y</p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "x y");
+    free(s);
+
+    s = conv("<p><a href=\"/v\"><img src=\"a.png\"></a></p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "");
+    free(s);
+
+    s = conv("<p><a href=\"/v\"><img src=\"a.png\" alt=\"pic\"></a></p>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "[pic](https://example.com/v)");
+    free(s);
+
+    /* The dropped link is not counted for the header link-farm rule: one
+     * real link under the 80-byte floor keeps the header. */
+    s = conv("<header><a href=\"/a\">A</a><a href=\"/b\"></a></header>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "[A](https://example.com/a)");
+    free(s);
+}
+
 static void test_html_malformed_input(void)
 {
     /* A literal '<' that does not start a tag is text. */
@@ -780,6 +822,7 @@ int main(void)
     RUN_TEST(test_html_pre_and_table);
     RUN_TEST(test_html_table_cell_keeps_the_row);
     RUN_TEST(test_html_link_label_on_one_line);
+    RUN_TEST(test_html_empty_link_dropped);
     RUN_TEST(test_html_malformed_input);
     RUN_TEST(test_html_max_out_truncates);
     RUN_TEST(test_html_boilerplate_landmarks);

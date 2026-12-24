@@ -1056,7 +1056,9 @@ the ledger answers. It lives and dies with the agent.
   a table row and a link label stay on one line — inside a cell or a link a
   block break becomes a space and the heading prefix, the list bullet (`· `
   instead), the pre fence, an `<hr>` and a nested table's pipes are
-  suppressed), HTML5 named and numeric entities
+  suppressed; a link whose label produced no bytes is dropped whole, no
+  `[](url)` shell, and does not count for the header rule), HTML5 named and
+  numeric entities
   decoded in text and in href/src/alt attributes, whitespace collapsed,
   relative links resolved against the final URL, early stop at the output
   cap). A page whose converted text comes back empty or heading-only under
