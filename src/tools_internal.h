@@ -66,7 +66,7 @@ size_t nm_utf8_clamp_len(const char *s, size_t n, size_t max);
  * produced nothing (`body` NULL, never fake text a reader could
  * mistake for output). Assembled HERE, in one place, so the rendered
  * transcript and the session see identical bytes for every one
- * of the ten tools and the shape is the model's constant.
+ * of the eleven tools and the shape is the model's constant.
  *
  * Two families, one shape — the per-family clamp is the only
  * difference, and `ok` is the caller's own read of the status line it
@@ -163,5 +163,8 @@ extern const NmTool nm_tool_kill_job;
 
 /* tools_websearch.c: local SearXNG web_search tool. */
 extern const NmTool nm_tool_web_search;
+
+/* tools_webfetch.c: the web_fetch URL tool. */
+extern const NmTool nm_tool_web_fetch;
 
 #endif // NM_TOOLS_INTERNAL_H

@@ -1,0 +1,46 @@
+/* html_text.h - HTML to readable markdown-ish text, one pass.
+ *
+ * The web_fetch tool's decoder for text/html bodies: a flat, character-
+ * level state machine (no regex, no DOM, no recursion, no per-node
+ * allocation) that appends readable text — paragraph breaks, headings,
+ * list bullets, links, images, fenced pre blocks, decoded entities — to
+ * a caller-owned growable buffer. Script/style/head and hidden elements
+ * are dropped; whitespace outside <pre> collapses; relative links are
+ * resolved against opts->base_url through url.h.
+ *
+ * Not a browser: malformed markup degrades to literal text, unclosed
+ * skip elements run to EOF, and the conversion stops early once the
+ * output reaches opts->max_out (the tool's result clamp is the real
+ * budget; this only keeps a huge page from converting past it).
+ */
+
+#ifndef NM_HTML_TEXT_H
+#define NM_HTML_TEXT_H
+
+#include <stddef.h>
+
+#include "strbuf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct NmHtmlTextOpts
+{
+    const char *base_url; /* borrowed; resolves relative links; NULL = only
+                           * absolute http(s) links resolve */
+    size_t max_out;       /* stop once out->len reaches this; 0 = no cap */
+} NmHtmlTextOpts;
+
+/* Convert html[0..len) and append the text to `out` (existing content is
+ * kept: the caller may put a header/notice first). Returns 1 when the
+ * conversion stopped at opts->max_out (truncated), 0 otherwise. `out`
+ * carries the OOM latch when an append could not be held. */
+int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
+                 NmStrBuf *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NM_HTML_TEXT_H */

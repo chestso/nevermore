@@ -522,7 +522,7 @@ static void test_registry_defaults(void)
 {
     NmToolset *ts = nm_toolset_new_defaults();
     ASSERT_NOT_NULL(ts);
-    ASSERT_EQ(nm_toolset_len(ts), 10);
+    ASSERT_EQ(nm_toolset_len(ts), 11);
     ASSERT_NOT_NULL(nm_toolset_find(ts, "read_file"));
     ASSERT_NOT_NULL(nm_toolset_find(ts, "write_file"));
     ASSERT_NOT_NULL(nm_toolset_find(ts, "edit_file"));
@@ -533,6 +533,7 @@ static void test_registry_defaults(void)
     ASSERT_NOT_NULL(nm_toolset_find(ts, "write_stdin"));
     ASSERT_NOT_NULL(nm_toolset_find(ts, "kill_job"));
     ASSERT_NOT_NULL(nm_toolset_find(ts, "web_search"));
+    ASSERT_NOT_NULL(nm_toolset_find(ts, "web_fetch"));
     ASSERT_NULL(nm_toolset_find(ts, "nope"));
     nm_toolset_free(ts);
 }
@@ -558,7 +559,7 @@ static void test_schema_json(void)
     NmJson *arr = nm_json_parse(json, strlen(json), &err);
     ASSERT_NOT_NULL(arr);
     ASSERT_EQ(nm_json_type(arr), NM_JSON_ARRAY);
-    ASSERT_EQ(nm_json_len(arr), 10);
+    ASSERT_EQ(nm_json_len(arr), 11);
     NmJson *first = nm_json_at(arr, 0);
     ASSERT_STR_EQ(nm_json_str(nm_json_get(first, "type")), "function");
     NmJson *fn = nm_json_get(first, "function");
@@ -604,18 +605,22 @@ static void test_schema_json_renders_timeouts(void)
 
     char *rc = wire_field(j0, "run_command", "description");
     char *ws = wire_field(j0, "web_search", "description");
+    char *wf = wire_field(j0, "web_fetch", "description");
     char *wsd = wire_field(j0, "write_stdin", "description");
     char *wss = wire_field(j0, "write_stdin", "parameters");
     char *ex = wire_field(j0, "exec_command", "description");
     ASSERT_NOT_NULL(strstr(rc, "Inactivity timeout: 300000 ms (300 s)"));
     ASSERT_NOT_NULL(strstr(rc, "cannot be set per call"));
     ASSERT_NOT_NULL(strstr(ws, "Per-request timeout: 10000 ms (10 s)"));
+    ASSERT_NOT_NULL(strstr(wf, "Per-request timeout: 30000 ms (30 s)"));
+    ASSERT_NOT_NULL(strstr(wf, "cannot be set per call"));
     ASSERT_NOT_NULL(strstr(wsd, "up to 300000 ms (300 s)"));
     ASSERT_NOT_NULL(strstr(wss, "caps at 300000 ms"));
     ASSERT_NOT_NULL(strstr(ex, "default 10000 ms"));
     ASSERT_NOT_NULL(strstr(ex, "set per call"));
     free(rc);
     free(ws);
+    free(wf);
     free(wsd);
     free(wss);
     free(ex);
@@ -632,19 +637,25 @@ static void test_schema_json_renders_timeouts(void)
               0);
     ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SEARXNG_TIMEOUT, "2500"),
               0);
+    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_WEB_FETCH_TIMEOUT,
+                                    "45000"),
+              0);
     const char *j1 = nm_toolset_to_json(ts);
     ASSERT_TRUE(strcmp(j1, base) != 0);
     ASSERT_NULL(strstr(j1, "300000"));
     rc = wire_field(j1, "run_command", "description");
     ws = wire_field(j1, "web_search", "description");
+    wf = wire_field(j1, "web_fetch", "description");
     wsd = wire_field(j1, "write_stdin", "description");
     wss = wire_field(j1, "write_stdin", "parameters");
     ASSERT_NOT_NULL(strstr(rc, "Inactivity timeout: 45000 ms (45 s)"));
     ASSERT_NOT_NULL(strstr(ws, "Per-request timeout: 2500 ms,"));
+    ASSERT_NOT_NULL(strstr(wf, "Per-request timeout: 45000 ms (45 s),"));
     ASSERT_NOT_NULL(strstr(wsd, "up to 60000 ms (60 s)"));
     ASSERT_NOT_NULL(strstr(wss, "caps at 60000 ms"));
     free(rc);
     free(ws);
+    free(wf);
     free(wsd);
     free(wss);
     ASSERT_TRUE(j1 == nm_toolset_to_json(ts));
@@ -660,6 +671,7 @@ static void test_schema_json_renders_timeouts(void)
     rc_set_budget(NULL);
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_POLL_TIMEOUT);
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SEARXNG_TIMEOUT);
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_WEB_FETCH_TIMEOUT);
     ASSERT_STR_EQ(nm_toolset_to_json(ts), base);
 
     free(base);
@@ -5979,7 +5991,8 @@ static void test_schema_json_hooked_tools_last(void)
         }
     }
     ASSERT_EQ(pos, (int)nm_json_len(arr));
-    ASSERT_TRUE(hooked >= 3); /* run_command, write_stdin, web_search */
+    ASSERT_TRUE(hooked >= 4); /* run_command, write_stdin, web_search,
+                               * web_fetch */
 
     /* load_skill is static, so it precedes run_command despite being
      * registered after it. */

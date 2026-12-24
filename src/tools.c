@@ -336,6 +336,7 @@ NmToolset *nm_toolset_new_defaults(void)
     nm_toolset_add(ts, &nm_tool_write_stdin);
     nm_toolset_add(ts, &nm_tool_kill_job);
     nm_toolset_add(ts, &nm_tool_web_search);
+    nm_toolset_add(ts, &nm_tool_web_fetch);
     return ts;
 }
 

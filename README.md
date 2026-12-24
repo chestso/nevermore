@@ -5,8 +5,8 @@
 An interactive coding agent in pure C.
 
 nevermore chats with AI models from a terminal. Its agent loop can read, edit
-and search files, run commands, and search the web through a local SearXNG
-instance. It is a first-class citizen of the
+and search files, run commands, fetch a URL as readable text, and search the
+web through a local SearXNG instance. It is a first-class citizen of the
 [portty](https://github.com/chestso/portty) terminal (kitty keyboard protocol,
 sixel image attach) and degrades gracefully elsewhere.
 
@@ -16,7 +16,7 @@ sixel image attach) and degrades gracefully elsewhere.
 - **Transport:** hand-rolled HTTP/1.1 + SSE with the OS's own TLS, keeping
   dependencies minimal.
 - **Tools:** file read/write/edit, shell commands, long-running jobs, web
-  search, skills.
+  search, URL fetch, skills.
 - **Vision:** attach images to a prompt; image-output models render in the
   terminal.
 
@@ -293,8 +293,8 @@ variable says so with an `_MS` suffix.
 - `tool_timeout` (default 300000 ms): total budget for a tool worker
   (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_dir`,
   `load_skill`); the worker is killed past it and the call reports the
-  timeout; `off` disables. `web_search` uses `searxng_timeout`; jobs keep
-  their own windows
+  timeout; `off` disables. `web_search` uses `searxng_timeout`; `web_fetch`
+  uses `web_fetch_timeout`; jobs keep their own windows
 - `connect_timeout` (default 750 ms): per-address budget when dialing a host's
   addresses in turn
 - `handshake_timeout` (default 10000 ms): TLS handshake budget; `off` restores

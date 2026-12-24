@@ -90,7 +90,9 @@ docs/               wire specs and platform notes
 - `agent.c`: agent loop state machine
 - `session.c`, `context.c`, `skills.c`, `file_ledger.c`:
   conversation state
-- `tools*.c`, `proc*.c`: tools and the process-job registry
+- `tools*.c`, `httpget.c`, `html_text.c`, `url.c`, `proc*.c`: tools, the
+  shared bounded GET, the HTML-to-text converter, the URL resolver and the
+  process-job registry
 - `chat_app.c`, `markdown*.c`, `colors.c`, `spinner.c`, `image*.c`, `sysout.c`,
   `banner.c`: the TUI
 - `columns.c`, `size.c`: the two formatters a row shares — a field filled to a
@@ -902,7 +904,8 @@ the ledger answers. It lives and dies with the agent.
   that none is set) and that it is not settable per call; `exec_command`
   quotes its fixed yield window (a per-call `yield_time_ms`, no kill);
   `write_stdin` quotes the `poll_timeout` ceiling; `web_search` quotes
-  `searxng_timeout`, a total deadline. `nm_toolset_to_json` rebuilds only when
+  `searxng_timeout` and `web_fetch` quotes `web_fetch_timeout`, each a total
+  deadline. `nm_toolset_to_json` rebuilds only when
   the rendered text changed, so an unchanged config keeps the request bytes
   stable. The tools lead the provider's cache order, so a `/config` edit of one
   of these keys is one prefix miss (probed on a live session: an implicit cache
@@ -913,8 +916,9 @@ the ledger answers. It lives and dies with the agent.
   serializes tools without a `render` hook first and hooked ones last (a stable
   partition, so `load_skill`, registered later, still precedes them).
 - **Output clamps are per family.** One-shot tools (file tools, web_search,
-  `run_command`) use `nm_clamp_output` (head-only; `read_file`'s carries a
-  resumable offset). Job tools use `nm_clamp_job_output` (70/30 head/tail, since
+  `web_fetch`, `run_command`) use `nm_clamp_output` (head-only; `read_file`'s
+  carries a resumable offset, `web_fetch`'s a fetch-something-narrower
+  footer). Job tools use `nm_clamp_job_output` (70/30 head/tail, since
   a build log's failures live at the tail). Both flow through
   `nm_tool_result_body`, so the shape is identical.
 - **`write_atomic`** (`tools_file.c`) is the one path behind `write_file` and
@@ -931,14 +935,46 @@ the ledger answers. It lives and dies with the agent.
   with no deadline to rescue a synchronous call). `probe_file_size` is a `stat`;
   `read_file_bytes` refuses non-regular paths before `fopen` and checks `ferror`
   after `fread`; a failed read fails with the cause and never reads as empty.
+- **One bounded GET serves the web tools** (`httpget.c`): `nm_httpget_run` is
+  a synchronous `nm_drive_run` pump over the transport's step machine —
+  connect, handshake, send, response head and body all end at ONE total
+  deadline, and `body_max` keeps at most that prefix (one byte past the cap is
+  read so an exact-cap body is not falsely marked truncated). The body lives
+  in the caller's `NmStrBuf` and is reset at entry with capacity kept, so a
+  redirect chain reuses one allocation; only one connection is open at a time
+  and it is closed on every path. The response `Content-Type` and `Location`
+  are copied before the close. GET only: a future tool that needs another
+  method widens the opts struct, never forks the seam.
 - **`web_search`** (`tools_websearch.c`) queries a local SearXNG from the
-  hidden tool worker, where the request is a bounded `nm_drive_run` pump over
-  the transport's step machine (connect, handshake, send, head and body all
-  end at `searxng_timeout`), so no HTTP ever runs on the event-loop thread and
-  the worker's own waits are bounded too; the parent's deadline kills the
-  worker as the backstop and its timeout hook applies the reachability latch. The latch is **transport-level only: an HTTP status is an
+  hidden tool worker over that shared bounded GET, bounded by
+  `searxng_timeout`, so no HTTP ever runs on the event-loop thread and the
+  worker's own waits are bounded too; the parent's deadline kills the worker
+  as the backstop and its timeout hook applies the reachability latch. The latch is **transport-level only: an HTTP status is an
   answer and never latches** (latching on a 4xx once turned one long query
   into "unreachable" for every later call).
+- **`web_fetch`** (`tools_webfetch.c`) fetches one HTTP(S) URL from the hidden
+  worker over the same bounded GET. Its model-facing schema is the one-argument
+  trained web-fetch shape — a required `url` string, nothing else: the deadline
+  and the output cap are deployment policy, never model arguments, and unknown
+  extra keys are ignored. One `web_fetch_timeout` deadline covers the whole
+  call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
+  by the pure `url.c` resolver — absolute, scheme-relative, root-relative,
+  path-relative; dot segments removed, fragment dropped, credentials and
+  non-http(s) schemes refused), with the request body capped at 2 MiB. GET
+  only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity.
+  The result keeps the canonical shape with an honest status line
+  `Fetched <final-url> (HTTP <status>)` (`NM_TOOL_OK` iff 2xx; a non-2xx still
+  carries its decoded body): the untrusted-content notice, the decoded text,
+  and — through `nm_truncate_tail` — the fetch-something-narrower footer when
+  the raw body, the output cap or the converter cut it. `text/html` goes
+  through the pure one-pass `html_text.c` converter (no DOM, no recursion, no
+  regex, no per-tag allocation: script/style/head/hidden subtrees dropped,
+  block/heading/list/pre/link/image markup, entities decoded, whitespace
+  collapsed, relative links resolved against the final URL, early stop at the
+  output cap); other text types and JSON/XML pass through verbatim; any other
+  content type is refused by name instead of dumping binary. There is no
+  reachability latch: a dead host is a fact about that URL, not the tool's
+  health.
 - **Worker processes are the one tool shape.** A worker-backed tool (every
   thing except the job family) spawns the hidden `nevermore __tool` filter: the
   parent stages the request (tool name, raw args, a context snapshot) in an

@@ -1,0 +1,244 @@
+/* The pure web-text half: the URL reference resolver (src/url.c) and
+ * the one-pass HTML to markdown-ish converter (src/html_text.c). No
+ * network, no nacre, no config: canned strings only. */
+
+#include "html_text.h"
+#include "url.h"
+
+#include <stdlib.h>
+
+#include "test_helpers.h"
+
+static void test_url_absolute_and_fragment(void)
+{
+    NmStrBuf o = { 0 };
+    ASSERT_EQ(nm_url_resolve(NULL, "HTTPS://Example.com:8080/a?b=1#frag",
+                             &o),
+              0);
+    ASSERT_STR_EQ(o.p, "https://Example.com:8080/a?b=1");
+    ASSERT_EQ(nm_url_resolve(NULL, "http://host", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://host/");
+    ASSERT_EQ(nm_url_resolve(NULL, "http://host?q=1", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://host/?q=1");
+    nm_strbuf_free(&o);
+}
+
+static void test_url_relative_resolution(void)
+{
+    NmStrBuf o = { 0 };
+    const char *base = "https://example.com/a/b/page.html?x=1#f";
+    ASSERT_EQ(nm_url_resolve(base, "/root/p?q=2", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/root/p?q=2");
+    ASSERT_EQ(nm_url_resolve(base, "//cdn.example.org/lib.js", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://cdn.example.org/lib.js");
+    ASSERT_EQ(nm_url_resolve(base, "rel.html", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/b/rel.html");
+    ASSERT_EQ(nm_url_resolve(base, "../up.html", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/up.html");
+    ASSERT_EQ(nm_url_resolve(base, "./same", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/b/same");
+    ASSERT_EQ(nm_url_resolve(base, "?q=3", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/b/page.html?q=3");
+    ASSERT_EQ(nm_url_resolve(base, "#other", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/b/page.html?x=1");
+    ASSERT_EQ(nm_url_resolve(base, "", &o), 0);
+    ASSERT_STR_EQ(o.p, "https://example.com/a/b/page.html?x=1");
+    ASSERT_EQ(nm_url_resolve("http://h/dir/sub/", "file.txt", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/dir/sub/file.txt");
+    ASSERT_EQ(nm_url_resolve("http://h", "a", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/a");
+    ASSERT_EQ(nm_url_resolve("http://h", "?q", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/?q");
+    nm_strbuf_free(&o);
+}
+
+static void test_url_dot_segments(void)
+{
+    NmStrBuf o = { 0 };
+    ASSERT_EQ(nm_url_resolve("http://h/", "../../../x", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/x");
+    ASSERT_EQ(nm_url_resolve("http://h/a/b/c", "../../d", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/d");
+    ASSERT_EQ(nm_url_resolve("http://h/a/./b", "../c", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/c");
+    ASSERT_EQ(nm_url_resolve("http://h/a/b/", "..", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/a/");
+    ASSERT_EQ(nm_url_resolve("http://h/a/b/", ".", &o), 0);
+    ASSERT_STR_EQ(o.p, "http://h/a/b/");
+    nm_strbuf_free(&o);
+}
+
+static void test_url_refusals(void)
+{
+    NmStrBuf o = { 0 };
+    const char *base = "https://example.com/page";
+    ASSERT_EQ(nm_url_resolve(base, "javascript:alert(1)", &o), -1);
+    ASSERT_NULL(o.p); /* reset on failure */
+    ASSERT_EQ(nm_url_resolve(base, "mailto:a@b", &o), -1);
+    ASSERT_EQ(nm_url_resolve(base, "a b", &o), -1);
+    ASSERT_EQ(nm_url_resolve(base, "http://u:p@h/x", &o), -1);
+    ASSERT_EQ(nm_url_resolve(NULL, "ftp://h/x", &o), -1);
+    ASSERT_EQ(nm_url_resolve(NULL, "relative", &o), -1);
+    ASSERT_EQ(nm_url_resolve("ftp://h/", "x", &o), -1);
+    ASSERT_EQ(nm_url_resolve(base, "x\r\nHeader: 1", &o), -1);
+    nm_strbuf_free(&o);
+}
+
+static char *conv(const char *html, const char *base, size_t max_out,
+                  int *trunc)
+{
+    NmStrBuf out = { 0 };
+    NmHtmlTextOpts o = { base, max_out };
+    int t = nm_html_text(html, strlen(html), &o, &out);
+    if (trunc)
+        *trunc = t;
+    char *r = out.p ? strdup(out.p) : strdup("");
+    nm_strbuf_free(&out);
+    return r;
+}
+
+static void test_html_blocks_and_entities(void)
+{
+    char *s = conv("<html><head><title>T</title><style>p{}</style></head>"
+                   "<body><h1>Hello</h1><p>World &amp; friends</p></body>"
+                   "</html>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "# Hello\n\nWorld & friends");
+    free(s);
+
+    s = conv("<p>a  b\n\tc</p><p>d</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "a b c\n\nd");
+    free(s);
+
+    s = conv("<h2>Two</h2><ul><li>one</li><li>two</li></ul>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "## Two\n\n- one\n\n- two");
+    free(s);
+
+    s = conv("<p>&lt;x&gt; &nbsp; &#65;&#x42; &bogus;</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "<x> AB &bogus;");
+    free(s);
+
+    s = conv("<p>&#x1F600;</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "\xF0\x9F\x98\x80");
+    free(s);
+}
+
+static void test_html_drops_invisible_content(void)
+{
+    char *s = conv("<p>keep</p><script>var x='<b>no</b>';</script>"
+                   "<style>body{}</style><noscript>no</noscript>"
+                   "<template>no</template><svg><text>no</text></svg>"
+                   "<!-- no --><p hidden>no</p>"
+                   "<p aria-hidden=\"true\">no</p><p>end</p>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "keep\n\nend");
+    free(s);
+}
+
+static void test_html_links_and_images(void)
+{
+    const char *base = "https://example.com/a/b/page.html";
+    char *s = conv("<p>See <a href=\"/docs/intro\">the intro</a>.</p>",
+                   base, 0, NULL);
+    ASSERT_STR_EQ(s, "See [the intro](https://example.com/docs/intro).");
+    free(s);
+
+    /* A relative link with no base cannot be resolved: text only. */
+    s = conv("<p><a href=\"/rel\">plain</a></p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "plain");
+    free(s);
+
+    /* An absolute link works without a base; a javascript: one does not. */
+    s = conv("<a href=\"https://other/x\">abs</a> "
+             "<a href=\"javascript:alert(1)\">bad</a>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "[abs](https://other/x) bad");
+    free(s);
+
+    s = conv("<p><img src=\"pic.png\" alt=\"a pic\"></p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "![a pic](https://example.com/a/b/pic.png)");
+    free(s);
+
+    s = conv("<p><img alt=\"only alt\"></p>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "only alt");
+    free(s);
+}
+
+static void test_html_inline_markup(void)
+{
+    char *s = conv("<p><strong>bold</strong> <em>it</em> <code>x&lt;y</code>"
+                   "<br>next</p>",
+                   NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "**bold** *it* `x<y`\nnext");
+    free(s);
+}
+
+static void test_html_pre_and_table(void)
+{
+    char *s = conv("<pre>a  b\n&lt;c&gt;</pre>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "```\na  b\n<c>\n```");
+    free(s);
+
+    s = conv("<table><tr><th>a</th><th>b</th></tr>"
+             "<tr><td>1</td><td>2</td></tr></table>",
+             NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "| a | b \n| 1 | 2 ");
+    free(s);
+}
+
+static void test_html_malformed_input(void)
+{
+    /* A literal '<' that does not start a tag is text. */
+    char *s = conv("<p>a < b</p>", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "a < b");
+    free(s);
+
+    /* Unclosed script swallows the rest; an unclosed comment does too. */
+    s = conv("<p>before</p><script>rest", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "before");
+    free(s);
+    s = conv("<p>a</p><!-- never closed", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "a");
+    free(s);
+
+    /* Unclosed inline tag still emits its markers; no crash. */
+    s = conv("<b>open", NULL, 0, NULL);
+    ASSERT_STR_EQ(s, "**open");
+    free(s);
+}
+
+static void test_html_max_out_truncates(void)
+{
+    char big[4096];
+    memset(big, 'x', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    int trunc = 0;
+    char *s = conv(big, NULL, 100, &trunc);
+    ASSERT_EQ(trunc, 1);
+    ASSERT_TRUE(strlen(s) >= 100);
+    ASSERT_TRUE(strlen(s) < 200);
+    free(s);
+
+    trunc = 0;
+    s = conv("short", NULL, 100, &trunc);
+    ASSERT_EQ(trunc, 0);
+    ASSERT_STR_EQ(s, "short");
+    free(s);
+}
+
+int main(void)
+{
+    printf("test_html_text:\n");
+    RUN_TEST(test_url_absolute_and_fragment);
+    RUN_TEST(test_url_relative_resolution);
+    RUN_TEST(test_url_dot_segments);
+    RUN_TEST(test_url_refusals);
+    RUN_TEST(test_html_blocks_and_entities);
+    RUN_TEST(test_html_drops_invisible_content);
+    RUN_TEST(test_html_links_and_images);
+    RUN_TEST(test_html_inline_markup);
+    RUN_TEST(test_html_pre_and_table);
+    RUN_TEST(test_html_malformed_input);
+    RUN_TEST(test_html_max_out_truncates);
+    TEST_SUMMARY();
+}

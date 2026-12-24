@@ -81,7 +81,7 @@ typedef struct NmToolResult
                           * failure names its reason (the always-set contract,
                           * as NmChatResult.message).
                           *
-                          * One shape, all ten tools: a one-line STATUS
+                          * One shape, all eleven tools: a one-line STATUS
                           * (how the call ended — `Process exited with
                           * code 3`, `Process running with job ID 7`,
                           * `Job 7 killed`, or the refusal's own
@@ -285,7 +285,9 @@ char *nm_tool_plan(const char *name, const char *args_json);
  * literal scan, no regex, over a directory tree or a single file;
  * run_command(cmd) — portable spawn (posix_spawn / CreateProcessW);
  * web_search(query) — a local SearXNG instance over HTTP (a blocking
- * worker, see tools_websearch.c) */
+ * worker, see tools_websearch.c); web_fetch(url) — one HTTP(S) URL
+ * decoded to readable text (a worker over the shared bounded GET, see
+ * tools_webfetch.c) */
 NmToolset *nm_toolset_new_defaults(void);
 
 /* Register the Agent Skills activation tool (load_skill) when this

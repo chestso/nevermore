@@ -67,6 +67,7 @@ EXTRA_DIST = \
     clock.h \
     drive.h \
     highlight.h \
+    html_text.h \
     image.h \
     image_bytes.h \
     image_codec.h \
@@ -96,6 +97,7 @@ EXTRA_DIST = \
     tools_internal.h \
     transport.h \
     transport_internal.h \
+    url.h \
     wire_recorder.h \
     nevermore.rc
 
@@ -187,8 +189,13 @@ nevermore_SOURCES = \
     tools.c \
     httpget.h \
     httpget.c \
+    html_text.h \
+    html_text.c \
+    url.h \
+    url.c \
     tools_file.c \
     tools_websearch.c \
+    tools_webfetch.c \
     tools_exec.c \
     tool_protocol.h \
     tool_protocol.c \
