@@ -3,9 +3,11 @@
  * The model-facing schema is the one trained web-fetch tool shape: a
  * single required `url` string, no limits in the arguments (the request
  * deadline and the output cap are deployment config, never model knobs).
- * The result follows the same convention: a "Fetched <url> (HTTP <n>)"
- * status line, an untrusted-content notice, the decoded text, and a
- * fetch-something-narrower footer when the body was cut.
+ * The result follows the same convention: a "Fetched <url> (HTTP <n>
+ * <reason>)" status line (the reason from a static canonical table,
+ * omitted when the code is unknown), an untrusted-content notice, the
+ * decoded text, and a fetch-something-narrower footer when the body was
+ * cut.
  *
  * Process-backed (the event-driven principle): the request runs in the
  * hidden tool worker (tool_worker.c) over the shared bounded GET
@@ -175,6 +177,88 @@ static int is_xml_type(const char *mt)
 {
     return strcmp(mt, "text/xml") == 0 || strcmp(mt, "application/xml") == 0 ||
            strcmp(mt, "application/xhtml+xml") == 0 || ends_with(mt, "+xml");
+}
+
+/* The canonical reason phrase for a status code, or NULL when the code
+ * is not one this table knows. The phrase is ours, not the wire's: a
+ * server may send any reason or none (transport keeps only the int),
+ * and a stable spelling reads the same in every result. */
+static const char *http_reason(int status)
+{
+    switch (status) {
+    case 200:
+        return "OK";
+    case 201:
+        return "Created";
+    case 202:
+        return "Accepted";
+    case 204:
+        return "No Content";
+    case 206:
+        return "Partial Content";
+    case 300:
+        return "Multiple Choices";
+    case 301:
+        return "Moved Permanently";
+    case 302:
+        return "Found";
+    case 303:
+        return "See Other";
+    case 304:
+        return "Not Modified";
+    case 307:
+        return "Temporary Redirect";
+    case 308:
+        return "Permanent Redirect";
+    case 400:
+        return "Bad Request";
+    case 401:
+        return "Unauthorized";
+    case 403:
+        return "Forbidden";
+    case 404:
+        return "Not Found";
+    case 405:
+        return "Method Not Allowed";
+    case 406:
+        return "Not Acceptable";
+    case 408:
+        return "Request Timeout";
+    case 409:
+        return "Conflict";
+    case 410:
+        return "Gone";
+    case 411:
+        return "Length Required";
+    case 412:
+        return "Precondition Failed";
+    case 413:
+        return "Content Too Large";
+    case 414:
+        return "URI Too Long";
+    case 415:
+        return "Unsupported Media Type";
+    case 416:
+        return "Range Not Satisfiable";
+    case 422:
+        return "Unprocessable Content";
+    case 429:
+        return "Too Many Requests";
+    case 451:
+        return "Unavailable For Legal Reasons";
+    case 500:
+        return "Internal Server Error";
+    case 501:
+        return "Not Implemented";
+    case 502:
+        return "Bad Gateway";
+    case 503:
+        return "Service Unavailable";
+    case 504:
+        return "Gateway Timeout";
+    default:
+        return NULL;
+    }
 }
 
 /* No Content-Type: a NUL byte in the head says binary, anything else is
@@ -496,16 +580,24 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     if (had_out && !body)
         return wf_cleanup_error(&cur, &next, &res, "web_fetch: out of memory");
 
-    size_t slen = strlen(final_url) + strlen(mt) + 48;
+    const char *reason = http_reason(status);
+    size_t slen = strlen(final_url) + strlen(mt) +
+                  (reason ? strlen(reason) : 0) + 64;
     char *status_line = malloc(slen);
     if (!status_line) {
         free(body);
         return wf_cleanup_error(&cur, &next, &res,
                                 "web_fetch: out of memory");
     }
-    if (mt[0])
+    if (mt[0] && reason)
+        snprintf(status_line, slen, "Fetched %s (HTTP %d %s, %s)", final_url,
+                 status, reason, mt);
+    else if (mt[0])
         snprintf(status_line, slen, "Fetched %s (HTTP %d, %s)", final_url,
                  status, mt);
+    else if (reason)
+        snprintf(status_line, slen, "Fetched %s (HTTP %d %s)", final_url,
+                 status, reason);
     else
         snprintf(status_line, slen, "Fetched %s (HTTP %d)", final_url, status);
     NmToolResult r = nm_tool_result_head_budget(

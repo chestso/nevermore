@@ -367,7 +367,7 @@ static void test_web_fetch_html_happy_path(void)
     ASSERT_NOT_NULL(r.output);
     char head[160];
     snprintf(head, sizeof(head),
-             "Fetched %s/docs/page?q=1 (HTTP 200, text/html)\n"
+             "Fetched %s/docs/page?q=1 (HTTP 200 OK, text/html)\n"
              "Output:\nExternal web content follows.",
              base);
     ASSERT_TRUE(strncmp(r.output, head, strlen(head)) == 0);
@@ -418,7 +418,7 @@ static void test_web_fetch_plain_and_json_passthrough(void)
     NmToolset *ts2 = nm_toolset_new_defaults();
     NmToolResult r2 = wf_drive(s2, ts2, args);
     ASSERT_EQ(r2.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r2.output, "(HTTP 200, application/json)"));
+    ASSERT_NOT_NULL(strstr(r2.output, "(HTTP 200 OK, application/json)"));
     ASSERT_NOT_NULL(strstr(r2.output, "{\"a\":1}"));
     nm_tool_result_free(&r2);
     nm_toolset_free(ts2);
@@ -445,7 +445,7 @@ static void test_web_fetch_charset_decode(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200, text/html)"));
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, text/html)"));
     ASSERT_NOT_NULL(strstr(r.output, "caf\xC3\xA9 & th\xC3\xA9"));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -693,7 +693,7 @@ static void test_web_fetch_xml_declaration_charset(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200, application/xml)"));
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, application/xml)"));
     ASSERT_NOT_NULL(strstr(r.output, "caf\xC3\xA9 \xC4\x84"));
     ASSERT_NULL(strstr(r.output, "Note: the page declares"));
     nm_tool_result_free(&r);
@@ -771,7 +771,7 @@ static void test_web_fetch_missing_content_type(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
-    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200)\n"));
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK)\n"));
     ASSERT_NOT_NULL(strstr(r.output, "plain mystery"));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -852,7 +852,7 @@ static void test_web_fetch_follows_relative_redirect(void)
     ASSERT_NOT_NULL(strstr(nm_ts_request(s, 1), "GET /dir/sub/next HTTP/1.1"));
     char head[160];
     snprintf(head, sizeof(head),
-             "Fetched %s/dir/sub/next (HTTP 200, text/html)",
+             "Fetched %s/dir/sub/next (HTTP 200 OK, text/html)",
              base);
     ASSERT_NOT_NULL(strstr(r.output, head));
     ASSERT_NOT_NULL(strstr(r.output, "landed"));
@@ -904,7 +904,7 @@ static void test_web_fetch_http_error_reports_body(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
-    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 404, text/html)"));
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 404 Not Found, text/html)"));
     ASSERT_NOT_NULL(strstr(r.output, "gone"));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -930,8 +930,34 @@ static void test_web_fetch_empty_error_body(void)
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
-    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 500, text/html)"));
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 500 Internal Server Error, "
+                                     "text/html)"));
     ASSERT_NOT_NULL(strstr(r.output, "(empty)"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+/* A status code outside the canonical table keeps the bare number: the
+ * reason phrase is never invented from the wire text. */
+static void test_web_fetch_unknown_status_has_no_reason(void)
+{
+    char resp[256];
+    set_reply(resp, sizeof(resp), 599, "Custom", "text/html", "<p>odd</p>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/odd\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 599, text/html)"));
+    ASSERT_NULL(strstr(r.output, "599 Custom"));
+    ASSERT_NOT_NULL(strstr(r.output, "odd"));
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -1376,6 +1402,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_redirect_cap);
     RUN_TEST(test_web_fetch_http_error_reports_body);
     RUN_TEST(test_web_fetch_empty_error_body);
+    RUN_TEST(test_web_fetch_unknown_status_has_no_reason);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);
