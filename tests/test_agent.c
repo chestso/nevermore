@@ -335,7 +335,7 @@ static int agent_drive(NmTsServer *s, NmAgent *agent, int max_spins)
     for (int spin = 0; spin < max_spins; spin++) {
         NmSource src = nm_agent_source(agent);
         if (src.handle >= 0 && src.flags)
-            nm_ts_wait(s, src.handle, src.flags, 20);
+            nm_ts_wait_src(s, &src, 20);
         else
             nm_ts_pump(s); /* between rounds: the peer keeps moving */
         if (nm_agent_step(agent) != 0)
@@ -6564,7 +6564,7 @@ static void test_agent_imagegen_cancel_mid_image_drops_it(void)
     for (int i = 0; i < 400 && g_img_count == 0; i++) {
         NmSource src = nm_agent_source(agent);
         if (src.handle >= 0 && src.flags)
-            nm_ts_wait(s, src.handle, src.flags, 50);
+            nm_ts_wait_src(s, &src, 50);
         else
             nm_ts_pump(s);
         if (nm_agent_step(agent) != 0)

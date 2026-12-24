@@ -1260,7 +1260,7 @@ static void app_wait(AppHarness *h, int timeout_ms)
     if (h->ts) {
         /* THE wait: the app's fd together with the server's, then one
          * pump — whichever end moved gets serviced. */
-        nm_ts_wait(h->ts, s.handle, s.flags, timeout_ms);
+        nm_ts_wait_src(h->ts, &s, timeout_ms);
         return;
     }
     app_wait_src(&s, timeout_ms);

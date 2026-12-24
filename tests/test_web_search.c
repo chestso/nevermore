@@ -111,7 +111,7 @@ static NmToolResult ws_run(NmTsServer *s, NmToolset *ts, const char *args)
             break;
         NmSource src = { -1, 0, NM_SRC_FD };
         if (t->source(e, &src) && src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 fprintf(stderr,
                         "  (web_search drive stalled: neither end moved"
                         " for 5 s)\n");
@@ -485,7 +485,7 @@ static void test_web_search_timeout(void)
             break;
         NmSource src = { -1, 0, NM_SRC_FD };
         if (t->source(e, &src) && src.handle >= 0 && src.flags)
-            nm_ts_wait(s, src.handle, src.flags, 5);
+            nm_ts_wait_src(s, &src, 5);
         else
             nm_ts_pump(s);
         nm_test_clock_advance_ms(50);
@@ -628,7 +628,7 @@ static void test_web_search_wait_ms_seam(void)
      * step then fails with the timeout instead of hanging. */
     NmSource src = { -1, 0, NM_SRC_FD };
     if (t->source(e, &src) && src.handle >= 0 && src.flags)
-        nm_ts_wait(s, src.handle, src.flags, 20);
+        nm_ts_wait_src(s, &src, 20);
     nm_test_clock_advance_ms(250);
     ASSERT_EQ(t->wait_ms(e), 0);
     NmToolResult out = { 0 };

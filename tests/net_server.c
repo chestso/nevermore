@@ -421,40 +421,44 @@ void nm_ts_pump(NmTsServer *s)
     ts_flush(s);
 }
 
-int nm_ts_wait(NmTsServer *s, intptr_t fd, unsigned interest,
-               int timeout_ms)
+int nm_ts_wait_src(NmTsServer *s, const NmSource *src, int timeout_ms)
 {
-    struct pollfd pf[3];
-    int n = 0;
+    NmSource set[3];
+    size_t n = 0;
+    int sock_kind = nm_socket_source_kind(); /* the server fds are sockets */
     if (s->lfd >= 0) {
-        pf[n].fd = s->lfd;
-        pf[n].events = POLLIN;
-        pf[n].revents = 0;
-        n++;
+        NmSource e = { s->lfd, NM_INTEREST_READ, sock_kind };
+        set[n++] = e;
     }
     if (s->cfd >= 0) {
-        pf[n].fd = s->cfd;
-        pf[n].events = POLLIN;
+        NmSource e = { s->cfd, NM_INTEREST_READ, sock_kind };
         if (s->out)
-            pf[n].events |= POLLOUT; /* pending reply bytes */
-        pf[n].revents = 0;
-        n++;
+            e.flags |= NM_INTEREST_WRITE; /* pending reply bytes */
+        set[n++] = e;
     }
-    if (fd >= 0 && interest) {
-        pf[n].fd = (int)fd;
-        pf[n].events = 0;
-        if (interest & NM_INTEREST_READ)
-            pf[n].events |= POLLIN;
-        if (interest & NM_INTEREST_WRITE)
-            pf[n].events |= POLLOUT;
-        pf[n].revents = 0;
-        n++;
-    }
+    if (src && src->handle >= 0 && src->flags)
+        set[n++] = *src;
     if (n == 0) {
         nm_ts_pump(s);
         return 0;
     }
-    int r = ts_poll(pf, n, timeout_ms);
+    /* The shared readiness wait, not poll(2): a tool worker's source is
+     * a waitable HANDLE on Windows, which WSAPoll cannot take - it
+     * would ride the timeout out on every wake. nm_source_wait_any
+     * waits on every kind. */
+    int r = nm_source_wait_any(set, n, timeout_ms);
     nm_ts_pump(s);
-    return r;
+    /* poll-shaped answer: >0 = something was ready, 0 = timeout. */
+    if (r == 0)
+        return 1;
+    return r == 1 ? 0 : -1;
+}
+
+int nm_ts_wait(NmTsServer *s, intptr_t fd, unsigned interest,
+               int timeout_ms)
+{
+    /* A raw descriptor the caller already knows is a socket (a
+     * stream's fd, a job's SOCKET, -1 for "the server alone"). */
+    NmSource src = { fd, interest, nm_socket_source_kind() };
+    return nm_ts_wait_src(s, &src, timeout_ms);
 }

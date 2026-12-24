@@ -718,7 +718,7 @@ static int credits_refresh(NmTsServer *s, NmProviderId id,
             return 0;
         NmSource src = nm_credits_fetch_source(id);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 fprintf(stderr,
                         "  (credits drive stalled: neither end moved for"
                         " 5 s)\n");

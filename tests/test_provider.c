@@ -380,7 +380,7 @@ static NmChatResult chat_round(const NmProvider *p, NmTsServer *s,
             break;
         NmSource src = p->chat_source(h);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, (int)src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 fprintf(stderr,
                         "  (chat drive stalled: neither end moved for"
                         " 5 s)\n");
@@ -447,7 +447,7 @@ static int models_run(const NmProvider *p, NmTsServer *s, const char *base,
             return st == NM_FETCH_OK ? 1 : 0;
         NmSource src = p->models_source(p);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 fprintf(stderr,
                         "  (models drive stalled: neither end moved for"
                         " 5 s)\n");
@@ -695,7 +695,7 @@ static void test_openrouter_chat_begin_step(void)
         NmSource src = p->chat_source(h);
         ASSERT_TRUE(src.handle >= 0);
         ASSERT_TRUE(src.flags);
-        nm_ts_wait(srv, (int)src.handle, src.flags, 5000);
+        nm_ts_wait_src(srv, &src, 5000);
     }
     ASSERT_EQ(st, NM_CHAT_OK);
     ASSERT_STR_EQ(cap.text, "Hello, world");
@@ -1677,7 +1677,7 @@ static void test_opencode_models_fetch_resolves_the_drift(void)
         nm_ts_pump(list);
         nm_ts_pump(doc);
         if (fsrc.handle >= 0 && fsrc.flags) {
-            if (nm_ts_wait(list, fsrc.handle, fsrc.flags, 5000) == 0)
+            if (nm_ts_wait_src(list, &fsrc, 5000) == 0)
                 fprintf(stderr,
                         "  (catalog chain stalled: neither end moved"
                         " for 5 s)\n");

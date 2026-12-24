@@ -195,7 +195,7 @@ static int fetch_drive(NmTsServer *s, NmFetchStream *f)
         /* THE wait: the client's fd and the server's fds in one poll.
          * A quiet 5 s slice is a stall, not a step - say so, so the
          * next failed assertion reads with a cause. */
-        if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+        if (nm_ts_wait_src(s, &src, 5000) == 0)
             fprintf(stderr,
                     "  (keepalive drive stalled: neither end moved for"
                     " 5 s)\n");
@@ -337,7 +337,7 @@ static void test_connected_queue_drains_before_the_wait(void)
         if (n == NM_READ_WOULD_BLOCK) {
             NmSource i = nm_connection_source(c);
             ASSERT_EQ(i.flags, NM_INTEREST_READ);
-            if (nm_ts_wait(s, i.handle, i.flags, 5000) == 0) {
+            if (nm_ts_wait_src(s, &i, 5000) == 0) {
                 fprintf(stderr, "  (queue case stalled: no reply byte "
                                 "for 5 s)\n");
                 break;
@@ -827,7 +827,7 @@ static void test_fetch_consumes_a_gzipped_body(void)
              * generous and still below the 5 s fetch idle deadline the
              * stall used to hide behind (the drive loop re-stepped
              * after the quiet timeout and completed anyway). */
-            last_ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+            last_ready = nm_ts_wait_src(s, &src, 2000);
             if (last_ready == 0) {
                 gz_fetch_dump(s, f, client_fd, (int)st, spins,
                               test_wall_ms() - t0, last_ready, last_flags);
@@ -959,7 +959,7 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
             nm_ts_pump(s);
         } else {
             client_fd = src.handle;
-            ready = nm_ts_wait(s, src.handle, src.flags, 2000);
+            ready = nm_ts_wait_src(s, &src, 2000);
             ASSERT_TRUE(ready > 0);
         }
         if (nh < HIST) {

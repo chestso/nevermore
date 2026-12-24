@@ -32,6 +32,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "transport.h" /* NmSource: the wait covers every source kind */
+
 /* What a scripted round does once its request has landed. */
 typedef enum
 {
@@ -100,12 +102,18 @@ NmTsServer *nm_ts_start(const NmTsRound *script, int n_rounds);
  * and inside every wait wake. */
 void nm_ts_pump(NmTsServer *s);
 
-/* THE wait: poll the client's fd (its declared interest, NM_INTEREST_*)
- * together with the server's fds, up to timeout_ms, then pump. Returns
- * poll's answer: >0 = something was ready (and the server has been
- * serviced), 0 = the slice elapsed quietly, -1 = poll error. A stalled
- * drive shows up as repeated 0s - print a diagnostic and fail the
- * assertion, never spin forever. */
+/* THE wait: wait (nm_source_wait_any, so every source kind is covered)
+ * on the client's source together with the server's fds, up to
+ * timeout_ms, then pump. Returns a poll-shaped answer: >0 = something
+ * was ready (and the server has been serviced), 0 = the slice elapsed
+ * quietly, -1 = error. A stalled drive shows up as repeated 0s - print a
+ * diagnostic and fail the assertion, never spin forever. */
+int nm_ts_wait_src(NmTsServer *s, const NmSource *src, int timeout_ms);
+
+/* The same wait for a caller holding only a raw fd (a stream's fd, a
+ * job's SOCKET, -1 for "the server alone"): treated as a socket on
+ * Windows. A tool worker's source is a waitable HANDLE there, so hold
+ * the whole NmSource and pass it to nm_ts_wait_src instead. */
 int nm_ts_wait(NmTsServer *s, intptr_t fd, unsigned interest,
                int timeout_ms);
 

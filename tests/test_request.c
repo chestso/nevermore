@@ -144,7 +144,7 @@ static int ex_drive(NmTsServer *s, NmExchange *x)
             return st == NM_FETCH_OK ? 0 : -1;
         NmSource src = nm_exchange_source(x);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 return -2;
         } else {
             nm_ts_pump(s);
@@ -164,7 +164,7 @@ static int ex_drive2(NmTsServer *a, NmTsServer *b, NmExchange *x)
         nm_ts_pump(b);
         NmSource src = nm_exchange_source(x);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(a, src.handle, src.flags, 10) < 0)
+            if (nm_ts_wait_src(a, &src, 10) < 0)
                 return -2;
         }
     }
@@ -290,7 +290,7 @@ static void ex_land_and_expire(NmTsServer *s, NmExchange *x,
             return;
         NmSource src = nm_exchange_source(x);
         if (src.handle >= 0 && src.flags)
-            nm_ts_wait(s, src.handle, src.flags, 20);
+            nm_ts_wait_src(s, &src, 20);
         else
             nm_ts_pump(s);
     }

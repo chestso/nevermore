@@ -203,7 +203,7 @@ static NmChatResult oc_chat_round(NmTsServer *s, const NmOpenaiEndpoint *ep,
             break;
         NmSource src = nm_openai_chat_source(h);
         if (src.handle >= 0 && src.flags) {
-            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+            if (nm_ts_wait_src(s, &src, 5000) == 0)
                 fprintf(stderr,
                         "  (chat drive stalled: neither end moved for"
                         " 5 s)\n");
@@ -1248,7 +1248,7 @@ static void test_chat_step_traffic_counts_comment_bytes(void)
         }
         NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
-        if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+        if (nm_ts_wait_src(s, &src, 5000) == 0)
             fprintf(stderr,
                     "  (comment drive stalled: neither end moved for"
                     " 5 s)\n");
@@ -1320,7 +1320,7 @@ static void test_chat_step_pending_between_events(void)
             break;
         NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
-        if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+        if (nm_ts_wait_src(s, &src, 5000) == 0)
             fprintf(stderr,
                     "  (dribble drive stalled: neither end moved for"
                     " 5 s)\n");
@@ -1404,7 +1404,7 @@ static void test_chat_step_drains_everything_available(void)
         ASSERT_EQ(st, NM_CHAT_PENDING);
         NmSource src = nm_openai_chat_source(h);
         ASSERT_TRUE(src.handle >= 0 && src.flags);
-        nm_ts_wait(s, src.handle, src.flags, 5000);
+        nm_ts_wait_src(s, &src, 5000);
     }
     ASSERT_EQ(nm_ts_requests(s), 1);
 
@@ -1513,7 +1513,7 @@ static void test_chat_step_whole_response_in_first_read_delivers_tools(void)
         NmSource src = nm_openai_chat_source(h);
         if (src.handle < 0 || !src.flags)
             break; /* torn down mid-step */
-        nm_ts_wait(s, (int)src.handle, src.flags, 5000);
+        nm_ts_wait_src(s, &src, 5000);
     }
     ASSERT_EQ(st, NM_CHAT_OK);
     ASSERT_EQ(result.status, NM_CHAT_OK);
@@ -2144,7 +2144,7 @@ static NmJson *oc_fetch_round(NmTsServer *s, NmFetchStream *f)
             test_fail_count++;
             return NULL;
         }
-        nm_ts_wait(s, src.handle, src.flags, 5000);
+        nm_ts_wait_src(s, &src, 5000);
     }
     return nm_fetch_take(f);
 }
