@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""generate-charset-tables.py - the single-byte charset tables.
+
+WHAT IT IS
+    src/charset_singlebyte.h holds the byte-to-Unicode maps every
+    single-byte encoding in charset.c decodes. The tables are RESOLVED
+    from Python's codec tables (the Unicode mapping data shipped with the
+    interpreter), never hand-written; regenerate with `make charset-tables`
+    - a release-time step that `make` and `make check` never run, like the
+    catalog generator.
+
+    Each table maps bytes 0x80..0xFF (0x00..0x7F is ASCII and is never
+    looked up). An undefined slot (windows-1250's 0x81, say) maps to its
+    C1 codepoint - the HTML decoding's direct-index behavior - and the
+    iso-8859-x family's own 0x80..0x9F are C1 already. `iso-8859-1` is
+    deliberately absent: the HTML standard decodes it as windows-1252, so
+    charset.c points that label at the windows-1252 table.
+
+Usage:
+    tools/generate-charset-tables.py [--out DIR] [--check]
+
+      --out DIR    where to write the tables (default: the repo root)
+      --check      build the tables and compare against the committed
+                   header instead of writing; nonzero exit when stale
+"""
+
+import argparse
+import os
+import sys
+
+# (canonical label, Python codec name). The label is the one
+# charset.c's alias table resolves to (LABEL_ALIASES); the codec is the
+# Python spelling.
+TABLES = [
+    ("windows-1252", "cp1252"),
+    ("windows-1250", "cp1250"),
+    ("windows-1251", "cp1251"),
+    ("windows-1254", "cp1254"),
+    ("iso-8859-2", "iso8859_2"),
+    ("iso-8859-5", "iso8859_5"),
+    ("iso-8859-7", "iso8859_7"),
+    ("iso-8859-15", "iso8859_15"),
+    ("koi8-r", "koi8_r"),
+    ("koi8-u", "koi8_u"),
+]
+
+
+def table_for(label, codec):
+    """The 128 codepoints for bytes 0x80..0xFF."""
+    out = []
+    for b in range(0x80, 0x100):
+        try:
+            cp = ord(bytes([b]).decode(codec))
+        except UnicodeDecodeError:
+            cp = b  # undefined slot: its C1 codepoint
+        if cp > 0xFFFF:
+            raise SystemExit(
+                "generate-charset-tables: %s 0x%02X -> U+%04X does not fit a "
+                "single-byte table" % (label, b, cp)
+            )
+        out.append(cp)
+    return out
+
+
+def header_text():
+    out = [
+        "/* charset_singlebyte.h - GENERATED single-byte charset tables.",
+        " *",
+        " * Produced by tools/generate-charset-tables.py; regenerate with",
+        " * `make charset-tables` (a release-time step, never run by `make` or",
+        " * `make check`). Do not edit by hand.",
+        " *",
+        " * Each table maps bytes 0x80..0xFF to Unicode; 0x00..0x7F is ASCII and",
+        " * never looked up. The data is the Unicode mapping data shipped with",
+        " * Python's codecs; an undefined slot (windows-1250's 0x81, say) maps",
+        " * to its C1 codepoint, the HTML decoding's direct-index behavior.",
+        " * `iso-8859-1` has no table of its own: the HTML standard decodes it",
+        " * as windows-1252, which is that table.",
+        " */",
+        "",
+        "#ifndef NM_CHARSET_SINGLEBYTE_H",
+        "#define NM_CHARSET_SINGLEBYTE_H",
+        "",
+        "typedef struct",
+        "{",
+        "    const char *name;",
+        "    const unsigned short map[128]; /* bytes 0x80..0xFF */",
+        "} NmSingleByteTable;",
+        "",
+        "static const NmSingleByteTable nm_singlebyte_tables[] = {",
+        "    /* clang-format off */",
+    ]
+    for label, codec in TABLES:
+        cps = table_for(label, codec)
+        out.append('    { "%s", {' % label)
+        for i in range(0, 128, 8):
+            row = ", ".join("0x%04X" % cp for cp in cps[i : i + 8])
+            out.append("        %s," % row)
+        out.append("    } },")
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
+    out.append("#endif /* NM_CHARSET_SINGLEBYTE_H */")
+    out.append("")
+    return "\n".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    )
+    ap.add_argument("--check", action="store_true", help="compare, do not write")
+    args = ap.parse_args()
+
+    path = os.path.join(os.path.abspath(args.out), "src", "charset_singlebyte.h")
+    text = header_text()
+    current = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    if args.check:
+        if current != text:
+            print(
+                "generate-charset-tables: the committed tables are STALE",
+                file=sys.stderr,
+            )
+            return 1
+        print("generate-charset-tables: the committed tables are current")
+        return 0
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print("generate-charset-tables: wrote %s" % path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

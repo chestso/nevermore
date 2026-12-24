@@ -220,18 +220,109 @@ static void test_charset_label_aliases(void)
     ASSERT_EQ(nm_charset_supported("MS932"), 0);
     ASSERT_EQ(nm_charset_supported("cp932"), 0);
     ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
-    ASSERT_EQ(nm_charset_supported("koi8r"), 0);
 
-    /* Supported aliases answer yes. */
+    /* Supported aliases answer yes — including the single-byte
+     * spellings that resolve onto a generated table. */
     ASSERT_EQ(nm_charset_supported("latin1"), 1);
     ASSERT_EQ(nm_charset_supported("LATIN-1"), 1);
     ASSERT_EQ(nm_charset_supported("cp1252"), 1);
     ASSERT_EQ(nm_charset_supported("iso_8859-1"), 1);
     ASSERT_EQ(nm_charset_supported("UCS-2"), 1);
     ASSERT_EQ(nm_charset_supported("ascii"), 1);
+    ASSERT_EQ(nm_charset_supported("koi8r"), 1);
+    ASSERT_EQ(nm_charset_supported("latin2"), 1);
+    ASSERT_EQ(nm_charset_supported("cyrillic"), 1);
+    ASSERT_EQ(nm_charset_supported("greek"), 1);
+    ASSERT_EQ(nm_charset_supported("latin9"), 1);
+    ASSERT_EQ(nm_charset_supported("cp1250"), 1);
+    ASSERT_EQ(nm_charset_supported("cp1251"), 1);
+    ASSERT_EQ(nm_charset_supported("cp1254"), 1);
 
     /* An unknown label passes through untranslated. */
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
+}
+
+/* The single-byte tables (charset_singlebyte.h, generated): one spot
+ * value per encoding, the alias path onto each table, and the C1
+ * fallback for an undefined Windows slot. */
+static void test_charset_decode_singlebyte_tables(void)
+{
+    /* iso-8859-2 (Latin-2): Aogonek, aogonek, e-acute. */
+    char *s = dec("\xA1\xB1\xE9", 3, "iso-8859-2");
+    ASSERT_STR_EQ(s, "\xC4\x84\xC4\x85\xC3\xA9");
+    free(s);
+    s = dec("\xA1", 1, "LATIN2");
+    ASSERT_STR_EQ(s, "\xC4\x84");
+    free(s);
+
+    /* iso-8859-5 (Cyrillic): А, р. */
+    s = dec("\xB0\xE0", 2, "iso-8859-5");
+    ASSERT_STR_EQ(s, "\xD0\x90\xD1\x80");
+    free(s);
+    s = dec("\xB0", 1, "cyrillic");
+    ASSERT_STR_EQ(s, "\xD0\x90");
+    free(s);
+
+    /* iso-8859-7 (Greek): Α, α. */
+    s = dec("\xC1\xE1", 2, "iso-8859-7");
+    ASSERT_STR_EQ(s, "\xCE\x91\xCE\xB1");
+    free(s);
+    s = dec("\xE1", 1, "greek");
+    ASSERT_STR_EQ(s, "\xCE\xB1");
+    free(s);
+
+    /* iso-8859-15 (Latin-9): the euro sign. */
+    s = dec("\xA4", 1, "iso-8859-15");
+    ASSERT_STR_EQ(s, "\xE2\x82\xAC");
+    free(s);
+    s = dec("\xA4", 1, "latin9");
+    ASSERT_STR_EQ(s, "\xE2\x82\xAC");
+    free(s);
+
+    /* windows-1250: Š, ž, and an undefined slot as its C1 codepoint. */
+    s = dec("\x81\x8A\x9E", 3, "windows-1250");
+    ASSERT_STR_EQ(s, "\xC2\x81\xC5\xA0\xC5\xBE");
+    free(s);
+    s = dec("\x8A", 1, "cp1250");
+    ASSERT_STR_EQ(s, "\xC5\xA0");
+    free(s);
+
+    /* windows-1251 (Cyrillic): А, я. */
+    s = dec("\xC0\xFF", 2, "windows-1251");
+    ASSERT_STR_EQ(s, "\xD0\x90\xD1\x8F");
+    free(s);
+    s = dec("\xFF", 1, "cp1251");
+    ASSERT_STR_EQ(s, "\xD1\x8F");
+    free(s);
+
+    /* windows-1254 (Turkish): dotless i, s-cedilla. */
+    s = dec("\xFD\xFE", 2, "windows-1254");
+    ASSERT_STR_EQ(s, "\xC4\xB1\xC5\x9F");
+    free(s);
+    s = dec("\xFD", 1, "cp1254");
+    ASSERT_STR_EQ(s, "\xC4\xB1");
+    free(s);
+
+    /* koi8-r: а, А. */
+    s = dec("\xC1\xE1", 2, "koi8-r");
+    ASSERT_STR_EQ(s, "\xD0\xB0\xD0\x90");
+    free(s);
+    s = dec("\xC1", 1, "koi8r");
+    ASSERT_STR_EQ(s, "\xD0\xB0");
+    free(s);
+
+    /* koi8-u: Ukrainian ye, i. */
+    s = dec("\xA4\xA6", 2, "koi8-u");
+    ASSERT_STR_EQ(s, "\xD1\x94\xD1\x96");
+    free(s);
+    s = dec("\xA4", 1, "koi8u");
+    ASSERT_STR_EQ(s, "\xD1\x94");
+    free(s);
+
+    /* ASCII below 0x80 rides through every table unchanged. */
+    s = dec("hi\xA1", 3, "iso-8859-2");
+    ASSERT_STR_EQ(s, "hi\xC4\x84");
+    free(s);
 }
 
 /* Which labels the decoder actually speaks, so a caller can tell a
@@ -252,11 +343,20 @@ static void test_charset_supported(void)
     /* A NULL or empty label is the utf-8 default. */
     ASSERT_EQ(nm_charset_supported(NULL), 1);
     ASSERT_EQ(nm_charset_supported(""), 1);
+    /* The single-byte tables answer yes too. */
+    ASSERT_EQ(nm_charset_supported("koi8-r"), 1);
+    ASSERT_EQ(nm_charset_supported("koi8-u"), 1);
+    ASSERT_EQ(nm_charset_supported("iso-8859-2"), 1);
+    ASSERT_EQ(nm_charset_supported("iso-8859-5"), 1);
+    ASSERT_EQ(nm_charset_supported("iso-8859-7"), 1);
+    ASSERT_EQ(nm_charset_supported("iso-8859-15"), 1);
+    ASSERT_EQ(nm_charset_supported("windows-1250"), 1);
+    ASSERT_EQ(nm_charset_supported("windows-1251"), 1);
+    ASSERT_EQ(nm_charset_supported("windows-1254"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
     ASSERT_EQ(nm_charset_supported("shift_jis"), 0);
     ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
-    ASSERT_EQ(nm_charset_supported("koi8-r"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
 }
 
@@ -271,5 +371,6 @@ int main(void)
     RUN_TEST(test_charset_decode_utf16);
     RUN_TEST(test_charset_supported);
     RUN_TEST(test_charset_label_aliases);
+    RUN_TEST(test_charset_decode_singlebyte_tables);
     TEST_SUMMARY();
 }

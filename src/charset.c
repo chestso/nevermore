@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "charset_singlebyte.h" /* the generated single-byte maps */
+
 #define LABEL_MAX 32
 #define SNIFF_MAX 1024
 
@@ -345,53 +347,33 @@ static void decode_ascii(const char *src, size_t len, NmStrBuf *out)
     }
 }
 
-/* windows-1252 0x80..0x9F; undefined slots map to their C1 codepoint
- * (the HTML decoding's direct-index behavior). 0xA0..0xFF map direct. */
-static const unsigned short WIN1252_C1[32] = {
-    0x20AC,
-    0x0081,
-    0x201A,
-    0x0192,
-    0x201E,
-    0x2026,
-    0x2020,
-    0x2021,
-    0x02C6,
-    0x2030,
-    0x0160,
-    0x2039,
-    0x0152,
-    0x008D,
-    0x017D,
-    0x008F,
-    0x0090,
-    0x2018,
-    0x2019,
-    0x201C,
-    0x201D,
-    0x2022,
-    0x2013,
-    0x2014,
-    0x02DC,
-    0x2122,
-    0x0161,
-    0x203A,
-    0x0153,
-    0x009D,
-    0x017E,
-    0x0178,
-};
+/* The single-byte table a canonical label decodes through, or NULL when
+ * it is not a table charset. `iso-8859-1` is the windows-1252 table: the
+ * HTML standard decodes that label as windows-1252 (the C1 mapping). */
+static const unsigned short *singlebyte_map(const char *lab)
+{
+    const char *want = strcmp(lab, "iso-8859-1") == 0 ? "windows-1252" : lab;
+    for (size_t i = 0;
+         i < sizeof(nm_singlebyte_tables) / sizeof(nm_singlebyte_tables[0]);
+         i++) {
+        if (strcmp(nm_singlebyte_tables[i].name, want) == 0)
+            return nm_singlebyte_tables[i].map;
+    }
+    return NULL;
+}
 
-static void decode_win1252(const char *src, size_t len, NmStrBuf *out)
+/* Bytes 0x00..0x7F are ASCII as themselves; 0x80..0xFF come from the
+ * table (generated from the Unicode mapping data — an undefined slot is
+ * its C1 codepoint, the HTML decoding's direct-index behavior). */
+static void decode_singlebyte(const unsigned short map[128], const char *src,
+                              size_t len, NmStrBuf *out)
 {
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)src[i];
         if (c < 0x80)
             put_byte(out, (char)c);
-        else if (c < 0xA0)
-            put_utf8(out, WIN1252_C1[c - 0x80]);
         else
-            put_utf8(out, c);
+            put_utf8(out, map[c - 0x80]);
     }
 }
 
@@ -554,8 +536,7 @@ static int canonical_supported(const char *lab)
 {
     return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf-16") == 0 ||
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
-           strcmp(lab, "windows-1252") == 0 || strcmp(lab, "iso-8859-1") == 0 ||
-           strcmp(lab, "us-ascii") == 0;
+           strcmp(lab, "us-ascii") == 0 || singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -588,11 +569,10 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_utf16(src, len, 0, out);
     } else if (strcmp(lab, "utf-16be") == 0) {
         decode_utf16(src, len, 1, out);
-    } else if (strcmp(lab, "windows-1252") == 0 ||
-               strcmp(lab, "iso-8859-1") == 0) {
-        decode_win1252(src, len, out);
     } else if (strcmp(lab, "us-ascii") == 0) {
         decode_ascii(src, len, out);
+    } else if (singlebyte_map(lab)) {
+        decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {
         /* utf-8 and unknown labels (canonical_supported is the predicate
          * that names them): validate and repair as UTF-8. */

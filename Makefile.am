@@ -127,6 +127,18 @@ catalogs:
 catalogs-check:
 	@python3 "$(top_srcdir)/tools/generate-catalogs.py" --out "$(top_srcdir)" --check
 
+# The single-byte charset tables (tools/generate-charset-tables.py):
+# charset.c's byte-to-Unicode maps, resolved from the Unicode mapping data
+# and written to src/charset_singlebyte.h. Like the catalogs, a
+# RELEASE-time step — never run by `make` or `make check`.
+.PHONY: charset-tables
+charset-tables:
+	@python3 "$(top_srcdir)/tools/generate-charset-tables.py" --out "$(top_srcdir)"
+
+.PHONY: charset-tables-check
+charset-tables-check:
+	@python3 "$(top_srcdir)/tools/generate-charset-tables.py" --out "$(top_srcdir)" --check
+
 # Portable ZIP — a self-contained folder for macOS or Windows: the binary,
 # the runtime libraries it needs that the OS does not ship, the docs, and a
 # README-PORTABLE.txt. GNU/Linux is deliberately not packaged: the source
