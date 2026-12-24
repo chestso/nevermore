@@ -39,7 +39,7 @@ const NmModel *nm_opencode_models(const NmProvider *p, const char *base_url,
 const NmModel *nm_opencode_models_cached(const NmProvider *p, size_t *n_out);
 int nm_opencode_models_begin(const NmProvider *p, const char *base_url,
                              const char *api_key);
-NmCatalogStatus nm_opencode_models_step(const NmProvider *p);
+NmFetchStatus nm_opencode_models_step(const NmProvider *p);
 NmSource nm_opencode_models_source(const NmProvider *p);
 int nm_opencode_models_wait_ms(const NmProvider *p);
 void nm_opencode_models_end(const NmProvider *p);
@@ -56,7 +56,7 @@ const NmModel *nm_ollama_models_cached(const NmProvider *p, size_t *n_out);
 /* The async catalog seam, shared by both tiers (the vtable slots). */
 int nm_ollama_models_begin(const NmProvider *p, const char *base_url,
                            const char *api_key);
-NmCatalogStatus nm_ollama_models_step(const NmProvider *p);
+NmFetchStatus nm_ollama_models_step(const NmProvider *p);
 NmSource nm_ollama_models_source(const NmProvider *p);
 int nm_ollama_models_wait_ms(const NmProvider *p);
 void nm_ollama_models_end(const NmProvider *p);

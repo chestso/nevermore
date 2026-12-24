@@ -204,7 +204,7 @@ int nm_credits_fetch_begin(NmProviderId id, const char *base_url,
                            const char *api_key);
 
 /* Non-blocking pump for the in-flight fetch. */
-NmCatalogStatus nm_credits_fetch_step(NmProviderId id);
+NmFetchStatus nm_credits_fetch_step(NmProviderId id);
 
 /* What socket/interest to wait on for `id`'s in-flight fetch. */
 NmSource nm_credits_fetch_source(NmProviderId id);

@@ -199,7 +199,7 @@ void nm_openai_chat_end(NmChatStream *h);
 /* ---------------------------------------------------------------- */
 
 /* The fetch reports the SAME three states the provider catalog seam
- * does (NmCatalogStatus, provider.h): the fetch is that seam's engine,
+ * does (NmFetchStatus, provider.h): the fetch is that seam's engine,
  * and one vocabulary keeps step loops uniform. PENDING is not an
  * error: step again when nm_fetch_source says the socket is ready. */
 
@@ -235,7 +235,7 @@ NmFetchStream *nm_fetch_begin_document(const char *base_url, const char *path,
                                        size_t n_keep, size_t max_body);
 
 /* One non-blocking pump: connect -> send -> read head+body -> parse. */
-NmCatalogStatus nm_fetch_step(NmFetchStream *f);
+NmFetchStatus nm_fetch_step(NmFetchStream *f);
 
 /* What to wait on (handle + interest), or {-1} when nothing is open. */
 NmSource nm_fetch_source(NmFetchStream *f);
@@ -282,7 +282,7 @@ typedef struct NmCatalogFetch
 int nm_catalog_fetch_begin(NmCatalogFetch *cf, const NmOpenaiEndpoint *ep,
                            int (*parse)(const NmJson *doc, void *ud),
                            void *ud);
-NmCatalogStatus nm_catalog_fetch_step(NmCatalogFetch *cf);
+NmFetchStatus nm_catalog_fetch_step(NmCatalogFetch *cf);
 NmSource nm_catalog_fetch_source(const NmCatalogFetch *cf);
 int nm_catalog_fetch_wait_ms(const NmCatalogFetch *cf);
 void nm_catalog_fetch_end(NmCatalogFetch *cf);
@@ -296,7 +296,7 @@ NmFetchStream *nm_openai_models_begin(const NmOpenaiEndpoint *ep);
  * calls, so the one-shot CLI and the event loop run the same
  * implementation. Returns the final status (OK when there was nothing
  * to fetch). */
-NmCatalogStatus nm_catalog_run(const NmProvider *p);
+NmFetchStatus nm_catalog_run(const NmProvider *p);
 
 #ifdef __cplusplus
 }

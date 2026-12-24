@@ -2134,8 +2134,8 @@ static void test_extra_headers_null_changes_nothing(void)
 static NmJson *oc_fetch_round(NmTsServer *s, NmFetchStream *f)
 {
     for (;;) {
-        NmCatalogStatus st = nm_fetch_step(f);
-        if (st != NM_CATALOG_PENDING)
+        NmFetchStatus st = nm_fetch_step(f);
+        if (st != NM_FETCH_PENDING)
             break;
         NmSource src = nm_fetch_source(f);
         if (!(src.handle >= 0 && src.flags)) {
@@ -2213,8 +2213,8 @@ static void test_fetch_send_phase_reports_a_deadline(void)
     ASSERT_NOT_NULL(f);
     int bounded = 0;
     for (int i = 0; i < 500 && !bounded; i++) {
-        NmCatalogStatus st = nm_fetch_step(f);
-        if (st != NM_CATALOG_PENDING)
+        NmFetchStatus st = nm_fetch_step(f);
+        if (st != NM_FETCH_PENDING)
             break;
         int w = nm_fetch_wait_ms(f);
         if (w > NM_CONNECT_ATTEMPT_MS && w <= FETCH_STALL_WINDOW_MS) {

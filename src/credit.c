@@ -1238,23 +1238,23 @@ int nm_credits_fetch_begin(NmProviderId id, const char *base_url,
     return 1;
 }
 
-NmCatalogStatus nm_credits_fetch_step(NmProviderId id)
+NmFetchStatus nm_credits_fetch_step(NmProviderId id)
 {
     if ((int)id < 0 || id >= NM_PROVIDER_COUNT)
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
 
     NmCredits *cr = nm_credits_get(id);
     NmCreditsFetchState *st = &g_fetch[id];
     if (!cr->fetch_in_flight || !st->f)
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
 
-    NmCatalogStatus s = nm_fetch_step(st->f);
-    if (s == NM_CATALOG_PENDING)
-        return NM_CATALOG_PENDING;
+    NmFetchStatus s = nm_fetch_step(st->f);
+    if (s == NM_FETCH_PENDING)
+        return NM_FETCH_PENDING;
 
     const NmProvider *p = nm_provider_get(id);
 
-    if (s == NM_CATALOG_OK) {
+    if (s == NM_FETCH_OK) {
         NmJson *doc = nm_fetch_take(st->f);
         if (p && p->credits && p->credits->map_endpoint) {
             p->credits->map_endpoint(doc, st->step, cr->brackets,
@@ -1275,7 +1275,7 @@ NmCatalogStatus nm_credits_fetch_step(NmProviderId id)
                                    st->api_key[0] ? st->api_key : NULL, NULL, 0,
                                    NULL);
             if (st->f)
-                return NM_CATALOG_PENDING;
+                return NM_FETCH_PENDING;
         }
 
         /* Success termination: the purse now carries an out-of-band
@@ -1288,7 +1288,7 @@ NmCatalogStatus nm_credits_fetch_step(NmProviderId id)
         if (p && p->credits && p->credits->min_interval_sec > 0)
             cr->next_fetch_allowed_at =
                 nm_monotonic_seconds() + p->credits->min_interval_sec;
-        return NM_CATALOG_OK;
+        return NM_FETCH_OK;
     }
 
     /* Failure handling */
@@ -1314,7 +1314,7 @@ NmCatalogStatus nm_credits_fetch_step(NmProviderId id)
     nm_fetch_end(st->f);
     st->f = NULL;
     cr->fetch_in_flight = 0;
-    return NM_CATALOG_ERR;
+    return NM_FETCH_ERR;
 }
 
 NmSource nm_credits_fetch_source(NmProviderId id)

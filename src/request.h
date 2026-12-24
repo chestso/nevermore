@@ -39,6 +39,16 @@ extern "C" {
 /* Content-Type + Authorization + extras + User-Agent. */
 #define NM_REQUEST_HEADERS_MAX (3u + NM_EXTRA_HEADERS_MAX)
 
+/* The three-state async result vocabulary shared by the one-shot
+ * fetch/exchange engine and the provider catalog seam. PENDING is not
+ * an error: step again when the source/deadline says to. */
+typedef enum
+{
+    NM_FETCH_PENDING = 0,
+    NM_FETCH_OK,
+    NM_FETCH_ERR
+} NmFetchStatus;
+
 /* One built request-header set. The auth value is heap-owned (freed by
  * nm_request_headers_free); every other value is borrowed from the
  * caller's options. */

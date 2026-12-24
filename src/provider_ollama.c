@@ -492,19 +492,19 @@ int nm_ollama_models_begin(const NmProvider *p, const char *base_url,
     return 1;
 }
 
-NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
+NmFetchStatus nm_ollama_models_step(const NmProvider *p)
 {
     size_t slot = ollama_catalog_slot(p);
     OllamaFetch *o = &ollama_fetches[slot];
     for (;;) {
         if (o->stage == OC_IDLE)
-            return o->failed ? NM_CATALOG_ERR : NM_CATALOG_OK;
+            return o->failed ? NM_FETCH_ERR : NM_FETCH_OK;
         if (!o->f)
-            return NM_CATALOG_ERR;
+            return NM_FETCH_ERR;
 
-        NmCatalogStatus s = nm_fetch_step(o->f);
-        if (s == NM_CATALOG_PENDING)
-            return NM_CATALOG_PENDING;
+        NmFetchStatus s = nm_fetch_step(o->f);
+        if (s == NM_FETCH_PENDING)
+            return NM_FETCH_PENDING;
 
         NmJson *doc = nm_fetch_take(o->f);
         nm_fetch_end(o->f);
@@ -519,7 +519,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
             nm_json_free(doc);
             if (ok) {
                 ollama_commit(slot, o);
-                return NM_CATALOG_OK;
+                return NM_FETCH_OK;
             }
             o->stage = OC_TAGS;
             o->f = nm_fetch_begin(o->root, "GET", "/api/tags", "Bearer %s",
@@ -527,7 +527,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
             if (!o->f) {
                 ollama_fetch_clear(o);
                 o->failed = 1;
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
             continue;
         }
@@ -538,7 +538,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
             if (!ok) {
                 ollama_fetch_clear(o);
                 o->failed = 1;
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
             o->stage = OC_SHOW;
             o->i = 0;
@@ -549,7 +549,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
             o->i++;
             if (o->i >= o->n) {
                 ollama_commit(slot, o);
-                return NM_CATALOG_OK;
+                return NM_FETCH_OK;
             }
         }
 
@@ -559,7 +559,7 @@ NmCatalogStatus nm_ollama_models_step(const NmProvider *p)
             /* Could not queue a show: commit what we have (defaults for
              * the rest) rather than throwing the tags away. */
             ollama_commit(slot, o);
-            return NM_CATALOG_OK;
+            return NM_FETCH_OK;
         }
     }
 }

@@ -204,8 +204,8 @@ static NmFetchStatus catalog_step(NmListSource *s)
     if (!c->provider->models_step)
         return NM_FETCH_ERR;
 
-    NmCatalogStatus st = c->provider->models_step(c->provider);
-    if (st == NM_CATALOG_PENDING)
+    NmFetchStatus st = c->provider->models_step(c->provider);
+    if (st == NM_FETCH_PENDING)
         return NM_FETCH_PENDING;
     if (c->provider->models_end)
         c->provider->models_end(c->provider);
@@ -213,7 +213,7 @@ static NmFetchStatus catalog_step(NmListSource *s)
     /* Build from whatever the terminal step left: the live cache on OK,
      * the static fallback on ERR (never a second, blocking fetch). */
     int built = catalog_build(c);
-    if (st != NM_CATALOG_OK)
+    if (st != NM_FETCH_OK)
         return NM_FETCH_ERR;
     return built == 0 ? NM_FETCH_OK : NM_FETCH_ERR;
 }

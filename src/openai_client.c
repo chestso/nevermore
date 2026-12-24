@@ -1935,12 +1935,12 @@ NmFetchStream *nm_fetch_begin_document(const char *base_url, const char *path,
                               NULL, max_body, keep, n_keep);
 }
 
-NmCatalogStatus nm_fetch_step(NmFetchStream *f)
+NmFetchStatus nm_fetch_step(NmFetchStream *f)
 {
     if (!f)
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
     if (f->terminal)
-        return f->ok ? NM_CATALOG_OK : NM_CATALOG_ERR;
+        return f->ok ? NM_FETCH_OK : NM_FETCH_ERR;
 
     /* Connect + send phases first (idempotent, PENDING while in
      * flight), then the resumable head/body read. The connect walk and
@@ -1960,16 +1960,16 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
                                   "the send window expired (no progress "
                                   "for the whole window)");
                 fetch_fail(f);
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
             f->deadline =
                 now + (double)NM_FETCH_IDLE_TIMEOUT_MS / 1000.0;
         }
-        return NM_CATALOG_PENDING;
+        return NM_FETCH_PENDING;
     }
     if (ts != NM_TRANSPORT_OK) {
         fetch_fail(f);
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
     }
     if (!f->on_wire) {
         f->on_wire = 1;
@@ -1980,7 +1980,7 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
     for (;;) {
         if (f->len >= (f->max_body ? f->max_body : NM_FETCH_BODY_MAX)) {
             fetch_fail(f);
-            return NM_CATALOG_ERR;
+            return NM_FETCH_ERR;
         }
         if (f->len + 4096 + 1 > f->cap) {
             size_t ncap = f->cap ? f->cap : 8192;
@@ -1989,7 +1989,7 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
             char *np = realloc(f->body, ncap);
             if (!np) {
                 fetch_fail(f);
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
             f->body = np;
             f->cap = ncap;
@@ -2009,13 +2009,13 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
                                   "the response budget expired (no bytes for the "
                                   "whole window)");
                 fetch_fail(f);
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
-            return NM_CATALOG_PENDING;
+            return NM_FETCH_PENDING;
         }
         if (n < 0) {
             fetch_fail(f);
-            return NM_CATALOG_ERR;
+            return NM_FETCH_ERR;
         }
         if (n == 0)
             break; /* body complete */
@@ -2032,12 +2032,12 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
     if (!resp || resp->status < 200 || resp->status >= 300) {
         nm_wire_tap_error(f->conn, "protocol", "http error");
         fetch_fail(f);
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
     }
     if (f->len == 0) {
         nm_wire_tap_error(f->conn, "fetch", "the response body is empty");
         fetch_fail(f);
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
     }
 
     /* response capture point: a complete non-streaming body (the
@@ -2056,12 +2056,12 @@ NmCatalogStatus nm_fetch_step(NmFetchStream *f)
         nm_wire_tap_error(f->conn, "fetch",
                           jerr ? jerr : "the response body is not JSON");
         fetch_fail(f);
-        return NM_CATALOG_ERR;
+        return NM_FETCH_ERR;
     }
     f->terminal = 1;
     f->ok = 1;
     fetch_release(f); /* the OK terminal: snapshot, then hand it back */
-    return NM_CATALOG_OK;
+    return NM_FETCH_OK;
 }
 
 NmSource nm_fetch_source(NmFetchStream *f)
@@ -2164,15 +2164,15 @@ int nm_catalog_fetch_begin(NmCatalogFetch *cf, const NmOpenaiEndpoint *ep,
     return 1;
 }
 
-NmCatalogStatus nm_catalog_fetch_step(NmCatalogFetch *cf)
+NmFetchStatus nm_catalog_fetch_step(NmCatalogFetch *cf)
 {
     if (!cf || !cf->f)
-        return NM_CATALOG_OK;
-    NmCatalogStatus s = nm_fetch_step(cf->f);
-    if (s == NM_CATALOG_PENDING)
-        return NM_CATALOG_PENDING;
+        return NM_FETCH_OK;
+    NmFetchStatus s = nm_fetch_step(cf->f);
+    if (s == NM_FETCH_PENDING)
+        return NM_FETCH_PENDING;
     int ok = 0;
-    if (s == NM_CATALOG_OK) {
+    if (s == NM_FETCH_OK) {
         NmJson *doc = nm_fetch_take(cf->f);
         if (doc) {
             ok = cf->parse ? cf->parse(doc, cf->ud) : 0;
@@ -2181,7 +2181,7 @@ NmCatalogStatus nm_catalog_fetch_step(NmCatalogFetch *cf)
     }
     nm_fetch_end(cf->f);
     cf->f = NULL;
-    return ok ? NM_CATALOG_OK : NM_CATALOG_ERR;
+    return ok ? NM_FETCH_OK : NM_FETCH_ERR;
 }
 
 NmSource nm_catalog_fetch_source(const NmCatalogFetch *cf)
@@ -2223,14 +2223,14 @@ NmFetchStream *nm_openai_models_begin(const NmOpenaiEndpoint *ep)
 typedef struct
 {
     const NmProvider *p;
-    NmCatalogStatus result;
+    NmFetchStatus result;
 } NmCatalogBlocking;
 
 static int catalog_blocking_step(void *vp)
 {
     NmCatalogBlocking *b = vp;
-    NmCatalogStatus s = b->p->models_step(b->p);
-    if (s != NM_CATALOG_PENDING) {
+    NmFetchStatus s = b->p->models_step(b->p);
+    if (s != NM_FETCH_PENDING) {
         b->result = s;
         return 0;
     }
@@ -2241,7 +2241,7 @@ static int catalog_blocking_step(void *vp)
     if ((src.handle < 0 || !src.flags) && wait < 0) {
         if (b->p->models_end)
             b->p->models_end(b->p);
-        b->result = NM_CATALOG_ERR;
+        b->result = NM_FETCH_ERR;
         return 0;
     }
     return 1;
@@ -2265,11 +2265,11 @@ static int catalog_blocking_wait_ms(const void *vp)
     return b->p->models_wait_ms ? b->p->models_wait_ms(b->p) : -1;
 }
 
-NmCatalogStatus nm_catalog_run(const NmProvider *p)
+NmFetchStatus nm_catalog_run(const NmProvider *p)
 {
     if (!p || !p->models_step)
-        return NM_CATALOG_OK;
-    NmCatalogBlocking cb = { p, NM_CATALOG_OK };
+        return NM_FETCH_OK;
+    NmCatalogBlocking cb = { p, NM_FETCH_OK };
     NmDrive drive = { &cb, catalog_blocking_step, catalog_blocking_fill,
                       catalog_blocking_wait_ms, NULL };
     nm_drive_run(&drive);

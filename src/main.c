@@ -578,13 +578,13 @@ int main(int argc, char *argv[])
         int began = provider->models_begin
                         ? provider->models_begin(provider, base_url, api_key)
                         : 0;
-        NmCatalogStatus st = began ? nm_catalog_run(provider) : NM_CATALOG_OK;
+        NmFetchStatus st = began ? nm_catalog_run(provider) : NM_FETCH_OK;
         size_t n = 0;
         const NmModel *models = provider->models_cached(provider, &n);
         for (size_t i = 0; i < n; i++)
             printf("%-40s %s\n", models[i].id,
                    models[i].label ? models[i].label : "");
-        if (began && st != NM_CATALOG_OK)
+        if (began && st != NM_FETCH_OK)
             fprintf(stderr,
                     "nevermore: the live %s catalog did not load — "
                     "showing the built-in list\n",

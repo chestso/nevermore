@@ -30,6 +30,7 @@
 
 #include <stddef.h>
 
+#include "request.h"   /* NmFetchStatus: the shared step vocabulary */
 #include "transport.h" /* NmSource: what the event loop waits on */
 
 #ifdef __cplusplus
@@ -55,12 +56,10 @@ typedef struct NmEntry
     int tools;
 } NmEntry;
 
-typedef enum
-{
-    NM_FETCH_PENDING = 0, /* more to read; poll nm_source_io */
-    NM_FETCH_OK,          /* complete; items() is the answer */
-    NM_FETCH_ERR          /* fetch failed; items() is empty/last-good */
-} NmFetchStatus;
+/* NmFetchStatus (request.h) is the one three-state step vocabulary:
+ * PENDING = more to read, OK = terminal success, ERR = terminal
+ * failure. For a listing source OK means items() is the answer; ERR
+ * means items() is empty/last-good. */
 
 typedef struct NmListSource NmListSource;
 

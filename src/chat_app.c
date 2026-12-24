@@ -3936,8 +3936,8 @@ static void credits_step(NmChatApp *app)
 {
     if (!app || !app->provider)
         return;
-    NmCatalogStatus st = nm_credits_fetch_step(app->provider->id);
-    if (st == NM_CATALOG_PENDING)
+    NmFetchStatus st = nm_credits_fetch_step(app->provider->id);
+    if (st == NM_FETCH_PENDING)
         return;
     compose_status(app);
 }

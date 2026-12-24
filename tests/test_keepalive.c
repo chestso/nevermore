@@ -184,9 +184,9 @@ static int count_of(const char *hay, const char *needle)
 static int fetch_drive(NmTsServer *s, NmFetchStream *f)
 {
     for (;;) {
-        NmCatalogStatus st = nm_fetch_step(f);
-        if (st != NM_CATALOG_PENDING)
-            return st == NM_CATALOG_OK ? 0 : -1;
+        NmFetchStatus st = nm_fetch_step(f);
+        if (st != NM_FETCH_PENDING)
+            return st == NM_FETCH_OK ? 0 : -1;
         NmSource src = nm_fetch_source(f);
         if (!(src.handle >= 0 && src.flags)) {
             nm_ts_pump(s); /* the step advances on its own */
@@ -761,7 +761,7 @@ static void ka_blob_arm(void)
  * The wire carried compressed octets; the parser received plain text — anything
  * less fails here, by construction. */
 /* The failure dump for the gzipped-body drive. The flake this answers:
- * the drive ended with a status other than NM_CATALOG_OK (or the wait
+ * the drive ended with a status other than NM_FETCH_OK (or the wait
  * timed out with the compressed body pending). The facts that tell a
  * server flush state from a client-side stall: the server's diag, the
  * request count, the last wait answer and the fetch's own declared
@@ -807,15 +807,15 @@ static void test_fetch_consumes_a_gzipped_body(void)
     NmFetchStream *f = nm_fetch_begin(base, "GET", "/models", NULL, NULL, NULL,
                                       0, NULL);
     ASSERT_NOT_NULL(f);
-    NmCatalogStatus st = NM_CATALOG_PENDING;
+    NmFetchStatus st = NM_FETCH_PENDING;
     long long t0 = test_wall_ms();
     intptr_t client_fd = -1;
     int last_ready = -2;
     int last_flags = 0;
     int spins = 0;
-    for (; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
+    for (; st == NM_FETCH_PENDING && spins < 10000; spins++) {
         st = nm_fetch_step(f);
-        if (st != NM_CATALOG_PENDING)
+        if (st != NM_FETCH_PENDING)
             break;
         NmSource src = nm_fetch_source(f);
         last_flags = (int)src.flags;
@@ -840,10 +840,10 @@ static void test_fetch_consumes_a_gzipped_body(void)
             nm_ts_pump(s);
         }
     }
-    if (st != NM_CATALOG_OK)
+    if (st != NM_FETCH_OK)
         gz_fetch_dump(s, f, client_fd, (int)st, spins, test_wall_ms() - t0,
                       last_ready, last_flags);
-    ASSERT_EQ(st, NM_CATALOG_OK);
+    ASSERT_EQ(st, NM_FETCH_OK);
 
     NmJson *doc = nm_fetch_take(f);
     ASSERT_NOT_NULL(doc);
@@ -948,10 +948,10 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
     int nh = 0;
     long long t0 = test_wall_ms();
     intptr_t client_fd = -1;
-    NmCatalogStatus st = NM_CATALOG_PENDING;
-    for (int spins = 0; st == NM_CATALOG_PENDING && spins < 10000; spins++) {
+    NmFetchStatus st = NM_FETCH_PENDING;
+    for (int spins = 0; st == NM_FETCH_PENDING && spins < 10000; spins++) {
         st = nm_fetch_step(f);
-        if (st != NM_CATALOG_PENDING)
+        if (st != NM_FETCH_PENDING)
             break;
         NmSource src = nm_fetch_source(f);
         int ready = -2; /* -2 = no wait this pass (pumped only) */
@@ -973,7 +973,7 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
         if (nm_ts_requests(s) >= 1)
             break; /* the reply was flushed in that pump */
     }
-    ASSERT_EQ(st, NM_CATALOG_PENDING);
+    ASSERT_EQ(st, NM_FETCH_PENDING);
     ASSERT_EQ(nm_ts_requests(s), 1);
 
     /* The idle window passes while the reply waits unread. */
@@ -985,10 +985,10 @@ static void test_fetch_deadline_does_not_fail_buffered_reply(void)
     int readable_before = ka_fd_readable(client_fd);
     int wait_left = nm_fetch_wait_ms(f);
     st = nm_fetch_step(f);
-    if (st != NM_CATALOG_OK)
+    if (st != NM_FETCH_OK)
         ka_deadline_dump(s, client_fd, readable_before, wait_left, hist, nh,
                          test_wall_ms() - t0);
-    ASSERT_EQ(st, NM_CATALOG_OK);
+    ASSERT_EQ(st, NM_FETCH_OK);
 
     NmJson *doc = nm_fetch_take(f);
     ASSERT_NOT_NULL(doc);

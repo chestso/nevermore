@@ -225,7 +225,7 @@ int nm_openaicompat_models_begin(const NmProvider *p, const char *base_url,
                                   (void *)p);
 }
 
-NmCatalogStatus nm_openaicompat_models_step(const NmProvider *p)
+NmFetchStatus nm_openaicompat_models_step(const NmProvider *p)
 {
     return nm_catalog_fetch_step(&g_slots[p->id].fetch);
 }

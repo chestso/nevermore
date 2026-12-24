@@ -442,9 +442,9 @@ static int models_run(const NmProvider *p, NmTsServer *s, const char *base,
     if (!p->models_begin(p, base, key))
         return 0;
     for (;;) {
-        NmCatalogStatus st = p->models_step(p);
-        if (st != NM_CATALOG_PENDING)
-            return st == NM_CATALOG_OK ? 1 : 0;
+        NmFetchStatus st = p->models_step(p);
+        if (st != NM_FETCH_PENDING)
+            return st == NM_FETCH_OK ? 1 : 0;
         NmSource src = p->models_source(p);
         if (src.handle >= 0 && src.flags) {
             if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
@@ -1670,8 +1670,8 @@ static void test_opencode_models_fetch_resolves_the_drift(void)
      * it joins - the client fd is in every one of them). */
     ASSERT_EQ(p->models_begin(p, base, NULL), 1);
     for (;;) {
-        NmCatalogStatus st = p->models_step(p);
-        if (st != NM_CATALOG_PENDING)
+        NmFetchStatus st = p->models_step(p);
+        if (st != NM_FETCH_PENDING)
             break;
         NmSource fsrc = p->models_source(p);
         nm_ts_pump(list);

@@ -650,19 +650,19 @@ int nm_opencode_models_begin(const NmProvider *p, const char *base_url,
     return 1;
 }
 
-NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
+NmFetchStatus nm_opencode_models_step(const NmProvider *p)
 {
     size_t slot = oc_slot(p);
     OcFetch *o = &g_oc_fetches[slot];
     for (;;) {
         if (o->stage == OC_IDLE)
-            return o->failed ? NM_CATALOG_ERR : NM_CATALOG_OK;
+            return o->failed ? NM_FETCH_ERR : NM_FETCH_OK;
         if (!o->f)
-            return NM_CATALOG_ERR;
+            return NM_FETCH_ERR;
 
-        NmCatalogStatus s = nm_fetch_step(o->f);
-        if (s == NM_CATALOG_PENDING)
-            return NM_CATALOG_PENDING;
+        NmFetchStatus s = nm_fetch_step(o->f);
+        if (s == NM_FETCH_PENDING)
+            return NM_FETCH_PENDING;
 
         NmJson *doc = nm_fetch_take(o->f);
         nm_fetch_end(o->f);
@@ -677,7 +677,7 @@ NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
                 nm_json_free(doc);
                 oc_fetch_clear(o);
                 o->failed = 1;
-                return NM_CATALOG_ERR;
+                return NM_FETCH_ERR;
             }
             o->doc = doc;
             /* The drift check: the document is worth its 6.7 MB only
@@ -699,7 +699,7 @@ NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
                         oc_commit(slot, models, n);
                     o->failed = 1;
                     oc_fetch_clear(o);
-                    return NM_CATALOG_ERR;
+                    return NM_FETCH_ERR;
                 }
                 continue;
             }
@@ -718,10 +718,10 @@ NmCatalogStatus nm_opencode_models_step(const NmProvider *p)
         oc_fetch_clear(o);
         if (!models) {
             o->failed = 1;
-            return NM_CATALOG_ERR;
+            return NM_FETCH_ERR;
         }
         oc_commit(slot, models, n);
-        return o->failed ? NM_CATALOG_ERR : NM_CATALOG_OK;
+        return o->failed ? NM_FETCH_ERR : NM_FETCH_OK;
     }
 }
 

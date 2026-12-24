@@ -711,10 +711,10 @@ static int credits_refresh(NmTsServer *s, NmProviderId id,
     if (!nm_credits_fetch_begin(id, base, key))
         return 0;
     for (;;) {
-        NmCatalogStatus st = nm_credits_fetch_step(id);
-        if (st == NM_CATALOG_OK)
+        NmFetchStatus st = nm_credits_fetch_step(id);
+        if (st == NM_FETCH_OK)
             return 1;
-        if (st == NM_CATALOG_ERR)
+        if (st == NM_FETCH_ERR)
             return 0;
         NmSource src = nm_credits_fetch_source(id);
         if (src.handle >= 0 && src.flags) {

@@ -45,6 +45,8 @@
  * precisely so the two can meet in one TU.) */
 #include "transport.h"
 
+#include "request.h" /* NmFetchStatus: the fetch/catalog step vocabulary */
+
 /* NmReasoningEcho: the mode of an echo-back — the SAME value space the
  * store's `reasoning_echo` / `signature_echo` keys resolve to (one
  * vocabulary, so the knob and the wire agree on what a mode means).
@@ -447,13 +449,8 @@ typedef struct NmChatRequest
 /* A provider's async catalog fetch (the /model popup's non-blocking
  * path). PENDING is not an error: step again when the source is ready.
  * OK means the live catalog is cached; ERR means the fetch failed and
- * the static one stands — models() answers either way. */
-typedef enum
-{
-    NM_CATALOG_PENDING = 0,
-    NM_CATALOG_OK,
-    NM_CATALOG_ERR
-} NmCatalogStatus;
+ * the static one stands — models() answers either way. The three-state
+ * vocabulary is NmFetchStatus (request.h), shared with the fetch engine. */
 
 /* ---------------------------------------------------------------- */
 /* The provider's pricing/routing vocabulary                         */
@@ -610,9 +607,9 @@ struct NmProvider
      *   models_source(p)   -> what to wait on (NmSource), or handle -1
      *   models_wait_ms(p)  -> the deadline to wake at, or -1
      *   ready -> models_step(p)
-     *     -> NM_CATALOG_PENDING  more to come
-     *     -> NM_CATALOG_OK       the live catalog is now cached
-     *     -> NM_CATALOG_ERR      the fetch failed; the static stands
+     *     -> NM_FETCH_PENDING  more to come
+     *     -> NM_FETCH_OK       the live catalog is now cached
+     *     -> NM_FETCH_ERR      the fetch failed; the static stands
      *   models_end(p)            // abandon + free (cancel any time)
      *
      * models() is the blocking drive of the SAME seam (begin + a
@@ -620,7 +617,7 @@ struct NmProvider
      * event loop share one implementation. */
     int (*models_begin)(const NmProvider *p, const char *base_url,
                         const char *api_key);
-    NmCatalogStatus (*models_step)(const NmProvider *p);
+    NmFetchStatus (*models_step)(const NmProvider *p);
     NmSource (*models_source)(const NmProvider *p);
     /* The fetch's deadline seam: ms until it wants a step with no fd
      * ready (a silent peer's budget), -1 when purely readiness-driven
