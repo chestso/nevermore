@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""generate-charset-tables.py - the single-byte charset tables.
+"""generate-charset-tables.py - the generated charset tables.
 
 WHAT IT IS
-    src/charset_tables.h holds the byte-to-Unicode maps every
-    single-byte encoding in charset.c decodes, plus the Shift_JIS pair
-    table. The tables are RESOLVED
+    src/charset_tables.h holds the byte-to-Unicode maps charset.c decodes:
+    every single-byte encoding, the Shift_JIS pair table and the EUC-JP
+    (JIS X 0208 + JIS X 0212) pair tables. The tables are RESOLVED
     from Python's codec tables (the Unicode mapping data shipped with the
     interpreter), never hand-written; regenerate with `make charset-tables`
     - a release-time step that `make` and `make check` never run, like the
     catalog generator.
 
-    Each table maps bytes 0x80..0xFF (0x00..0x7F is ASCII and is never
-    looked up). An undefined slot (windows-1250's 0x81, say) maps to its
-    C1 codepoint - the HTML decoding's direct-index behavior - and the
-    iso-8859-x family's own 0x80..0x9F are C1 already. `iso-8859-1` is
+    Each single-byte table maps bytes 0x80..0xFF (0x00..0x7F is ASCII and
+    is never looked up). An undefined slot (windows-1250's 0x81, say) maps
+    to its C1 codepoint - the HTML decoding's direct-index behavior - and
+    the iso-8859-x family's own 0x80..0x9F are C1 already. `iso-8859-1` is
     deliberately absent: the HTML standard decodes it as windows-1252, so
     charset.c points that label at the windows-1252 table.
 
@@ -95,6 +95,36 @@ def shift_jis_table():
     return t
 
 
+# EUC-JP pair space: leads and trails 0xA1..0xFE (94 each) -> 8836
+# pointers, the WHATWG pointer formula (lead - 0xA1) * 94 + trail - 0xA1.
+# The JIS X 0212 table is the same layout for the 0x8F 3-byte form.
+EUCJP_LEADS = list(range(0xA1, 0xFF))
+EUCJP_TRAILS = list(range(0xA1, 0xFF))
+EUCJP_POINTERS = len(EUCJP_LEADS) * len(EUCJP_TRAILS)
+
+
+def euc_jp_table(prefix=b""):
+    """The 8836 double-byte codepoints (0 = unmapped) of EUC-JP.
+
+    With no prefix this is JIS X 0208 (Python's euc_jp); with the 0x8F
+    prefix it is JIS X 0212. Single bytes and the 0x8E half-width
+    katakana form are the decoder's own business."""
+    t = [0] * EUCJP_POINTERS
+    for lead in EUCJP_LEADS:
+        for trail in EUCJP_TRAILS:
+            ptr = (lead - 0xA1) * 94 + (trail - 0xA1)
+            try:
+                s = (prefix + bytes([lead, trail])).decode("euc_jp")
+            except UnicodeDecodeError:
+                continue
+            if len(s) != 1:
+                continue
+            cp = ord(s)
+            if 0 < cp <= 0xFFFF and ptr < EUCJP_POINTERS:
+                t[ptr] = cp
+    return t
+
+
 def header_text():
     out = [
         "/* charset_tables.h - GENERATED charset tables.",
@@ -113,6 +143,11 @@ def header_text():
         " * nm_shiftjis_table is the double-byte space (WHATWG layout: leads",
         " * 0x81..0x9F and 0xE0..0xFC, 188 trails each, 11280 pointers; 0 =",
         " * unmapped), resolved from the Windows-932 mapping (cp932).",
+        " *",
+        " * nm_eucjp_table and nm_jis0212_table are the EUC-JP double-byte",
+        " * spaces (WHATWG pointer layout: leads and trails 0xA1..0xFE, 94x94",
+        " * = 8836 pointers; 0 = unmapped), resolved from euc_jp (JIS X 0208",
+        " * and, with the 0x8F prefix, JIS X 0212).",
         " */",
         "",
         "#ifndef NM_CHARSET_TABLES_H",
@@ -150,6 +185,18 @@ def header_text():
     out.append("    /* clang-format on */")
     out.append("};")
     out.append("")
+    out.append("#define NM_EUCJP_POINTERS %d" % EUCJP_POINTERS)
+    out.append("")
+    for name, prefix in (("nm_eucjp_table", b""), ("nm_jis0212_table", b"\x8f")):
+        out.append("static const unsigned short %s[NM_EUCJP_POINTERS] = {" % name)
+        out.append("    /* clang-format off */")
+        tab = euc_jp_table(prefix)
+        for i in range(0, EUCJP_POINTERS, 8):
+            row = ", ".join("0x%04X" % cp for cp in tab[i : i + 8])
+            out.append("    %s," % row)
+        out.append("    /* clang-format on */")
+        out.append("};")
+        out.append("")
     out.append("#endif /* NM_CHARSET_TABLES_H */")
     out.append("")
     return "\n".join(out)

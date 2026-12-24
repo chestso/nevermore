@@ -466,6 +466,98 @@ static void decode_shift_jis(const char *src, size_t len, NmStrBuf *out)
     }
 }
 
+/* EUC-JP (the WHATWG algorithm): ASCII as itself, 0x8E + 0xA1..0xDF is
+ * half-width katakana, 0x8F + two bytes is JIS X 0212, and an
+ * 0xA1..0xFE lead + 0xA1..0xFE trail indexes the JIS X 0208 table. A
+ * malformed sequence is U+FFFD; an ASCII byte after a broken lead is
+ * handed back to the loop as the next character, never swallowed. */
+static void decode_euc_jp(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80) {
+            put_byte(out, (char)c);
+            i++;
+            continue;
+        }
+        if (c == 0x8E) {
+            i++;
+            if (i < len && (unsigned char)src[i] >= 0xA1 &&
+                (unsigned char)src[i] <= 0xDF) {
+                put_utf8(out, 0xFF61u +
+                                  (unsigned long)((unsigned char)src[i] - 0xA1));
+                i++;
+            } else {
+                put_replacement(out);
+                if (i < len && (unsigned char)src[i] >= 0x80)
+                    i++;
+            }
+            continue;
+        }
+        if (c == 0x8F) {
+            i++;
+            if (i >= len) {
+                put_replacement(out);
+                continue;
+            }
+            unsigned char b2 = (unsigned char)src[i];
+            if (b2 < 0xA1 || b2 > 0xFE) {
+                put_replacement(out);
+                if (b2 >= 0x80)
+                    i++;
+                continue;
+            }
+            i++;
+            if (i >= len) {
+                put_replacement(out);
+                continue;
+            }
+            unsigned char b3 = (unsigned char)src[i];
+            if (b3 < 0xA1 || b3 > 0xFE) {
+                put_replacement(out);
+                if (b3 >= 0x80)
+                    i++;
+                continue;
+            }
+            i++;
+            size_t ptr = (size_t)(b2 - 0xA1) * 94 + (b3 - 0xA1);
+            unsigned long cp =
+                ptr < NM_EUCJP_POINTERS ? nm_jis0212_table[ptr] : 0;
+            if (cp)
+                put_utf8(out, cp);
+            else
+                put_replacement(out);
+            continue;
+        }
+        if (c >= 0xA1 && c <= 0xFE) {
+            i++;
+            if (i < len) {
+                unsigned char t = (unsigned char)src[i];
+                if (t >= 0xA1 && t <= 0xFE) {
+                    size_t ptr = (size_t)(c - 0xA1) * 94 + (t - 0xA1);
+                    unsigned long cp =
+                        ptr < NM_EUCJP_POINTERS ? nm_eucjp_table[ptr] : 0;
+                    if (cp)
+                        put_utf8(out, cp);
+                    else
+                        put_replacement(out);
+                    i++;
+                } else {
+                    put_replacement(out);
+                    if (t >= 0x80)
+                        i++;
+                }
+            } else {
+                put_replacement(out);
+            }
+            continue;
+        }
+        put_replacement(out);
+        i++;
+    }
+}
+
 static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
 {
     size_t i = 0;
@@ -558,6 +650,7 @@ static const struct
     { "eucjp", "euc-jp" },
     { "x-euc-jp", "euc-jp" },
     { "ujis", "euc-jp" },
+    { "cseucpkdfmtjapanese", "euc-jp" },
     { "gb2312", "gb18030" },
     { "gbk", "gb18030" },
     { "gb18030", "gb18030" },
@@ -626,7 +719,7 @@ static int canonical_supported(const char *lab)
     return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf-16") == 0 ||
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
            strcmp(lab, "us-ascii") == 0 || strcmp(lab, "shift_jis") == 0 ||
-           singlebyte_map(lab) != NULL;
+           strcmp(lab, "euc-jp") == 0 || singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -663,6 +756,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_ascii(src, len, out);
     } else if (strcmp(lab, "shift_jis") == 0) {
         decode_shift_jis(src, len, out);
+    } else if (strcmp(lab, "euc-jp") == 0) {
+        decode_euc_jp(src, len, out);
     } else if (singlebyte_map(lab)) {
         decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {

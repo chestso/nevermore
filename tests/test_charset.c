@@ -276,7 +276,14 @@ static void test_charset_label_aliases(void)
     ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
     free(s);
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
-    ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
+    ASSERT_EQ(nm_charset_supported("iso-2022-jp"), 0);
+
+    /* EUC-JP spellings reach the one euc-jp decoder. */
+    ASSERT_EQ(nm_charset_supported("EUC-JP"), 1);
+    ASSERT_EQ(nm_charset_supported("ujis"), 1);
+    s = dec("\xA4\xA2", 2, "EUCJP");
+    ASSERT_STR_EQ(s, "\xE3\x81\x82");
+    free(s);
 
     /* The Shift_JIS spellings all reach the one shift_jis decoder. */
     ASSERT_EQ(nm_charset_supported("SJIS"), 1);
@@ -434,6 +441,57 @@ static void test_charset_decode_shift_jis(void)
     free(s);
 }
 
+static void test_charset_decode_euc_jp(void)
+{
+    /* あ (0xA4 0xA2) from JIS X 0208. */
+    char *s = dec("\xA4\xA2", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xE3\x81\x82");
+    free(s);
+
+    /* Half-width katakana is the 0x8E form: ｱ (0x8E 0xB1) is U+FF71. */
+    s = dec("\x8E\xB1", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBD\xB1");
+    free(s);
+
+    /* The 0x8F form reads JIS X 0212: 0x8F 0xA2 0xAF is U+02D8 ˘. */
+    s = dec("\x8F\xA2\xAF", 3, "euc-jp");
+    ASSERT_STR_EQ(s, "\xCB\x98");
+    free(s);
+
+    /* ASCII rides through. */
+    s = dec("hi", 2, "ujis");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* An unmapped valid pair (0xA2 0xAF) is U+FFFD. */
+    s = dec("\xA2\xAF", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+
+    /* A lead at EOF, and a lead whose next byte is ASCII: the ASCII is
+     * the next character, not swallowed. */
+    s = dec("\xA4", 1, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\xA4x", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBDx");
+    free(s);
+
+    /* 0x8E with a non-katakana ASCII byte hands the ASCII back; 0x8F
+     * with a bad second byte errors the same way. */
+    s = dec("\x8Ex", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBDx");
+    free(s);
+    s = dec("\x8F\xA2x", 3, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBDx");
+    free(s);
+
+    /* Bytes that start nothing: 0x80, 0xFF. */
+    s = dec("\x80\xFF", 2, "euc-jp");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\xEF\xBF\xBD");
+    free(s);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -464,8 +522,9 @@ static void test_charset_supported(void)
     ASSERT_EQ(nm_charset_supported("windows-1254"), 1);
     /* Shift_JIS has its own pair table. */
     ASSERT_EQ(nm_charset_supported("shift_jis"), 1);
+    /* EUC-JP has its JIS X 0208/0212 pair tables. */
+    ASSERT_EQ(nm_charset_supported("euc-jp"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
-    ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
 }
@@ -484,5 +543,6 @@ int main(void)
     RUN_TEST(test_charset_label_aliases);
     RUN_TEST(test_charset_decode_singlebyte_tables);
     RUN_TEST(test_charset_decode_shift_jis);
+    RUN_TEST(test_charset_decode_euc_jp);
     TEST_SUMMARY();
 }
