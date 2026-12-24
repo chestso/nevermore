@@ -743,6 +743,53 @@ static void test_html_linkfarm_urls_are_not_text(void)
 
 /* A link-heavy container that carries a real paragraph is content: the
  * prose floor keeps it even when the link ratio alone would drop it. */
+/* A container with two or more links and nothing else (no heading, no
+ * prose byte) is navigation whatever its size; one prose byte keeps it
+ * under the 80-byte floor. */
+static void test_html_linkfarm_pure_link_container_dropped(void)
+{
+    const char *base = "https://example.com/";
+    char *s = conv("<div><a href=\"/a\">Home</a> <a href=\"/b\">Docs</a>"
+                   "</div><p>Body.</p>",
+                   base, 0, NULL);
+    ASSERT_STR_EQ(s, "Body.");
+    free(s);
+
+    s = conv("<ul><li><a href=\"/a\">One</a></li>"
+             "<li><a href=\"/b\">Two</a></li></ul><p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "Body.");
+    free(s);
+
+    /* An image's alt text is link text: a logo link plus a search link is
+     * a pure-link strip too. */
+    s = conv("<div><a href=\"/\"><img alt=\"Logo\"></a>"
+             "<a href=\"/s\">Search</a></div><p>Body.</p>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "Body.");
+    free(s);
+
+    /* One link is not a link farm (a single linked title stays). */
+    s = conv("<div><a href=\"/a\">Solo</a></div>", base, 0, NULL);
+    ASSERT_STR_EQ(s, "[Solo](https://example.com/a)");
+    free(s);
+
+    /* A prose byte keeps a short container: the rule never drops words. */
+    s = conv("<div><a href=\"/a\">A</a> <a href=\"/b\">B</a> real prose"
+             "</div>",
+             base, 0, NULL);
+    ASSERT_STR_EQ(s, "[A](https://example.com/a) [B](https://example.com/b) "
+                     "real prose");
+    free(s);
+
+    /* A separator is prose text, so a separator-joined menu stays. */
+    s = conv("<div><a href=\"/a\">A</a> | <a href=\"/b\">B</a></div>", base,
+             0, NULL);
+    ASSERT_STR_EQ(s, "[A](https://example.com/a) | "
+                     "[B](https://example.com/b)");
+    free(s);
+}
+
 static void test_html_linkfarm_prose_floor(void)
 {
     const char *base = "https://example.com/";
@@ -863,6 +910,7 @@ int main(void)
     RUN_TEST(test_html_boilerplate_link_farms);
     RUN_TEST(test_html_header_linkfarm_dropped);
     RUN_TEST(test_html_linkfarm_urls_are_not_text);
+    RUN_TEST(test_html_linkfarm_pure_link_container_dropped);
     RUN_TEST(test_html_linkfarm_prose_floor);
     RUN_TEST(test_html_linkfarm_capture_bounded);
     TEST_SUMMARY();

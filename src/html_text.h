@@ -16,7 +16,9 @@
  * bytes of non-link prose; markdown punctuation and URLs are not text)
  * are dropped; a <header> is content unless it is a link farm (no heading,
  * no prose — a site masthead; one with two or more links is judged without
- * the 80-byte floor, since a masthead's link text is short), and
+ * the 80-byte floor, since a masthead's link text is short), and so is a
+ * candidate whose visible text is two or more links and nothing else
+ * (every visible byte link text, whatever its size); and
  * opts->keep_landmarks turns the landmark drop off for a caller that
  * wants a second look at a page whose visible text lived in there.
  * A table row and a link label stay on one line: inside a data cell or a

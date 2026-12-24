@@ -1053,7 +1053,10 @@ the ledger answers. It lives and dies with the agent.
   collapsed whitespace and resolved URLs are not counted — buffered in a
   bounded candidate stack and discarded whole; a `<header>` with two or more
   links is judged without the 80-byte floor, because a masthead's link text
-  is short) dropped, a `<header>` with a heading or prose kept,
+  is short, and so is a candidate whose visible text is two or more links
+  and nothing else — every visible byte link text, whatever its size, no
+  prose byte ever dropped by that arm) dropped, a `<header>` with a heading
+  or prose kept,
   block/heading/list/pre/link/table markup (an image contributes its alt
   text only, never its URL; Markdown header separator;
   a table row and a link label stay on one line — inside a data cell or a

@@ -19,15 +19,18 @@
  * heading or <pre>, at least LINKFARM_RATIO percent of its visible text
  * is link text, and it holds less than LINKFARM_PROSE_MAX bytes of
  * non-link text. It also needs LINKFARM_MIN bytes of visible text, EXCEPT
- * a <header> with two or more links: a site masthead's link text is short
- * (logo alts, "Search", a language link), and the 80-byte floor is there
- * to spare small prose containers, not a header. Only document text
- * counts: markdown punctuation, collapsed whitespace and the resolved
- * URLs are neither link text nor prose. */
+ * a <header> with two or more links (a site masthead's link text is
+ * short — logo alts, "Search", a language link — and the 80-byte floor is
+ * there to spare small prose containers), and a candidate with two or
+ * more links and no non-link text at all (c->total == c->link: a pure
+ * link strip or list, whatever its size — no prose is ever dropped by
+ * this arm). Only document text counts: markdown punctuation, collapsed
+ * whitespace and the resolved URLs are neither link text nor prose. */
 #define LINKFARM_MIN       80
 #define LINKFARM_RATIO     85
 #define LINKFARM_PROSE_MAX 400
 #define HEADER_MIN_LINKS   2
+#define LINKFARM_MIN_LINKS 2
 /* Nested candidate stack limit; a container opened past it is content. */
 #define CAND_MAX_DEPTH 8
 /* Table nesting levels whose state is tracked; deeper tables share the
@@ -765,9 +768,12 @@ static void cand_end(Html *h)
         return;
     Cand *c = &h->cand[h->ncand - 1];
     int keep_farms = h->opts && h->opts->keep_linkfarms;
-    int min_ok = c->total >= LINKFARM_MIN ||
-                 (strcmp(c->tag, "header") == 0 &&
-                  c->links >= HEADER_MIN_LINKS);
+    int min_ok =
+        c->total >= LINKFARM_MIN ||
+        (c->links >= LINKFARM_MIN_LINKS &&
+         (c->total == c->link ||
+          (strcmp(c->tag, "header") == 0 &&
+           c->links >= HEADER_MIN_LINKS)));
     int discard = !keep_farms && !c->veto && min_ok &&
                   c->link * 100 >= c->total * LINKFARM_RATIO &&
                   c->total - c->link < LINKFARM_PROSE_MAX;
