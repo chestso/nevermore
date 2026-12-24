@@ -104,6 +104,32 @@ size_t nm_tool_web_fetch_max_output(void)
 /* Content-type classification                                       */
 /* ---------------------------------------------------------------- */
 
+/* Case-insensitive prefix match of s[0..n) against a lowercase literal. */
+static int ci_eq(const char *s, size_t n, const char *lit)
+{
+    size_t m = strlen(lit);
+    if (n != m)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if (c != lit[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* 1 when the URL carries an http:// or https:// scheme. */
+static int scheme_is_http(const char *url)
+{
+    const char *sep = strstr(url, "://");
+    if (!sep)
+        return 0;
+    size_t n = (size_t)(sep - url);
+    return ci_eq(url, n, "http") || ci_eq(url, n, "https");
+}
+
 static size_t media_type_of(const char *ct, char *out, size_t cap)
 {
     size_t i = 0;
@@ -186,12 +212,17 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     NmHttpGetResult res = { 0 };
     if (nm_url_resolve(NULL, url, &cur) != 0) {
         char msg[256];
-        if (strstr(url, "://"))
-            snprintf(msg, sizeof(msg), "web_fetch: invalid URL: %.160s", url);
-        else
+        if (!strstr(url, "://"))
             snprintf(msg, sizeof(msg),
                      "web_fetch: invalid URL: %.160s (use an absolute "
                      "http:// or https:// URL)",
+                     url);
+        else if (scheme_is_http(url))
+            snprintf(msg, sizeof(msg), "web_fetch: invalid URL: %.160s", url);
+        else
+            snprintf(msg, sizeof(msg),
+                     "web_fetch: invalid URL: %.160s (only http:// and "
+                     "https:// URLs are supported)",
                      url);
         nm_json_free(args);
         return wf_cleanup_error(&cur, &next, &res, msg);
