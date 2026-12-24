@@ -26,6 +26,7 @@ check_PROGRAMS = \
     test_proc \
     test_scratch \
     test_helpers \
+    test_strbuf \
     test_agent \
     test_spinner \
     test_history \
@@ -350,7 +351,7 @@ TOOL_PROCESS_SOURCES = ../src/tool_protocol.c ../src/tool_runner.c $(TOOL_PROC_S
 # tools binary links the wire stack and the TLS backend source; the
 # spawn source is still needed for run_command's vtable.
 test_tools_SOURCES = test_tools.c fake_clock.c ../src/tools.c ../src/tools_file.c \
-    ../src/tools_websearch.c ../src/tools_exec.c \
+    ../src/tools_websearch.c ../src/strbuf.c ../src/tools_exec.c \
     ../src/file_ledger.c ../src/skills.c \
     ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
@@ -369,6 +370,7 @@ test_tools_LDADD = -lpthread $(TEST_TLS_LIBS)
 # src/clock.c), so the deadline tests move the clock, never sleep it.
 test_web_search_SOURCES = test_web_search.c net_server.c fake_clock.c \
     ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/strbuf.c \
     ../src/file_ledger.c ../src/skills.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c ../src/openai_client.c \
@@ -400,6 +402,12 @@ test_scratch_CFLAGS = $(TEST_CFLAGS)
 test_helpers_SOURCES = test_helpers.c
 test_helpers_CFLAGS = $(TEST_CFLAGS)
 
+# The shared growable byte buffer (src/strbuf.c): capacity reuse across
+# reset, byte-exact appends (embedded NULs included), detach and the
+# sticky OOM latch. Pure C.
+test_strbuf_SOURCES = test_strbuf.c ../src/strbuf.c
+test_strbuf_CFLAGS = $(TEST_CFLAGS)
+
 # Agent: the full stream -> tool -> stream loop against a canned
 # loopback SSE server (the openai vtable with a test endpoint).
 test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../src/conversation_id.c ../src/session.c \
@@ -407,7 +415,7 @@ test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../
     ../src/context.c \
     ../src/skills.c \
     ../src/file_ledger.c \
-    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/strbuf.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) \
     $(TOOL_PROCESS_SOURCES) \
@@ -579,7 +587,7 @@ test_shell_ui_LDADD = $(NACRE_LIBS) -lpthread
 test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_app.c ../src/conf.c \
     ../src/spinner.c ../src/colors.c \
     ../src/markdown.c ../src/markdown_render.c ../src/highlight.c \
-    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/image.c ../src/image_bytes.c ../src/image_codec.c ../src/size.c ../src/agent.c ../src/conversation_id.c ../src/session.c ../src/context.c ../src/skills.c ../src/file_ledger.c ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/strbuf.c \
     ../src/transcript.c ../src/transcript_md.c \
     ../src/tools_exec.c ../src/proc.c $(PROCESS_SOURCE) \
     $(TOOLS_SPAWN_SOURCE) ../src/json.c ../src/sse.c \
@@ -603,7 +611,7 @@ test_chat_app_LDADD = $(NACRE_LIBS) $(TEST_TLS_LIBS)
 # runner tests need. The real clock is deliberate: worker processes
 # cannot share a test's fake clock.
 test_tool_worker_SOURCES = test_tool_worker.c ../src/clock.c \
-    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c \
+    ../src/tools.c ../src/tools_file.c ../src/tools_websearch.c ../src/strbuf.c \
     ../src/tools_exec.c ../src/file_ledger.c ../src/skills.c \
     ../src/proc.c $(PROCESS_SOURCE) $(TOOLS_SPAWN_SOURCE) \
     ../src/tool_worker.c ../src/tool_protocol.c ../src/tool_runner.c \

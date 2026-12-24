@@ -59,6 +59,7 @@
 #include "json.h"
 #include "conf.h"          /* the store the tool reads (no proxies) */
 #include "openai_client.h" /* nm_openai_split_url: the ONE URL parser */
+#include "strbuf.h"        /* the shared growable byte buffer */
 #include "tool_runner.h"
 #include "tools.h"
 #include "tools_internal.h"
@@ -140,46 +141,12 @@ static void ws_note_endpoint(const char *url)
 }
 
 /* ---------------------------------------------------------------- */
-/* Small growable byte buffer (per call, freed with the call)        */
+/* Request-URL encoding                                              */
 /* ---------------------------------------------------------------- */
-
-typedef struct Buf
-{
-    char *p;
-    size_t len, cap;
-} Buf;
-
-static int buf_grow(Buf *b, size_t extra)
-{
-    if (b->len + extra + 1 <= b->cap)
-        return 0;
-    size_t ncap = b->cap ? b->cap : 256;
-    while (ncap < b->len + extra + 1)
-        ncap *= 2;
-    char *np = realloc(b->p, ncap);
-    if (!np)
-        return -1;
-    b->p = np;
-    b->cap = ncap;
-    return 0;
-}
-
-static void buf_add(Buf *b, const char *s, size_t n)
-{
-    if (!s || n == 0 || buf_grow(b, n) != 0)
-        return;
-    memcpy(b->p + b->len, s, n);
-    b->len += n;
-    b->p[b->len] = '\0';
-}
-
-static void buf_puts(Buf *b, const char *s) { buf_add(b, s, strlen(s)); }
-
-static void buf_addc(Buf *b, char c) { buf_add(b, &c, 1); }
 
 /* Percent-encode with the RFC 3986 unreserved set untouched (and a
  * space as %20, not a '+': SearXNG takes the query verbatim). */
-static void buf_add_encoded(Buf *b, const char *s)
+static void buf_add_encoded(NmStrBuf *b, const char *s)
 {
     static const char hex[] = "0123456789ABCDEF";
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -187,10 +154,10 @@ static void buf_add_encoded(Buf *b, const char *s)
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
             (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
             c == '~') {
-            buf_addc(b, (char)c);
+            nm_strbuf_putc(b, (char)c);
         } else {
             char esc[3] = { '%', hex[c >> 4], hex[c & 0x0F] };
-            buf_add(b, esc, 3);
+            nm_strbuf_add(b, esc, 3);
         }
     }
 }
@@ -205,23 +172,27 @@ static void buf_add_encoded(Buf *b, const char *s)
 static char *build_url(const char *base, const char *query,
                        const char *categories, const char *engines)
 {
-    Buf b = { 0 };
+    NmStrBuf b = { 0 };
     size_t blen = strlen(base);
     while (blen > 0 && base[blen - 1] == '/')
         blen--;
-    buf_add(&b, base, blen);
-    buf_puts(&b, "/search?q=");
+    nm_strbuf_add(&b, base, blen);
+    nm_strbuf_puts(&b, "/search?q=");
     buf_add_encoded(&b, query);
-    buf_puts(&b, "&format=json");
+    nm_strbuf_puts(&b, "&format=json");
     if (categories && *categories) {
-        buf_puts(&b, "&categories=");
+        nm_strbuf_puts(&b, "&categories=");
         buf_add_encoded(&b, categories);
     }
     if (engines && *engines) {
-        buf_puts(&b, "&engines=");
+        nm_strbuf_puts(&b, "&engines=");
         buf_add_encoded(&b, engines);
     }
-    return b.p; /* NULL on OOM */
+    if (!nm_strbuf_ok(&b)) {
+        nm_strbuf_free(&b);
+        return NULL;
+    }
+    return nm_strbuf_detach(&b);
 }
 
 /* ---------------------------------------------------------------- */
@@ -241,13 +212,13 @@ static double score_of(const NmJson *r)
  *   URL
  *   CONTENT
  */
-static void format_block(Buf *b, const NmJson *r)
+static void format_block(NmStrBuf *b, const NmJson *r)
 {
     const char *title = nm_json_str(nm_json_get(r, "title"));
     const char *url = nm_json_str(nm_json_get(r, "url"));
     const char *content = nm_json_str(nm_json_get(r, "content"));
 
-    Buf eng = { 0 };
+    NmStrBuf eng = { 0 };
     const NmJson *es = nm_json_get(r, "engines");
     if (nm_json_type(es) == NM_JSON_ARRAY) {
         for (size_t i = 0; i < nm_json_len(es); i++) {
@@ -255,14 +226,14 @@ static void format_block(Buf *b, const NmJson *r)
             if (!en || !*en)
                 continue;
             if (eng.len)
-                buf_puts(&eng, ", ");
-            buf_puts(&eng, en);
+                nm_strbuf_puts(&eng, ", ");
+            nm_strbuf_puts(&eng, en);
         }
     }
     if (!eng.len) {
         /* simplified payloads carry the singular `engine` */
         const char *en = nm_json_str(nm_json_get(r, "engine"));
-        buf_puts(&eng, en && *en ? en : "unknown");
+        nm_strbuf_puts(&eng, en && *en ? en : "unknown");
     }
 
     char sc[32];
@@ -275,51 +246,52 @@ static void format_block(Buf *b, const NmJson *r)
     /* Plain concatenation, not a fixed-scratch format: the engine list
      * comes from the instance and has no length the tool can know (the
      * same shape the transport's request line had). */
-    buf_puts(b, "Result [engine: ");
-    buf_puts(b, eng.p ? eng.p : "unknown");
-    buf_puts(b, ", score: ");
-    buf_puts(b, sc);
-    buf_puts(b, "]:\n");
-    buf_puts(b, "# ");
-    buf_puts(b, title ? title : "");
-    buf_puts(b, "\n");
-    buf_puts(b, url ? url : "");
-    buf_puts(b, "\n");
-    buf_puts(b, content ? content : "");
-    free(eng.p);
+    nm_strbuf_puts(b, "Result [engine: ");
+    nm_strbuf_puts(b, eng.p ? eng.p : "unknown");
+    nm_strbuf_puts(b, ", score: ");
+    nm_strbuf_puts(b, sc);
+    nm_strbuf_puts(b, "]:\n");
+    nm_strbuf_puts(b, "# ");
+    nm_strbuf_puts(b, title ? title : "");
+    nm_strbuf_puts(b, "\n");
+    nm_strbuf_puts(b, url ? url : "");
+    nm_strbuf_puts(b, "\n");
+    nm_strbuf_puts(b, content ? content : "");
+    nm_strbuf_free(&eng);
 }
 
 /* Join a string array's non-empty members with ", " into `b`,
  * prefixed by `label`; nothing when the array is absent/empty. */
-static void format_string_array(Buf *b, const char *label, const NmJson *arr)
+static void format_string_array(NmStrBuf *b, const char *label,
+                                const NmJson *arr)
 {
     if (nm_json_type(arr) != NM_JSON_ARRAY)
         return;
-    Buf t = { 0 };
+    NmStrBuf t = { 0 };
     for (size_t i = 0; i < nm_json_len(arr); i++) {
         const char *s = nm_json_str(nm_json_at(arr, i));
         if (!s || !*s)
             continue;
         if (t.len)
-            buf_puts(&t, ", ");
-        buf_puts(&t, s);
+            nm_strbuf_puts(&t, ", ");
+        nm_strbuf_puts(&t, s);
     }
     if (t.len) {
         if (b->len)
-            buf_puts(b, "\n\n");
-        buf_puts(b, label);
-        buf_puts(b, t.p);
+            nm_strbuf_puts(b, "\n\n");
+        nm_strbuf_puts(b, label);
+        nm_strbuf_puts(b, t.p);
     }
-    free(t.p);
+    nm_strbuf_free(&t);
 }
 
 /* SearXNG infoboxes: each entry's `infobox` (or `title`) becomes an
  * "Info: a, b" line. */
-static void format_infoboxes(Buf *b, const NmJson *ib)
+static void format_infoboxes(NmStrBuf *b, const NmJson *ib)
 {
     if (nm_json_type(ib) != NM_JSON_ARRAY)
         return;
-    Buf t = { 0 };
+    NmStrBuf t = { 0 };
     for (size_t i = 0; i < nm_json_len(ib); i++) {
         const NmJson *o = nm_json_at(ib, i);
         const char *title = nm_json_str(nm_json_get(o, "infobox"));
@@ -328,19 +300,19 @@ static void format_infoboxes(Buf *b, const NmJson *ib)
         if (!title || !*title)
             continue;
         if (t.len)
-            buf_puts(&t, ", ");
-        buf_puts(&t, title);
+            nm_strbuf_puts(&t, ", ");
+        nm_strbuf_puts(&t, title);
     }
     if (t.len) {
         if (b->len)
-            buf_puts(b, "\n\n");
-        buf_puts(b, "Info: ");
-        buf_puts(b, t.p);
+            nm_strbuf_puts(b, "\n\n");
+        nm_strbuf_puts(b, "Info: ");
+        nm_strbuf_puts(b, t.p);
     }
-    free(t.p);
+    nm_strbuf_free(&t);
 }
 
-static void normalize(const NmJson *doc, Buf *b, long max)
+static void normalize(const NmJson *doc, NmStrBuf *b, long max)
 {
     const NmJson *raw = nm_json_get(doc, "results");
     size_t n = nm_json_type(raw) == NM_JSON_ARRAY ? nm_json_len(raw) : 0;
@@ -400,7 +372,7 @@ static void normalize(const NmJson *doc, Buf *b, long max)
         }
         seen[nseen++] = url;
         if (b->len)
-            buf_puts(b, "\n\n");
+            nm_strbuf_puts(b, "\n\n");
         format_block(b, r);
     }
     free(seen);
@@ -442,7 +414,7 @@ static void ws_on_timeout(void)
 typedef struct
 {
     NmConnection *conn;
-    Buf *body;
+    NmStrBuf *body;
     double deadline;
     int sent; /* request on the wire (phase READING) */
     int failed;
@@ -487,7 +459,7 @@ static int ws_drive_step(void *vp)
             ws_mark_unreachable();
             return 0;
         }
-        if (buf_grow(d->body, 4096) != 0) {
+        if (nm_strbuf_grow(d->body, 4096) != 0) {
             ws_drive_fail(d, "web_search: out of memory");
             return 0;
         }
@@ -623,7 +595,7 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
         return nm_tool_result_error(msg);
     }
 
-    Buf body = { 0 };
+    NmStrBuf body = { 0 };
     WsDrive wd = { 0 };
     wd.conn = conn;
     wd.body = &body;
@@ -639,7 +611,7 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
     int status = resp ? resp->status : 0;
     nm_connection_close(conn);
     if (wd.failed) {
-        free(body.p);
+        nm_strbuf_free(&body);
         return wd.early;
     }
 
@@ -655,28 +627,28 @@ static NmToolResult ws_run(const char *args_json, NmToolCtx *ctx)
         else
             snprintf(msg, sizeof(msg),
                      "web_search: SearXNG returned HTTP %d", status);
-        free(body.p);
+        nm_strbuf_free(&body);
         return nm_tool_result_error(msg);
     }
     if (body.len == 0) {
-        free(body.p);
+        nm_strbuf_free(&body);
         ws_mark_unreachable();
         return nm_tool_result_error(
             "web_search: SearXNG returned an empty response");
     }
     const char *pjerr = NULL;
     NmJson *doc = nm_json_parse(body.p, body.len, &pjerr);
-    free(body.p);
+    nm_strbuf_free(&body);
     if (!doc) {
         ws_mark_unreachable();
         return nm_tool_result_error(
             "web_search: SearXNG returned malformed JSON");
     }
-    Buf out = { 0 };
+    NmStrBuf out = { 0 };
     normalize(doc, &out, max);
     nm_json_free(doc);
     NmToolResult r = nm_tool_format_result(out.p, 0);
-    free(out.p);
+    nm_strbuf_free(&out);
     return r;
 }
 

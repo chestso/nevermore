@@ -90,6 +90,7 @@ EXTRA_DIST = \
     source.h \
     spinner.h \
     sse.h \
+    strbuf.h \
     tools.h \
     tools_internal.h \
     transport.h \
@@ -166,6 +167,8 @@ nevermore_SOURCES = \
     wire_recorder.h \
     wire_recorder.c \
     sse.c \
+    strbuf.h \
+    strbuf.c \
     json.c \
     clock.c \
     size.c \
