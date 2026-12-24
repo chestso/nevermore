@@ -127,10 +127,11 @@ catalogs:
 catalogs-check:
 	@python3 "$(top_srcdir)/tools/generate-catalogs.py" --out "$(top_srcdir)" --check
 
-# The single-byte charset tables (tools/generate-charset-tables.py):
-# charset.c's byte-to-Unicode maps, resolved from the Unicode mapping data
-# and written to src/charset_singlebyte.h. Like the catalogs, a
-# RELEASE-time step — never run by `make` or `make check`.
+# The charset tables (tools/generate-charset-tables.py): charset.c's
+# byte-to-Unicode maps (the single-byte encodings and the Shift_JIS pair
+# table), resolved from the Unicode mapping data and written to
+# src/charset_tables.h. Like the catalogs, a RELEASE-time step — never run
+# by `make` or `make check`.
 .PHONY: charset-tables
 charset-tables:
 	@python3 "$(top_srcdir)/tools/generate-charset-tables.py" --out "$(top_srcdir)"

@@ -276,11 +276,13 @@ static void test_charset_label_aliases(void)
     ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
     free(s);
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
-    ASSERT_EQ(nm_charset_supported("SJIS"), 0);
-    ASSERT_EQ(nm_charset_supported("SHIFT-JIS"), 0);
-    ASSERT_EQ(nm_charset_supported("MS932"), 0);
-    ASSERT_EQ(nm_charset_supported("cp932"), 0);
     ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
+
+    /* The Shift_JIS spellings all reach the one shift_jis decoder. */
+    ASSERT_EQ(nm_charset_supported("SJIS"), 1);
+    ASSERT_EQ(nm_charset_supported("SHIFT-JIS"), 1);
+    ASSERT_EQ(nm_charset_supported("MS932"), 1);
+    ASSERT_EQ(nm_charset_supported("cp932"), 1);
 
     /* Supported aliases answer yes — including the single-byte
      * spellings that resolve onto a generated table. */
@@ -386,6 +388,52 @@ static void test_charset_decode_singlebyte_tables(void)
     free(s);
 }
 
+/* Shift_JIS: the pair table, half-width katakana as its own single
+ * bytes, and the error shapes (0xA0/0xFD, a trail-less lead, an invalid
+ * trail that leads the next character). */
+static void test_charset_decode_shift_jis(void)
+{
+    /* あ (0x82 0xA0) and い (0x82 0xA2). */
+    char *s = dec("\x82\xA0\x82\xA2", 4, "shift_jis");
+    ASSERT_STR_EQ(s, "\xE3\x81\x82\xE3\x81\x84");
+    free(s);
+
+    /* ア (katakana A), Ａ (fullwidth A), ≒. */
+    s = dec("\x83\x41\x82\x60\x87\x90", 6, "cp932");
+    ASSERT_STR_EQ(s, "\xE3\x82\xA2\xEF\xBC\xA1\xE2\x89\x92");
+    free(s);
+
+    /* Half-width katakana is single-byte: ｱ (0xB1) is U+FF71. */
+    s = dec("\xB1\xB2", 2, "shift_jis");
+    ASSERT_STR_EQ(s, "\xEF\xBD\xB1\xEF\xBD\xB2");
+    free(s);
+
+    /* ASCII rides through, and 0x80 is U+0080 (the WHATWG rule). */
+    s = dec("hi\x80", 3, "MS932");
+    ASSERT_STR_EQ(s, "hi\xC2\x80");
+    free(s);
+
+    /* Bytes that start nothing: 0xA0 and 0xFD..0xFF. */
+    s = dec("\xA0\xFD\xFF", 3, "shift_jis");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    free(s);
+
+    /* Lead at EOF, and a lead whose next byte is not a trail (0x20 is
+     * neither 0x40..0x7E nor 0x80..0xFC): the non-trail is the next
+     * character, not swallowed. */
+    s = dec("\x82", 1, "shift_jis");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+    s = dec("\x82 ", 2, "shift_jis");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD ");
+    free(s);
+
+    /* An unmapped pair inside the valid space is U+FFFD. */
+    s = dec("\x81\x7F", 2, "shift_jis");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\x7F");
+    free(s);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -414,8 +462,9 @@ static void test_charset_supported(void)
     ASSERT_EQ(nm_charset_supported("windows-1250"), 1);
     ASSERT_EQ(nm_charset_supported("windows-1251"), 1);
     ASSERT_EQ(nm_charset_supported("windows-1254"), 1);
+    /* Shift_JIS has its own pair table. */
+    ASSERT_EQ(nm_charset_supported("shift_jis"), 1);
     /* Everything else is UTF-8-sanitized, not decoded. */
-    ASSERT_EQ(nm_charset_supported("shift_jis"), 0);
     ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
     ASSERT_EQ(nm_charset_supported("gbk"), 0);
     ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
@@ -434,5 +483,6 @@ int main(void)
     RUN_TEST(test_charset_supported);
     RUN_TEST(test_charset_label_aliases);
     RUN_TEST(test_charset_decode_singlebyte_tables);
+    RUN_TEST(test_charset_decode_shift_jis);
     TEST_SUMMARY();
 }

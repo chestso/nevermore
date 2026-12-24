@@ -549,34 +549,34 @@ static void test_web_fetch_charset_decode(void)
     }
 }
 
-/* An unsupported charset declaration (Shift_JIS here: the decoder
- * speaks UTF-8/16, windows-1252 and ASCII only) is named in a note
- * ABOVE the untrusted-content notice instead of silently UTF-8-sanitizing
- * the body into mojibake. A body that is already ASCII, or a supported
- * label, earns no note. */
+/* An unsupported charset declaration (EUC-JP here: the decoder speaks
+ * UTF-8/16, Shift_JIS, windows-1252 and the single-byte tables)
+ * is named in a note ABOVE the untrusted-content notice instead of
+ * silently UTF-8-sanitizing the body into mojibake. A body that is
+ * already ASCII, or a supported label, earns no note. */
 static void test_web_fetch_unsupported_charset_note(void)
 {
     char resp[1024];
-    /* Shift_JIS meta + the two Shift_JIS bytes for "あ" (0x82 0xA0). */
-    static const char sjis_body[] =
+    /* EUC-JP meta + the two EUC-JP bytes for "あ" (0xA4 0xA2). */
+    static const char eucjp_body[] =
         "<html><head><meta http-equiv=\"content-type\" "
-        "content=\"text/html;charset=Shift_JIS\"></head>"
-        "<body><p>\x82\xA0</p></body></html>";
-    set_reply(resp, sizeof(resp), 200, "OK", "text/html", sjis_body);
+        "content=\"text/html;charset=EUC-JP\"></head>"
+        "<body><p>\xA4\xA2</p></body></html>";
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", eucjp_body);
     const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
     NmTsServer *s = wf_start(rs, 1);
     ASSERT_NOT_NULL(s);
     char base[64];
     base_for(nm_ts_port(s), base, sizeof(base));
     char args[160];
-    snprintf(args, sizeof(args), "{\"url\":\"%s/sjis\"}", base);
+    snprintf(args, sizeof(args), "{\"url\":\"%s/eucjp\"}", base);
 
     NmToolset *ts = nm_toolset_new_defaults();
     NmToolResult r = wf_drive(s, ts, args);
     ASSERT_EQ(r.status, NM_TOOL_OK);
     /* The output: status line, Output:, the note, then the notice. */
     const char *out = strstr(r.output, "Output:\nNote: the page declares "
-                                       "charset shift_jis, which is not "
+                                       "charset euc-jp, which is not "
                                        "supported; decoded as UTF-8");
     ASSERT_NOT_NULL(out);
     const char *note = out + strlen("Output:\n");
@@ -591,7 +591,7 @@ static void test_web_fetch_unsupported_charset_note(void)
     nm_ts_stop(s);
 
     /* Same label, pure ASCII body: nothing was lost, so no note. */
-    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=shift_jis",
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html; charset=euc-jp",
               "<p>ascii only</p>");
     const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
     NmTsServer *s2 = wf_start(rs2, 1);
@@ -628,7 +628,7 @@ static void test_web_fetch_unsupported_charset_note(void)
 
     /* Unsupported label with an EMPTY body: the empty product marker,
      * never a note with nothing under it. */
-    set_reply(resp, sizeof(resp), 204, "No Content", "text/html; charset=shift_jis",
+    set_reply(resp, sizeof(resp), 204, "No Content", "text/html; charset=euc-jp",
               "");
     const NmTsRound rs4[] = { { .reply = resp, .close_after_reply = 1 } };
     NmTsServer *s4 = wf_start(rs4, 1);
@@ -643,6 +643,34 @@ static void test_web_fetch_unsupported_charset_note(void)
     nm_tool_result_free(&r4);
     nm_toolset_free(ts4);
     nm_ts_stop(s4);
+}
+
+/* Shift_JIS is decoded, not just announced: the same page shape that
+ * used to come back as U+FFFD mojibake now reads あ, with no note. */
+static void test_web_fetch_shift_jis_decodes(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html",
+              "<html><head><meta http-equiv=\"content-type\" "
+              "content=\"text/html;charset=Shift_JIS\"></head>"
+              "<body><p>\x82\xA0</p></body></html>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/sjis\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "\xE3\x81\x82")); /* あ */
+    ASSERT_NULL(strstr(r.output, "Note: the page declares"));
+    ASSERT_NULL(strstr(r.output, "\xEF\xBF\xBD"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
 }
 
 /* An XML body's charset can come from its own declaration when the HTTP
@@ -1339,6 +1367,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
     RUN_TEST(test_web_fetch_charset_decode);
     RUN_TEST(test_web_fetch_unsupported_charset_note);
+    RUN_TEST(test_web_fetch_shift_jis_decodes);
     RUN_TEST(test_web_fetch_xml_declaration_charset);
     RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_missing_content_type);

@@ -47,7 +47,7 @@ EXTRA_DIST = \
     addr_policy.h \
     args.h \
     charset.h \
-    charset_singlebyte.h \
+    charset_tables.h \
     agent.h \
     banner.h \
     chat_app.h \

@@ -2,8 +2,9 @@
 """generate-charset-tables.py - the single-byte charset tables.
 
 WHAT IT IS
-    src/charset_singlebyte.h holds the byte-to-Unicode maps every
-    single-byte encoding in charset.c decodes. The tables are RESOLVED
+    src/charset_tables.h holds the byte-to-Unicode maps every
+    single-byte encoding in charset.c decodes, plus the Shift_JIS pair
+    table. The tables are RESOLVED
     from Python's codec tables (the Unicode mapping data shipped with the
     interpreter), never hand-written; regenerate with `make charset-tables`
     - a release-time step that `make` and `make check` never run, like the
@@ -62,24 +63,60 @@ def table_for(label, codec):
     return out
 
 
+# Shift_JIS pair space: leads 0x81..0x9F and 0xE0..0xFC (60), 188 trails
+# each (0x40..0x7E, 0x80..0xFC) -> 11280 pointers, the WHATWG layout.
+SJIS_LEADS = list(range(0x81, 0xA0)) + list(range(0xE0, 0xFD))
+SJIS_TRAILS = list(range(0x40, 0x7F)) + list(range(0x80, 0xFD))
+SJIS_POINTERS = len(SJIS_LEADS) * len(SJIS_TRAILS)
+
+
+def shift_jis_table():
+    """The 11280 double-byte codepoints (0 = unmapped).
+
+    The mapping is Windows-932 (Python's cp932 codec): the superset of
+    JIS X 0208 that browsers' Shift_JIS decoder reads (NEC and IBM
+    extensions included). Single bytes — ASCII, 0x80, the half-width
+    katakana range and the error bytes — are the decoder's own business
+    and never looked up here."""
+    t = [0] * SJIS_POINTERS
+    for lead in SJIS_LEADS:
+        row = (lead - 0x81) if lead < 0xA0 else (lead - 0xC1)
+        for trail in SJIS_TRAILS:
+            ptr = row * 188 + (trail - (0x40 if trail < 0x7F else 0x41))
+            try:
+                s = bytes([lead, trail]).decode("cp932")
+            except UnicodeDecodeError:
+                continue
+            if len(s) != 1:
+                continue
+            cp = ord(s)
+            if 0 < cp <= 0xFFFF and ptr < SJIS_POINTERS:
+                t[ptr] = cp
+    return t
+
+
 def header_text():
     out = [
-        "/* charset_singlebyte.h - GENERATED single-byte charset tables.",
+        "/* charset_tables.h - GENERATED charset tables.",
         " *",
         " * Produced by tools/generate-charset-tables.py; regenerate with",
         " * `make charset-tables` (a release-time step, never run by `make` or",
         " * `make check`). Do not edit by hand.",
         " *",
-        " * Each table maps bytes 0x80..0xFF to Unicode; 0x00..0x7F is ASCII and",
-        " * never looked up. The data is the Unicode mapping data shipped with",
-        " * Python's codecs; an undefined slot (windows-1250's 0x81, say) maps",
-        " * to its C1 codepoint, the HTML decoding's direct-index behavior.",
-        " * `iso-8859-1` has no table of its own: the HTML standard decodes it",
-        " * as windows-1252, which is that table.",
+        " * Every single-byte table maps bytes 0x80..0xFF to Unicode; 0x00..0x7F",
+        " * is ASCII and never looked up. The data is the Unicode mapping data",
+        " * shipped with Python's codecs; an undefined slot (windows-1250's",
+        " * 0x81, say) maps to its C1 codepoint, the HTML decoding's",
+        " * direct-index behavior. `iso-8859-1` has no table of its own: the",
+        " * HTML standard decodes it as windows-1252, which is that table.",
+        " *",
+        " * nm_shiftjis_table is the double-byte space (WHATWG layout: leads",
+        " * 0x81..0x9F and 0xE0..0xFC, 188 trails each, 11280 pointers; 0 =",
+        " * unmapped), resolved from the Windows-932 mapping (cp932).",
         " */",
         "",
-        "#ifndef NM_CHARSET_SINGLEBYTE_H",
-        "#define NM_CHARSET_SINGLEBYTE_H",
+        "#ifndef NM_CHARSET_TABLES_H",
+        "#define NM_CHARSET_TABLES_H",
         "",
         "typedef struct",
         "{",
@@ -100,7 +137,20 @@ def header_text():
     out.append("    /* clang-format on */")
     out.append("};")
     out.append("")
-    out.append("#endif /* NM_CHARSET_SINGLEBYTE_H */")
+    out.append("#define NM_SHIFTJIS_POINTERS %d" % SJIS_POINTERS)
+    out.append("")
+    out.append(
+        "static const unsigned short nm_shiftjis_table[NM_SHIFTJIS_POINTERS] = {"
+    )
+    out.append("    /* clang-format off */")
+    sjs = shift_jis_table()
+    for i in range(0, SJIS_POINTERS, 8):
+        row = ", ".join("0x%04X" % cp for cp in sjs[i : i + 8])
+        out.append("    %s," % row)
+    out.append("    /* clang-format on */")
+    out.append("};")
+    out.append("")
+    out.append("#endif /* NM_CHARSET_TABLES_H */")
     out.append("")
     return "\n".join(out)
 
@@ -113,7 +163,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="compare, do not write")
     args = ap.parse_args()
 
-    path = os.path.join(os.path.abspath(args.out), "src", "charset_singlebyte.h")
+    path = os.path.join(os.path.abspath(args.out), "src", "charset_tables.h")
     text = header_text()
     current = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
     if args.check:

@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "charset_singlebyte.h" /* the generated single-byte maps */
+#include "charset_tables.h" /* the generated charset maps */
 
 #define LABEL_MAX 32
 #define SNIFF_MAX 1024
@@ -416,6 +416,56 @@ static void decode_singlebyte(const unsigned short map[128], const char *src,
     }
 }
 
+/* Shift_JIS (the WHATWG single algorithm, with the Windows-932 pair
+ * table): ASCII and 0x80 are themselves, 0xA1..0xDF are half-width
+ * katakana, a lead byte (0x81..0x9F, 0xE0..0xFC) plus a trail
+ * (0x40..0x7E, 0x80..0xFC) indexes the pair table, and a byte that
+ * starts nothing (0xA0, 0xFD..0xFF, a trail-less lead, an unmapped pair)
+ * is U+FFFD. A trail that is not a trail byte is handed back to the
+ * loop as the next character's lead, never swallowed. */
+static void decode_shift_jis(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i++];
+        if (c < 0x80) {
+            put_byte(out, (char)c);
+            continue;
+        }
+        if (c == 0x80) {
+            put_utf8(out, 0x80);
+            continue;
+        }
+        if (c >= 0xA1 && c <= 0xDF) {
+            put_utf8(out, 0xFF61u + (unsigned long)(c - 0xA1));
+            continue;
+        }
+        if (!((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC))) {
+            put_replacement(out);
+            continue;
+        }
+        if (i >= len) {
+            put_replacement(out); /* lead with no trail at EOF */
+            break;
+        }
+        unsigned char t = (unsigned char)src[i];
+        if (!((t >= 0x40 && t <= 0x7E) || (t >= 0x80 && t <= 0xFC))) {
+            put_replacement(out);
+            continue; /* the byte was not a trail: it leads the next one */
+        }
+        i++;
+        int row = (c < 0xA0) ? (c - 0x81) : (c - 0xC1);
+        int ptr = row * 188 + (t - (t < 0x7F ? 0x40 : 0x41));
+        unsigned long cp =
+            (ptr >= 0 && ptr < NM_SHIFTJIS_POINTERS) ? nm_shiftjis_table[ptr]
+                                                     : 0;
+        if (cp)
+            put_utf8(out, cp);
+        else
+            put_replacement(out);
+    }
+}
+
 static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
 {
     size_t i = 0;
@@ -575,7 +625,8 @@ static int canonical_supported(const char *lab)
 {
     return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf-16") == 0 ||
            strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
-           strcmp(lab, "us-ascii") == 0 || singlebyte_map(lab) != NULL;
+           strcmp(lab, "us-ascii") == 0 || strcmp(lab, "shift_jis") == 0 ||
+           singlebyte_map(lab) != NULL;
 }
 
 int nm_charset_supported(const char *label)
@@ -610,6 +661,8 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
         decode_utf16(src, len, 1, out);
     } else if (strcmp(lab, "us-ascii") == 0) {
         decode_ascii(src, len, out);
+    } else if (strcmp(lab, "shift_jis") == 0) {
+        decode_shift_jis(src, len, out);
     } else if (singlebyte_map(lab)) {
         decode_singlebyte(singlebyte_map(lab), src, len, out);
     } else {
