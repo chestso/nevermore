@@ -1357,6 +1357,7 @@ static void test_web_fetch_offset_landmark_paging(void)
     }
     ASSERT_EQ(jl, el);
     ASSERT_TRUE(strcmp(joined, expected) == 0);
+    free(expected);
     nm_ts_stop(s);
 }
 
