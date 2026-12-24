@@ -215,6 +215,14 @@ static void test_web_fetch_args_validation(void)
                            NULL);
     ASSERT_EQ(r.status, NM_TOOL_ERR);
     ASSERT_NOT_NULL(strstr(r.output, "invalid URL"));
+    ASSERT_NULL(strstr(r.output, "http:// or https://"));
+    nm_tool_result_free(&r);
+
+    r = nm_toolset_execute(ts, "web_fetch", "{\"url\":\"example.com\"}",
+                           NULL);
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "invalid URL"));
+    ASSERT_NOT_NULL(strstr(r.output, "http:// or https://"));
     nm_tool_result_free(&r);
 
     r = nm_toolset_execute(ts, "web_fetch", "{\"url\":\"http://x/a b\"}",

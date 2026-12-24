@@ -168,7 +168,13 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     NmHttpGetResult res = { 0 };
     if (nm_url_resolve(NULL, url, &cur) != 0) {
         char msg[256];
-        snprintf(msg, sizeof(msg), "web_fetch: invalid URL: %.160s", url);
+        if (strstr(url, "://"))
+            snprintf(msg, sizeof(msg), "web_fetch: invalid URL: %.160s", url);
+        else
+            snprintf(msg, sizeof(msg),
+                     "web_fetch: invalid URL: %.160s (use an absolute "
+                     "http:// or https:// URL)",
+                     url);
         nm_json_free(args);
         return wf_cleanup_error(&cur, &next, &res, msg);
     }
