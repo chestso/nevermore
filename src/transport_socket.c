@@ -30,7 +30,8 @@
 
 #include "inflate.h" /* the decoder the head's verdict arms */
 
-#include "addr_cache.h" /* the name service's answers, remembered */
+#include "addr_cache.h"  /* the name service's answers, remembered */
+#include "addr_policy.h" /* the connect policy's address predicate */
 
 /* The transport-side ceiling on TOTAL decoded output of one exchange: the
  * decompression-bomb backstop for a gzip body. Production callers keep
@@ -413,6 +414,43 @@ int nm_socket_resolve_addrs(NmConnection *conn, const char *host, int port)
         nm_addr_cache_put(host, port, list, list_lens, n_list);
     }
 
+    /* The connect policy filters the resolved list per connection (the
+     * cache keeps the resolver's full answer, so a public address and a
+     * private one for the same name cannot drift apart across dials).
+     * Drop non-public addresses; a host with none left fails with the
+     * named reason, and mixed answers keep only the public ones. */
+    if (conn->connect_policy & NM_CONNECT_POLICY_PUBLIC_ONLY) {
+        int kept = 0;
+        for (int i = 0; i < n_list; i++) {
+            const struct sockaddr_storage *a = &list[i];
+            int public = 0;
+            if (a->ss_family == AF_INET) {
+                const struct sockaddr_in *sin =
+                    (const struct sockaddr_in *)a;
+                unsigned char b[4];
+                memcpy(b, &sin->sin_addr.s_addr, sizeof(b));
+                public = nm_addr_is_public(4, b);
+            } else if (a->ss_family == AF_INET6) {
+                const struct sockaddr_in6 *sin6 =
+                    (const struct sockaddr_in6 *)a;
+                public = nm_addr_is_public(6, sin6->sin6_addr.s6_addr);
+            }
+            if (!public)
+                continue;
+            if (kept != i) {
+                list[kept] = list[i];
+                list_lens[kept] = list_lens[i];
+            }
+            kept++;
+        }
+        if (kept == 0) {
+            conn_set_err_detail(conn, "non-public address refused for %s",
+                                host);
+            return -1;
+        }
+        n_list = kept;
+    }
+
     /* Two passes over the resolver's order: the kept addresses first
      * (pass 0), the latched family's addresses as the fallback tail
      * (pass 1). The cap bounds the whole walk, so a name that resolves
@@ -762,7 +800,7 @@ static int begin_dial(NmConnection *conn)
  * can move on when one address is black-holed (the bounded walk —
  * see nm_connect_async's contract in transport.h). */
 NmConnection *nm_socket_connect_async(const char *host, int port,
-                                      NmConnectInfo *info)
+                                      unsigned policy, NmConnectInfo *info)
 {
     if (info) {
         info->status = NM_TRANSPORT_OK;
@@ -794,6 +832,7 @@ NmConnection *nm_socket_connect_async(const char *host, int port,
         }
         return NULL;
     }
+    conn->connect_policy = policy;
     if (begin_dial(conn) != 0) {
         if (info) {
             info->status = NM_TRANSPORT_ERR_SOCKET;

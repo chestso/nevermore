@@ -450,15 +450,16 @@ static int tls_backend_guard(NmTransportMode mode, NmConnectInfo *info)
     return 1;
 }
 
-NmConnection *nm_connect_async(const char *host, int port,
-                               NmTransportMode mode, NmConnectInfo *info)
+NmConnection *nm_connect_async_policy(const char *host, int port,
+                                      NmTransportMode mode, unsigned policy,
+                                      NmConnectInfo *info)
 {
     if (tls_backend_guard(mode, info))
         return NULL;
     /* The TLS handshake is a PHASE of the step machine (one attempt
      * per step, the direction the backend asks for): the connect walk
      * and the handshake both stay off the UI thread here. */
-    NmConnection *conn = nm_socket_connect_async(host, port, info);
+    NmConnection *conn = nm_socket_connect_async(host, port, policy, info);
     if (!conn) {
         nm_wire_tap_error(NULL, "connect", info ? info->detail : "");
         return NULL;
@@ -468,6 +469,12 @@ NmConnection *nm_connect_async(const char *host, int port,
         /* tls_ctx is created by nm_connection_step on completion. */
     }
     return conn;
+}
+
+NmConnection *nm_connect_async(const char *host, int port,
+                               NmTransportMode mode, NmConnectInfo *info)
+{
+    return nm_connect_async_policy(host, port, mode, 0, info);
 }
 
 const char *nm_connection_last_error(const NmConnection *conn)

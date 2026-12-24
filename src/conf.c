@@ -182,6 +182,8 @@ static const struct
       NM_STR(NM_WEBFETCH_DEFAULT_TIMEOUT_MS),
       "the web_fetch request's ceiling",
       "milliseconds (whole number >= 1)" },
+    { NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE, "NEVERMORE_WEB_FETCH_ALLOW_PRIVATE",
+      "off", "let web_fetch reach non-public addresses", "on|off" },
 };
 
 #define NM_CFG_NKEYS ((int)(sizeof(KEYS) / sizeof(KEYS[0])))
@@ -1177,6 +1179,7 @@ static int normalize_value(const char *key, const char *raw, char *out,
                strcmp(out, "off") != 0;
     } else if (strcmp(key, NM_CFG_KEY_FAMILY_SKIP) == 0 ||
                strcmp(key, NM_CFG_KEY_SEARXNG_ENABLED) == 0 ||
+               strcmp(key, NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE) == 0 ||
                strcmp(key, NM_CFG_KEY_MENTIONS) == 0 ||
                strcmp(key, NM_CFG_KEY_SHELL_MODE) == 0 ||
                strcmp(key, NM_CFG_KEY_SERVED_NOTICE) == 0 ||

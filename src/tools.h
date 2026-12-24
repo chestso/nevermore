@@ -347,6 +347,10 @@ int nm_tool_web_search_timeout_ms(void);
  * when the key is unset or no store is installed. */
 int nm_tool_web_fetch_timeout_ms(void);
 
+/* Whether web_fetch may dial non-public addresses, resolved from the
+ * store's `web_fetch_allow_private` key (default 0; no store = 0). */
+int nm_tool_web_fetch_allow_private(void);
+
 /* ---------------------------------------------------------------- */
 /* run_command inactivity budget (process-global, like the above)    */
 /* ---------------------------------------------------------------- */

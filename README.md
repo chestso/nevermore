@@ -318,6 +318,9 @@ variable says so with an `_MS` suffix.
 - `searxng_timeout` (default 10000 ms): per-query budget
 - `web_fetch_timeout` (default 30000 ms): total deadline for one
   `web_fetch` request, redirect hops included
+- `web_fetch_allow_private` (default off): let `web_fetch` connect to
+  loopback, LAN, link-local or other non-public addresses; off refuses them on
+  every redirect hop (`web_search` and the providers are unaffected)
 - `reasoning_echo`, `signature_echo` (default `all`): what reasoning data is
   sent back to the provider: `off`, `tools` or `all` (see below)
 - `login_shell` (default off): let `exec_command` run a login shell that sources

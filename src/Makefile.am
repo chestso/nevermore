@@ -44,6 +44,7 @@ bin_PROGRAMS = nevermore
 # Internal headers (no separate public include/ — CLI app, no library).
 EXTRA_DIST = \
     addr_cache.h \
+    addr_policy.h \
     args.h \
     charset.h \
     agent.h \
@@ -165,6 +166,7 @@ nevermore_SOURCES = \
     transport.c \
     connection_layout.h \
     transport_socket.c \
+    addr_policy.c \
     inflate.h \
     inflate.c \
     addr_cache.h \

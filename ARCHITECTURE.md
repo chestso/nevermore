@@ -479,6 +479,13 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   the blank line always fit it. Past the cap is a named `response head exceeds
   65536 bytes` protocol error, not a generic malformed-head verdict — CSP-heavy
   sites (GitHub, Wikipedia) routinely exceed the old fixed 4 KiB scratch.
+- **Connect policy is a per-connection address filter.** `nm_connect_async`
+  is the unrestricted wrapper; `nm_connect_async_policy` carries the
+  `NM_CONNECT_POLICY_*` bits, and `PUBLIC_ONLY` drops non-public addresses
+  (`addr_policy.c`) from the resolved list before the walk (the cache keeps the
+  resolver's full answer — the filter runs per connection, so a cached private
+  address cannot bypass it; mixed answers keep only the public ones). Policy 0
+  everywhere local endpoints are deliberate.
 - **Connect is a bounded address walk** in the step machine. Addresses are
   dialled one at a time and a black-holed
   one (the v6-first address on a v4-only network) is abandoned after
@@ -988,7 +995,13 @@ the ledger answers. It lives and dies with the agent.
   iso-8859-1 (HTML C1 mapping) and US-ASCII are decoded, malformed bytes
   become U+FFFD, and unknown labels are UTF-8-sanitized. There is no
   reachability latch: a dead host is a fact about that URL, not the tool's
-  health.
+  health. The connect is public-only by default: the transport's per-connection
+  `NM_CONNECT_POLICY_PUBLIC_ONLY` filters the resolved address list
+  (`addr_policy.h`) and the tool passes it on every redirect hop, so loopback,
+  LAN, link-local/cloud-metadata and other non-public ranges are refused with
+  `non-public address refused for <host>`; `web_fetch_allow_private = on`
+  lifts it (the canned loopback tests opt in). `web_search` and the providers
+  pass no policy — their local endpoints stay reachable.
 - **Worker processes are the one tool shape.** A worker-backed tool (every
   thing except the job family) spawns the hidden `nevermore __tool` filter: the
   parent stages the request (tool name, raw args, a context snapshot) in an

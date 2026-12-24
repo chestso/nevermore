@@ -139,7 +139,8 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
     NmConnectInfo ci;
     ci.status = NM_TRANSPORT_OK;
     ci.detail[0] = '\0';
-    NmConnection *conn = nm_connect_async(host, port, mode, &ci);
+    NmConnection *conn = nm_connect_async_policy(host, port, mode,
+                                                 opts->connect_policy, &ci);
     if (!conn) {
         snprintf(res->detail, sizeof(res->detail), "%s",
                  ci.detail[0] ? ci.detail : "connect failed");

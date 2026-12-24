@@ -234,6 +234,13 @@ extern "C" {
  * response head and body — and the tool resolves it at the point of
  * use. Env spelling: NEVERMORE_WEB_FETCH_TIMEOUT_MS. */
 #define NM_CFG_KEY_WEB_FETCH_TIMEOUT "web_fetch_timeout"
+/* Whether the web_fetch tool may connect to non-public addresses
+ * (loopback, RFC1918, link-local/cloud metadata, CGNAT, multicast and
+ * the other special-purpose ranges), a bool (default off). Off keeps
+ * the tool public-only on every redirect hop; on restores unrestricted
+ * dialing for local testing. Env spelling:
+ * NEVERMORE_WEB_FETCH_ALLOW_PRIVATE. */
+#define NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE "web_fetch_allow_private"
 /* run_command's inactivity budget, in ms: a child that produces no
  * output for this long is stopped (group-kill) and its partial output
  * returned, so a wedged command cannot hold the turn — Ctrl+C is the

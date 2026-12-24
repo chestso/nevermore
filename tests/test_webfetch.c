@@ -45,6 +45,17 @@ static void wf_clear_timeout(void)
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_WEB_FETCH_TIMEOUT);
 }
 
+static void wf_set_allow_private(int on)
+{
+    nm_config_runtime_set(g_cfg, NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE,
+                          on ? "on" : "off");
+}
+
+static void wf_clear_allow_private(void)
+{
+    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE);
+}
+
 static char *base_for(int port, char *buf, size_t cap)
 {
     snprintf(buf, cap, "http://127.0.0.1:%d", port);
@@ -153,6 +164,42 @@ static void test_web_fetch_timeout_resolves_from_store(void)
     wf_clear_timeout();
     ASSERT_EQ(nm_tool_web_fetch_timeout_ms(),
               NM_WEBFETCH_DEFAULT_TIMEOUT_MS);
+}
+
+static void test_web_fetch_allow_private_resolves_from_store(void)
+{
+    wf_clear_allow_private();
+    int off = nm_tool_web_fetch_allow_private();
+    wf_set_allow_private(1);
+    int on = nm_tool_web_fetch_allow_private();
+    ASSERT_EQ(off, 0);
+    ASSERT_EQ(on, 1);
+}
+
+static void test_web_fetch_refuses_loopback_by_default(void)
+{
+    char resp[512];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", "should not run");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/local\"}", base);
+
+    wf_set_allow_private(0);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_set_allow_private(1);
+    int requests = nm_ts_requests(s);
+
+    ASSERT_EQ(r.status, NM_TOOL_ERR);
+    ASSERT_NOT_NULL(strstr(r.output, "non-public address refused"));
+    ASSERT_EQ(requests, 0);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
 }
 
 static void test_web_fetch_args_validation(void)
@@ -901,10 +948,15 @@ int main(int argc, char **argv)
     }
     nm_config_set_store(g_cfg);
     test_net_pin_keepalive_off(g_cfg);
+    /* The canned servers are loopback: opt in for the existing cases;
+     * the guard's own tests turn the key off and restore it. */
+    wf_set_allow_private(1);
 
     RUN_TEST(test_keepalive_pin_is_set);
     RUN_TEST(test_web_fetch_schema_and_render);
     RUN_TEST(test_web_fetch_timeout_resolves_from_store);
+    RUN_TEST(test_web_fetch_allow_private_resolves_from_store);
+    RUN_TEST(test_web_fetch_refuses_loopback_by_default);
     RUN_TEST(test_web_fetch_args_validation);
     RUN_TEST(test_web_fetch_html_happy_path);
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);

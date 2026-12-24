@@ -352,6 +352,22 @@ NmConnPhase nm_connection_phase(const NmConnection *conn);
 NmConnection *nm_connect_async(const char *host, int port,
                                NmTransportMode mode, NmConnectInfo *info);
 
+/* Per-connection connect policy bits for nm_connect_async_policy:
+ * PUBLIC_ONLY filters every resolved address (including cached ones)
+ * through addr_policy.h before the walk considers it; non-public
+ * addresses are dropped, and a host with none left fails with a named
+ * "non-public address refused" detail. Mixed public/private answers
+ * keep only the public ones. Policy 0 (nm_connect_async) is
+ * unrestricted — providers, web_search's loopback SearXNG and the
+ * canned test servers rely on local addresses. */
+#define NM_CONNECT_POLICY_PUBLIC_ONLY 0x1u
+
+/* nm_connect_async with a connect policy; the same lifecycle and step
+ * contract. */
+NmConnection *nm_connect_async_policy(const char *host, int port,
+                                      NmTransportMode mode, unsigned policy,
+                                      NmConnectInfo *info);
+
 /* One non-blocking pump over the connection's phase machine:
  *
  *   CONNECTING: finish connect() when writable — writable means

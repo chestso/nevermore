@@ -48,6 +48,10 @@ typedef struct NmHttpGetOpts
     size_t body_max;
     /* Total deadline for this exchange, in ms (> 0). */
     int timeout_ms;
+    /* Transport connect policy bits (NM_CONNECT_POLICY_* in transport.h);
+     * 0 = unrestricted. Applied on every redirect hop because the redirect
+     * loop reuses these opts. */
+    unsigned connect_policy;
 } NmHttpGetOpts;
 
 typedef struct NmHttpGetResult

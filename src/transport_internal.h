@@ -29,7 +29,7 @@ struct NmConnection;
 
 /* transport_socket.c */
 NmConnection *nm_socket_connect_async(const char *host, int port,
-                                      NmConnectInfo *info);
+                                      unsigned policy, NmConnectInfo *info);
 int nm_socket_connect_probe(NmConnection *conn);
 NmTransportStatus nm_socket_request_queue(NmConnection *conn,
                                           const char *method, const char *path,

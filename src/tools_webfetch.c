@@ -74,6 +74,14 @@ int nm_tool_web_fetch_timeout_ms(void)
              : NM_WEBFETCH_DEFAULT_TIMEOUT_MS;
 }
 
+int nm_tool_web_fetch_allow_private(void)
+{
+    NmConfig *c = nm_config_store();
+    return c ? nm_config_resolve_bool(c, NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE,
+                                      0)
+             : 0;
+}
+
 /* ---------------------------------------------------------------- */
 /* Content-type classification                                       */
 /* ---------------------------------------------------------------- */
@@ -167,6 +175,9 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     nm_json_free(args);
 
     int timeout_ms = nm_tool_web_fetch_timeout_ms();
+    unsigned connect_policy = nm_tool_web_fetch_allow_private()
+                                  ? 0
+                                  : NM_CONNECT_POLICY_PUBLIC_ONLY;
     double deadline = nm_monotonic_seconds() + (double)timeout_ms / 1000.0;
     NmRequestHeader headers[2] = {
         { .name = "User-Agent", .value = NM_USER_AGENT },
@@ -188,6 +199,7 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
             .n_headers = 2,
             .body_max = NM_WEBFETCH_BODY_MAX,
             .timeout_ms = rem,
+            .connect_policy = connect_policy,
         };
         NmHttpGetStatus hs = nm_httpget_run(cur.p, &opts, &res);
         if (hs == NM_HTTPGET_BAD_URL) {

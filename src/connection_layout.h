@@ -106,16 +106,19 @@ struct NmConnection
      * second failure is final) and by the first response byte
      * landing. */
     int redial_ok;
-    int port;           /* connect port (the failure detail's target) */
-    char host[256];     /* Host header source, set at connect */
-    char tls_host[256]; /* bare hostname (no port): TLS SNI + cert
-                            verification target. host above carries
-                            host:port for the Host header; the async
-                            handshake path must NOT feed the ported
-                            value to the TLS backend (SNI/cert name
-                            mismatch = handshake failure). */
-    int body_started;   /* response head fully parsed */
-    int phase;          /* NM_CONN_* — see the enum above */
+    int port;                /* connect port (the failure detail's target) */
+    unsigned connect_policy; /* NM_CONNECT_POLICY_* bits: resolved addresses
+                              * are filtered per connection before the
+                              * walk (address cache stays unfiltered) */
+    char host[256];          /* Host header source, set at connect */
+    char tls_host[256];      /* bare hostname (no port): TLS SNI + cert
+                                 verification target. host above carries
+                                 host:port for the Host header; the async
+                                 handshake path must NOT feed the ported
+                                 value to the TLS backend (SNI/cert name
+                                 mismatch = handshake failure). */
+    int body_started;        /* response head fully parsed */
+    int phase;               /* NM_CONN_* — see the enum above */
 
     /* Connect walk (the bounded address walk, see nm_socket_connect in
      * transport_socket.c). A hostname resolves to a list; the connect
