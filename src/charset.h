@@ -6,13 +6,14 @@
  *
  * Precedence for a body: a UTF-8/UTF-16 BOM beats the Content-Type
  * charset, which beats the HTML <meta> declaration (first 1024 bytes)
- * when the type is HTML, which beats the UTF-8 default. Supported
- * labels: utf-8, utf-16 (LE/BE), windows-1252, iso-8859-1 (with the
- * HTML C1 mapping, i.e. decoded as windows-1252), us-ascii. Unknown
- * labels fall back to UTF-8 sanitization (nm_charset_supported tells a
- * caller when that happened so it can say so); output is always valid
- * UTF-8, malformed input becoming U+FFFD (the json.c maximal-subpart
- * rule).
+ * when the type is HTML, which beats the UTF-8 default. Labels are
+ * lowercased, trimmed and alias-resolved (utf8, latin1/cp1252, sjis/
+ * cp932, ucs-2, …) before anything reads them. Supported labels:
+ * utf-8, utf-16 (LE/BE), windows-1252, iso-8859-1 (with the HTML C1
+ * mapping, i.e. decoded as windows-1252), us-ascii. Unknown labels fall
+ * back to UTF-8 sanitization (nm_charset_supported tells a caller when
+ * that happened so it can say so); output is always valid UTF-8,
+ * malformed input becoming U+FFFD (the json.c maximal-subpart rule).
  */
 
 #ifndef NM_CHARSET_H

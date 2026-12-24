@@ -182,6 +182,58 @@ static void test_charset_decode_utf16(void)
     free(s);
 }
 
+/* Pages spell the same charset many ways. The alias table resolves the
+ * common ones before the decoder or the support predicate looks, so
+ * "latin1" and "ISO_8859-1" are one label, and a Shift_JIS alias lands
+ * on the one shift_jis spelling the "unsupported" note can name. */
+static void test_charset_label_aliases(void)
+{
+    char *s = dec("caf\xE9", 4, "latin1");
+    ASSERT_STR_EQ(s, "caf\xC3\xA9");
+    free(s);
+
+    s = dec("caf\xE9", 4, "CP1252");
+    ASSERT_STR_EQ(s, "caf\xC3\xA9");
+    free(s);
+
+    s = dec("caf\xE9", 4, "ISO_8859-1");
+    ASSERT_STR_EQ(s, "caf\xC3\xA9");
+    free(s);
+
+    /* UTF-16 aliases decode as UTF-16, BOM or not. */
+    const char le[] = "\xFF\xFEh\0i\0";
+    s = dec(le, sizeof(le) - 1, "ucs-2");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+    s = dec(le, sizeof(le) - 1, "UTF16LE");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* Unsupported aliases resolve to their unsupported charset: the
+     * bytes are UTF-8-sanitized, and the predicate still says no. */
+    s = dec("a\xE9", 2, "gbk");
+    ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
+    free(s);
+    ASSERT_EQ(nm_charset_supported("gbk"), 0);
+    ASSERT_EQ(nm_charset_supported("SJIS"), 0);
+    ASSERT_EQ(nm_charset_supported("SHIFT-JIS"), 0);
+    ASSERT_EQ(nm_charset_supported("MS932"), 0);
+    ASSERT_EQ(nm_charset_supported("cp932"), 0);
+    ASSERT_EQ(nm_charset_supported("euc-jp"), 0);
+    ASSERT_EQ(nm_charset_supported("koi8r"), 0);
+
+    /* Supported aliases answer yes. */
+    ASSERT_EQ(nm_charset_supported("latin1"), 1);
+    ASSERT_EQ(nm_charset_supported("LATIN-1"), 1);
+    ASSERT_EQ(nm_charset_supported("cp1252"), 1);
+    ASSERT_EQ(nm_charset_supported("iso_8859-1"), 1);
+    ASSERT_EQ(nm_charset_supported("UCS-2"), 1);
+    ASSERT_EQ(nm_charset_supported("ascii"), 1);
+
+    /* An unknown label passes through untranslated. */
+    ASSERT_EQ(nm_charset_supported("x-made-up"), 0);
+}
+
 /* Which labels the decoder actually speaks, so a caller can tell a
  * reader the page declared something it cannot read. The predicate and
  * the decoder normalize the label the same way. */
@@ -218,5 +270,6 @@ int main(void)
     RUN_TEST(test_charset_decode_legacy);
     RUN_TEST(test_charset_decode_utf16);
     RUN_TEST(test_charset_supported);
+    RUN_TEST(test_charset_label_aliases);
     TEST_SUMMARY();
 }

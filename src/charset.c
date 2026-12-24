@@ -440,29 +440,122 @@ static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
     }
 }
 
-/* The label's canonical spelling: trimmed, lowercased, or "utf-8" when
- * it is empty or too long for the buffer (the default). Both the decoder
- * and the support predicate go through here so they cannot disagree
- * about what a label means. */
+/* The names pages actually send, mapped to the one spelling the decoder
+ * and its support predicate compare. Both the WHATWG/IANA aliases and the
+ * common abbreviations (Latin-1's `latin1`, Shift_JIS's `sjis`/`cp932`,
+ * UTF-8's `utf8`) land here; an unknown label passes through unchanged so
+ * the "unsupported" note can quote what the page said. */
+static const struct
+{
+    const char *alias;
+    const char *canonical;
+} LABEL_ALIASES[] = {
+    { "utf8", "utf-8" },
+    { "utf-16", "utf-16" },
+    { "utf16", "utf-16" },
+    { "ucs-2", "utf-16" },
+    { "unicode", "utf-16" },
+    { "utf-16le", "utf-16le" },
+    { "utf16le", "utf-16le" },
+    { "ucs-2le", "utf-16le" },
+    { "utf-16be", "utf-16be" },
+    { "utf16be", "utf-16be" },
+    { "windows-1252", "windows-1252" },
+    { "windows1252", "windows-1252" },
+    { "cp1252", "windows-1252" },
+    { "iso-8859-1", "iso-8859-1" },
+    { "iso8859-1", "iso-8859-1" },
+    { "iso_8859-1", "iso-8859-1" },
+    { "iso88591", "iso-8859-1" },
+    { "latin1", "iso-8859-1" },
+    { "latin-1", "iso-8859-1" },
+    { "l1", "iso-8859-1" },
+    { "cp819", "iso-8859-1" },
+    { "iso-ir-100", "iso-8859-1" },
+    { "us-ascii", "us-ascii" },
+    { "ascii", "us-ascii" },
+    { "ansi_x3.4-1968", "us-ascii" },
+    { "shift_jis", "shift_jis" },
+    { "shift-jis", "shift_jis" },
+    { "sjis", "shift_jis" },
+    { "x-sjis", "shift_jis" },
+    { "ms932", "shift_jis" },
+    { "cp932", "shift_jis" },
+    { "windows-31j", "shift_jis" },
+    { "csshiftjis", "shift_jis" },
+    { "euc-jp", "euc-jp" },
+    { "eucjp", "euc-jp" },
+    { "x-euc-jp", "euc-jp" },
+    { "ujis", "euc-jp" },
+    { "gb2312", "gb18030" },
+    { "gbk", "gb18030" },
+    { "gb18030", "gb18030" },
+    { "big5", "big5" },
+    { "big5-hkscs", "big5" },
+    { "euc-kr", "euc-kr" },
+    { "ks_c_5601-1987", "euc-kr" },
+    { "cp949", "euc-kr" },
+    { "iso-8859-2", "iso-8859-2" },
+    { "iso_8859-2", "iso-8859-2" },
+    { "iso8859-2", "iso-8859-2" },
+    { "latin2", "iso-8859-2" },
+    { "latin-2", "iso-8859-2" },
+    { "l2", "iso-8859-2" },
+    { "iso-8859-5", "iso-8859-5" },
+    { "iso_8859-5", "iso-8859-5" },
+    { "cyrillic", "iso-8859-5" },
+    { "iso-8859-7", "iso-8859-7" },
+    { "iso_8859-7", "iso-8859-7" },
+    { "greek", "iso-8859-7" },
+    { "greek8", "iso-8859-7" },
+    { "iso-8859-15", "iso-8859-15" },
+    { "iso_8859-15", "iso-8859-15" },
+    { "latin9", "iso-8859-15" },
+    { "latin-9", "iso-8859-15" },
+    { "l9", "iso-8859-15" },
+    { "windows-1250", "windows-1250" },
+    { "windows1250", "windows-1250" },
+    { "cp1250", "windows-1250" },
+    { "windows-1251", "windows-1251" },
+    { "windows1251", "windows-1251" },
+    { "cp1251", "windows-1251" },
+    { "windows-1254", "windows-1254" },
+    { "windows1254", "windows-1254" },
+    { "cp1254", "windows-1254" },
+    { "koi8-r", "koi8-r" },
+    { "koi8r", "koi8-r" },
+    { "koi8", "koi8-r" },
+    { "koi8-u", "koi8-u" },
+    { "koi8u", "koi8-u" },
+};
+
+/* The label's canonical spelling: trimmed, lowercased, aliases resolved,
+ * or "utf-8" when it is empty or too long for the buffer (the default).
+ * Both the decoder and the support predicate go through here so they
+ * cannot disagree about what a label means. */
 static void canonical_label(const char *label, char *out, size_t cap)
 {
     const char *s = label ? label : "utf-8";
     if (!set_label(out, cap, s, strlen(s)))
         snprintf(out, cap, "utf-8");
+    for (size_t i = 0;
+         i < sizeof(LABEL_ALIASES) / sizeof(LABEL_ALIASES[0]); i++) {
+        if (strcmp(out, LABEL_ALIASES[i].alias) == 0) {
+            snprintf(out, cap, "%s", LABEL_ALIASES[i].canonical);
+            break;
+        }
+    }
 }
 
 /* The labels nm_charset_decode actually decodes (as opposed to
- * UTF-8-sanitizing the bytes). Takes a canonical label. */
+ * UTF-8-sanitizing the bytes). Takes a canonical label, so the aliases
+ * above never reach here. */
 static int canonical_supported(const char *lab)
 {
-    return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf8") == 0 ||
-           strcmp(lab, "utf-16") == 0 || strcmp(lab, "utf-16le") == 0 ||
-           strcmp(lab, "utf16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
-           strcmp(lab, "utf16be") == 0 ||
-           strcmp(lab, "windows-1252") == 0 || strcmp(lab, "cp1252") == 0 ||
-           strcmp(lab, "iso-8859-1") == 0 || strcmp(lab, "iso8859-1") == 0 ||
-           strcmp(lab, "latin1") == 0 || strcmp(lab, "latin-1") == 0 ||
-           strcmp(lab, "us-ascii") == 0 || strcmp(lab, "ascii") == 0;
+    return strcmp(lab, "utf-8") == 0 || strcmp(lab, "utf-16") == 0 ||
+           strcmp(lab, "utf-16le") == 0 || strcmp(lab, "utf-16be") == 0 ||
+           strcmp(lab, "windows-1252") == 0 || strcmp(lab, "iso-8859-1") == 0 ||
+           strcmp(lab, "us-ascii") == 0;
 }
 
 int nm_charset_supported(const char *label)
@@ -491,22 +584,18 @@ int nm_charset_decode(const char *src, size_t len, const char *label,
                 be = 1;
         }
         decode_utf16(src, len, be, out);
-    } else if (strcmp(lab, "utf-16le") == 0 ||
-               strcmp(lab, "utf16le") == 0) {
+    } else if (strcmp(lab, "utf-16le") == 0) {
         decode_utf16(src, len, 0, out);
-    } else if (strcmp(lab, "utf-16be") == 0 ||
-               strcmp(lab, "utf16be") == 0) {
+    } else if (strcmp(lab, "utf-16be") == 0) {
         decode_utf16(src, len, 1, out);
-    } else if (strcmp(lab, "windows-1252") == 0 || strcmp(lab, "cp1252") == 0 ||
-               strcmp(lab, "iso-8859-1") == 0 ||
-               strcmp(lab, "iso8859-1") == 0 || strcmp(lab, "latin1") == 0 ||
-               strcmp(lab, "latin-1") == 0) {
+    } else if (strcmp(lab, "windows-1252") == 0 ||
+               strcmp(lab, "iso-8859-1") == 0) {
         decode_win1252(src, len, out);
-    } else if (strcmp(lab, "us-ascii") == 0 || strcmp(lab, "ascii") == 0) {
+    } else if (strcmp(lab, "us-ascii") == 0) {
         decode_ascii(src, len, out);
     } else {
-        /* utf-8/utf8 and unknown labels (canonical_supported is the
-         * predicate that names them): validate and repair as UTF-8. */
+        /* utf-8 and unknown labels (canonical_supported is the predicate
+         * that names them): validate and repair as UTF-8. */
         decode_utf8(src, len, out);
     }
     return nm_strbuf_ok(out) ? 0 : -1;

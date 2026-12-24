@@ -1019,7 +1019,9 @@ the ledger answers. It lives and dies with the agent.
   into one; a fenced pre block is never touched. Other text types and
   JSON/XML pass through verbatim; any other
   content type is refused by name instead of dumping binary. Every decoded
-  body is normalized to valid UTF-8 first (`charset.c`): a BOM beats the
+  body is normalized to valid UTF-8 first (`charset.c`): labels are
+  lowercased, trimmed and alias-resolved (`utf8`, `latin1`/`cp1252`,
+  `sjis`/`cp932`, `ucs-2`, …) to one canonical spelling; a BOM beats the
   Content-Type charset, which beats an HTML `<meta>` declaration (first
   1024 bytes), which beats UTF-8; UTF-8, UTF-16LE/BE, windows-1252,
   iso-8859-1 (HTML C1 mapping) and US-ASCII are decoded, malformed bytes
