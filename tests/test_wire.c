@@ -2389,6 +2389,34 @@ static void test_ce_204_carries_no_claim(void)
     close(sc.fd);
 }
 
+static void test_ce_deflate_arms_the_decoder_on_204(void)
+{
+    /* 204 carries no body, so its Content-Encoding claims nothing; the
+     * deflate token must not be mistaken for a body to decode. */
+    struct ServerCase sc = {
+        "HTTP/1.1 204 No Content\r\nContent-Encoding: deflate\r\n\r\n",
+        0, 0, 0
+    };
+    sc.len = strlen(sc.response);
+    sc.fd = server_bind(&sc.port);
+    ASSERT_TRUE(sc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, verbatim_server_thread, &sc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = test_conn_connect("127.0.0.1", sc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(test_conn_request(c, "GET", "/", NULL, 0, NULL, 0), NM_TRANSPORT_OK);
+
+    char buf[16];
+    ASSERT_EQ(test_conn_read_body(c, buf, sizeof(buf)), 0);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(sc.fd);
+}
+
 /* ---------------------------------------------------------------- */
 /* The gzip exchange (the decoder rides below nm_read_body)         */
 /* ---------------------------------------------------------------- */
@@ -2506,11 +2534,66 @@ static void test_gz_request_asks_and_decodes(void)
         ASSERT_TRUE(memcmp(body, EXP_gz_text_b, (size_t)got) == 0);
 
     /* The ask rode every request: the wire policy's one seam. */
-    ASSERT_TRUE(strstr(gc.req[0], "Accept-Encoding: gzip") != NULL);
+    ASSERT_TRUE(strstr(gc.req[0], "Accept-Encoding: gzip, deflate") != NULL);
 
     nm_connection_close(c);
     pthread_join(th, NULL);
     close(gc.fd);
+}
+
+/* A `Content-Encoding: deflate` body: the head arms the deflate decoder
+ * (zlib or raw, sniffed there) and nm_read_body hands back the plaintext
+ * byte-exact, through the same small-step read. */
+static void ce_deflate_decodes(const uint8_t *blob, size_t blen,
+                               const uint8_t *want, size_t want_len)
+{
+    static char resp[8192];
+    int n = snprintf(resp, sizeof(resp),
+                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                     "Content-Encoding: deflate\r\nContent-Length: %zu\r\n\r\n",
+                     blen);
+    ASSERT_TRUE((size_t)n + blen < sizeof(resp));
+    memcpy(resp + n, blob, blen);
+    n += (int)blen;
+
+    struct GzCase gc;
+    memset(&gc, 0, sizeof(gc));
+    gc.rounds[0].resp = resp;
+    gc.rounds[0].len = (size_t)n;
+    gc.n_rounds = 1;
+    gc.fd = server_bind(&gc.port);
+    ASSERT_TRUE(gc.fd >= 0);
+
+    pthread_t th;
+    ASSERT_EQ(pthread_create(&th, NULL, gz_server_thread, &gc), 0);
+
+    NmConnectInfo ci;
+    NmConnection *c = test_conn_connect("127.0.0.1", gc.port, NM_TRANSPORT_PLAIN, &ci);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(test_conn_request(c, "GET", "/dfl", NULL, 0, NULL, 0),
+              NM_TRANSPORT_OK);
+    ASSERT_EQ(nm_response(c)->status, 200);
+
+    static char body[8192];
+    long got = gz_read_all(c, body, sizeof(body));
+    ASSERT_EQ(got, (long)want_len);
+    if (got > 0)
+        ASSERT_TRUE(memcmp(body, want, want_len) == 0);
+    ASSERT_TRUE(strstr(gc.req[0], "Accept-Encoding: gzip, deflate") != NULL);
+
+    nm_connection_close(c);
+    pthread_join(th, NULL);
+    close(gc.fd);
+}
+
+static void test_ce_deflate_zlib_decodes(void)
+{
+    ce_deflate_decodes(dfl_zlib, dfl_zlib_LEN, EXP_dfl_zlib, EXP_dfl_zlib_LEN);
+}
+
+static void test_ce_deflate_raw_decodes(void)
+{
+    ce_deflate_decodes(dfl_raw, dfl_raw_LEN, EXP_dfl_raw, EXP_dfl_raw_LEN);
 }
 
 static void test_gz_chunked_decodes(void)
@@ -2671,7 +2754,10 @@ int main(int argc, char *argv[])
     RUN_TEST(test_ce_duplicate_headers_are_refused);
     RUN_TEST(test_ce_identity_passes_through);
     RUN_TEST(test_ce_204_carries_no_claim);
+    RUN_TEST(test_ce_deflate_arms_the_decoder_on_204);
     RUN_TEST(test_gz_request_asks_and_decodes);
+    RUN_TEST(test_ce_deflate_zlib_decodes);
+    RUN_TEST(test_ce_deflate_raw_decodes);
     RUN_TEST(test_gz_chunked_decodes);
 #ifdef _WIN32
     RUN_TEST(test_source_wait_any_mixed_set);

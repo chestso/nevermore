@@ -1074,12 +1074,12 @@ static int tls_large_write_child(void)
 
     /* The exact bytes the transport serializes for this request (see
      * nm_socket_request_queue): request line, Host, the wire policy's
-     * `Accept-Encoding: gzip`, Content-Length, Connection: close, then
-     * the body. This pin is exact bytes — the policy rides too. */
+     * `Accept-Encoding: gzip, deflate`, Content-Length, Connection: close,
+     * then the body. This pin is exact bytes — the policy rides too. */
     char head[256];
     int head_len = snprintf(head, sizeof(head),
                             "POST /big HTTP/1.1\r\nHost: localhost:%d\r\n"
-                            "Accept-Encoding: gzip\r\n"
+                            "Accept-Encoding: gzip, deflate\r\n"
                             "Content-Length: %zu\r\nConnection: close\r\n\r\n",
                             tls_port, sizeof(body));
 

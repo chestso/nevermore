@@ -1291,10 +1291,10 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
      * body, all in one contiguous byte stream so the drain can
      * resume at any partial-send boundary. The wire policy lives HERE
      * (the keep-alive switch below is its neighbour): every request
-     * carries `Accept-Encoding: gzip` — unconditional, no knob — and
-     * the head's verdict refuses anything the decoder does not speak.
-     * A body-less GET or HEAD carries no Content-Length (RFC 9110
-     * §8.6); every other request states its body length. */
+     * carries `Accept-Encoding: gzip, deflate` — unconditional, no knob
+     * — and the head's verdict refuses anything the decoder does not
+     * speak. A body-less GET or HEAD carries no Content-Length (RFC
+     * 9110 §8.6); every other request states its body length. */
     conn->req_len = 0;
     conn->req_off = 0;
     /* The Host header value: host[:port] per RFC 7230, the port dropped on
@@ -1308,7 +1308,7 @@ NmTransportStatus nm_socket_request_queue(NmConnection *conn, const char *method
         return NM_TRANSPORT_ERR_SEND;
     if (rb_printf(conn, "%s %s HTTP/1.1\r\n", method, path) != 0 ||
         rb_printf(conn, "Host: %s\r\n", conn->host) != 0 ||
-        rb_puts(conn, "Accept-Encoding: gzip\r\n") != 0)
+        rb_puts(conn, "Accept-Encoding: gzip, deflate\r\n") != 0)
         return NM_TRANSPORT_ERR_SEND;
     for (size_t i = 0; i < n_headers; i++) {
         if (rb_printf(conn, "%s: %s\r\n", headers[i].name, headers[i].value) != 0)
@@ -1755,26 +1755,31 @@ static int parse_head(NmConnection *conn)
     }
 
     /* The encoding verdict, inline with the head (the reuse verdict's
-     * reason): identity passes through; gzip ARMS the exchange's decoder
-     * (nm_read_body decodes transparently below it); anything else is
-     * REFUSED BY NAME and never delivered as bytes — this client asks for
-     * gzip only, so any other answer is a peer misbehaving, and a JSON
-     * parser handed opaque bytes produces one silent error where this
-     * produces a named refusal. 204/304 carry no body by definition (the
-     * clamp above zeroed their lengths), so their headers claim nothing
-     * and must not trip the negotiation. */
+     * reason): identity passes through; gzip and deflate ARM the
+     * exchange's decoder (nm_read_body decodes transparently below it);
+     * anything else is REFUSED BY NAME and never delivered as bytes —
+     * this client asks for gzip and deflate only, so any other answer is
+     * a peer misbehaving, and a JSON parser handed opaque bytes produces
+     * one silent error where this produces a named refusal. 204/304 carry
+     * no body by definition (the clamp above zeroed their lengths), so
+     * their headers claim nothing and must not trip the negotiation. */
     if (conn->resp.status != 204 && conn->resp.status != 304 &&
         conn->content_encoding[0]) {
         const char *enc = conn->content_encoding;
         size_t elen = strlen(enc);
         int plain = (elen == 8 && strncasecmp(enc, "identity", 8) == 0);
         if (!plain) {
-            if (elen == 4 && strncasecmp(enc, "gzip", 4) == 0) {
+            int gz = elen == 4 && strncasecmp(enc, "gzip", 4) == 0;
+            int dfl = elen == 7 && strncasecmp(enc, "deflate", 7) == 0;
+            if (gz || dfl) {
                 if (!conn->gz) {
-                    conn->gz = nm_inflate_new(NM_GZIP_MAX_OUT);
+                    conn->gz = gz ? nm_inflate_new(NM_GZIP_MAX_OUT)
+                                  : nm_inflate_new_deflate(NM_GZIP_MAX_OUT);
                     if (!conn->gz) {
-                        conn_set_err_detail(conn,
-                                            "gzip decoder allocation failed");
+                        conn_set_err_detail(
+                            conn,
+                            gz ? "gzip decoder allocation failed"
+                               : "deflate decoder allocation failed");
                         return -2;
                     }
                 }
@@ -1782,7 +1787,7 @@ static int parse_head(NmConnection *conn)
                 conn_set_err_detail(
                     conn,
                     "server sent %s-encoded response; this build "
-                    "decodes identity and gzip",
+                    "decodes identity, gzip and deflate",
                     enc);
                 return -2;
             }

@@ -589,9 +589,9 @@ are guarded stubs (`#ifdef NM_TLS_*`), one file per OS.
   a POST is never re-billed after the model started answering). Every
   connection is non-blocking from birth, so the pool has no second mode.
 - **Content-Encoding is negotiated explicitly, and decoded below every caller.** Every request carries
-  `Accept-Encoding: gzip` — unconditional wire policy emitted at the ONE seam (`nm_socket_request_queue`, beside
+  `Accept-Encoding: gzip, deflate` — unconditional wire policy emitted at the ONE seam (`nm_socket_request_queue`, beside
   the keep-alive switch); there is no knob. The response side is verdict-inline in `parse_head`: absent or
-  `identity` passes, `gzip` arms the exchange's decoder, and any other encoding is refused BY NAME — bytes never
+  `identity` passes, `gzip` and `deflate` arm the exchange's decoder, and any other encoding is refused BY NAME — bytes never
   reach a parser, which is what turns a misbehaving peer's compressed answer into a named error instead of one
   opaque "not JSON". The decoder is `src/inflate.c`: hand-rolled DEFLATE/gzip member decode (zero dependencies),
   incremental (feed/drain/finish, positions kept across would-block), CRC32+ISIZE verified per member, concatenated

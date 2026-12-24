@@ -859,7 +859,7 @@ const char *nm_response_header(const NmConnection *conn, const char *name)
 }
 
 /* ---------------------------------------------------------------- */
-/* The gzip exchange (the decoder rides below nm_read_body)         */
+/* The content-decoded exchange (the decoder rides below nm_read_body) */
 /* ---------------------------------------------------------------- */
 
 /* Classify and stamp an inflater reason (the always-set contract): OOM maps to
@@ -871,11 +871,11 @@ static void gz_stamp_error(NmConnection *conn, const char *why)
                     ? NM_TRANSPORT_ERR_NOMEM
                     : NM_TRANSPORT_ERR_PROTOCOL;
     snprintf(conn->err_detail, sizeof(conn->err_detail), "%s",
-             why ? why : "gzip decode failed");
+             why ? why : "content decode failed");
     nm_wire_tap_error(conn, "body", conn->err_detail);
 }
 
-/* One read step of an ARMED (gzip-encoded) exchange. The untouched inner reader
+/* One read step of an ARMED (gzip- or deflate-encoded) exchange. The untouched inner reader
  * keeps every framing verdict correct — Content-Length counts COMPRESSED octets,
  * chunked de-chunks — and here its returned bytes are wire bytes: they are fed
  * to the decoder, and the caller receives decoded output. Decoded bytes the
