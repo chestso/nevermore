@@ -104,6 +104,8 @@ typedef enum
     NM_XERR_TIMEOUT,
     NM_XERR_OOM,
     NM_XERR_BODY_LIMIT,
+    NM_XERR_TOO_MANY_REDIRECTS,
+    NM_XERR_BAD_REDIRECT,
     NM_XERR_OTHER
 } NmExchangeError;
 
@@ -125,6 +127,12 @@ typedef struct NmExchangeOpts
     int pooled;         /* 1 = acquire/release; 0 = dial/close */
     NmStrBuf *body_out; /* optional caller-owned sink (reset at begin) */
     int tap_response;   /* 1 = record the completed body via the wire tap */
+    /* Follow 301/302/303/307/308 responses carrying Location, up to this
+     * many hops (0 = never follow: a 3xx is an ordinary response). Only
+     * GET/HEAD with an empty body are supported; a non-GET request with
+     * redirects enabled is refused at begin. Cross-origin hops drop
+     * headers marked secret. */
+    int max_redirects;
 } NmExchangeOpts;
 
 typedef struct NmExchange NmExchange;
@@ -153,6 +161,9 @@ int nm_exchange_status(const NmExchange *x);
 const NmStrBuf *nm_exchange_body(const NmExchange *x);
 int nm_exchange_body_truncated(const NmExchange *x);
 const char *nm_exchange_header(const NmExchange *x, const char *name);
+/* The current absolute URL: the caller's base_url when `path` was NULL,
+ * otherwise origin + target path; updated on every followed redirect. */
+const char *nm_exchange_final_url(const NmExchange *x);
 
 /* The terminal failure's code and human-readable reason. */
 NmExchangeError nm_exchange_error(const NmExchange *x);

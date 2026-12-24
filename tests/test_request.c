@@ -152,6 +152,24 @@ static int ex_drive(NmTsServer *s, NmExchange *x)
     }
 }
 
+/* Drive with two scripted servers in play (a cross-origin redirect hop):
+ * pump both, wait on the first with the client fd. */
+static int ex_drive2(NmTsServer *a, NmTsServer *b, NmExchange *x)
+{
+    for (;;) {
+        NmFetchStatus st = nm_exchange_step(x);
+        if (st != NM_FETCH_PENDING)
+            return st == NM_FETCH_OK ? 0 : -1;
+        nm_ts_pump(a);
+        nm_ts_pump(b);
+        NmSource src = nm_exchange_source(x);
+        if (src.handle >= 0 && src.flags) {
+            if (nm_ts_wait(a, src.handle, src.flags, 10) < 0)
+                return -2;
+        }
+    }
+}
+
 #define RX_REPLY_201                                       \
     "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\n" \
     "X-Thing: yes\r\nContent-Length: 5\r\n"                \
@@ -395,6 +413,231 @@ static void test_exchange_pooled_versus_fresh(void)
     nm_config_runtime_set(cfg, NM_CFG_KEY_KEEPALIVE, "off");
 }
 
+/* Redirect following is the engine's opt-in GET/HEAD policy: relative
+ * Location resolution, final_url, and the hop's body is never read. */
+static void test_redirect_follow_and_final_url(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = "HTTP/1.1 302 Found\r\nLocation: /final?x=1\r\n"
+                   "Content-Length: 4\r\nConnection: close\r\n\r\njunk",
+          .close_after_reply = 1 },
+        { .reply = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                   "Connection: close\r\n\r\nfinal",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(s));
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE,
+                          .max_redirects = 2 };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_status(x), 200);
+    const NmStrBuf *b = nm_exchange_body(x);
+    ASSERT_NOT_NULL(b);
+    ASSERT_TRUE(strncmp(b->p, "final", 5) == 0);
+    char want[160];
+    snprintf(want, sizeof(want), "http://127.0.0.1:%d/final?x=1",
+             nm_ts_port(s));
+    ASSERT_STR_EQ(nm_exchange_final_url(x), want);
+    nm_exchange_end(x);
+
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    ASSERT_NOT_NULL(strstr(nm_ts_request(s, 0), "GET /start HTTP/1.1"));
+    ASSERT_NOT_NULL(
+        strstr(nm_ts_request(s, 1), "GET /final?x=1 HTTP/1.1"));
+    nm_ts_stop(s);
+}
+
+/* max_redirects = 0 leaves a 3xx as an ordinary response; a 3xx with no
+ * Location is an ordinary response even when redirects are enabled. */
+static void test_redirect_off_and_missing_location(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\n"
+                   "Content-Length: 4\r\nConnection: close\r\n\r\njunk",
+          .close_after_reply = 1 },
+        { .reply = "HTTP/1.1 302 Found\r\nContent-Length: 4\r\n"
+                   "Connection: close\r\n\r\nbody",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(s));
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_status(x), 302);
+    ASSERT_TRUE(strncmp(nm_exchange_body(x)->p, "junk", 4) == 0);
+    ASSERT_STR_EQ(nm_exchange_final_url(x), url);
+    nm_exchange_end(x);
+
+    xo.max_redirects = 2;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_status(x), 302);
+    ASSERT_TRUE(strncmp(nm_exchange_body(x)->p, "body", 4) == 0);
+    nm_exchange_end(x);
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    nm_ts_stop(s);
+}
+
+static void test_redirect_hop_limit_and_bad_location(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = "HTTP/1.1 302 Found\r\nLocation: /loop\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(s));
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE,
+                          .max_redirects = 1 };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), -1);
+    ASSERT_EQ(nm_exchange_error(x), NM_XERR_TOO_MANY_REDIRECTS);
+    ASSERT_STR_EQ(nm_exchange_error_detail(x),
+                  "too many redirects (limit 1)");
+    nm_exchange_end(x);
+    nm_ts_stop(s);
+
+    /* A Location the URL resolver refuses is a named bad redirect. */
+    static const NmTsRound bad[] = {
+        { .reply = "HTTP/1.1 302 Found\r\nLocation: http://u:p@h/x\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s2 = rx_start(bad, 1);
+    ASSERT_NOT_NULL(s2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(s2));
+    xo.base_url = url;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s2, x), -1);
+    ASSERT_EQ(nm_exchange_error(x), NM_XERR_BAD_REDIRECT);
+    ASSERT_NOT_NULL(strstr(nm_exchange_error_detail(x),
+                           "invalid redirect location: http://u:p@h/x"));
+    nm_exchange_end(x);
+    nm_ts_stop(s2);
+}
+
+static void test_redirect_requires_get_or_head(void)
+{
+    NmExchangeOpts xo = { .method = "POST",
+                          .base_url = "http://127.0.0.1:1/x",
+                          .body = "x",
+                          .body_len = 1,
+                          .max_redirects = 1 };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NULL(x);
+    ASSERT_NOT_NULL(strstr(err, "redirects require GET or HEAD"));
+    xo.method = "GET";
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NULL(x);
+    ASSERT_NOT_NULL(strstr(err, "redirects require GET or HEAD"));
+}
+
+/* Cross-origin hops drop headers marked secret; a same-origin hop keeps
+ * the whole set. */
+static void test_redirect_secret_header_scope(void)
+{
+    static const NmTsRound ok[] = {
+        { .reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                   "Connection: close\r\n\r\nok",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *dst = rx_start(ok, 1);
+    ASSERT_NOT_NULL(dst);
+    char loc[160];
+    snprintf(loc, sizeof(loc),
+             "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/x\r\n"
+             "Content-Length: 0\r\nConnection: close\r\n\r\n",
+             nm_ts_port(dst));
+    char *reply = strdup(loc);
+    ASSERT_NOT_NULL(reply);
+    const NmTsRound redir[] = {
+        { .reply = reply, .close_after_reply = 1 },
+    };
+    NmTsServer *src = rx_start(redir, 1);
+    ASSERT_NOT_NULL(src);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(src));
+
+    NmRequestHeader hdrs[2] = {
+        { .name = "Authorization", .value = "Bearer secret", .secret = 1 },
+        { .name = "X-Keep", .value = "yes", .secret = 0 },
+    };
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .headers = hdrs,
+                          .n_headers = 2,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE,
+                          .max_redirects = 1 };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive2(src, dst, x), 0);
+    nm_exchange_end(x);
+    const char *rq = nm_ts_request(dst, 0);
+    ASSERT_NOT_NULL(rq);
+    ASSERT_NULL(strstr(rq, "Authorization:"));
+    ASSERT_NOT_NULL(strstr(rq, "X-Keep: yes"));
+    nm_ts_stop(src);
+    nm_ts_stop(dst);
+    free(reply);
+
+    /* Same origin: both headers ride the second hop. */
+    static const NmTsRound same[] = {
+        { .reply = "HTTP/1.1 302 Found\r\nLocation: /next\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",
+          .close_after_reply = 1 },
+        { .reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                   "Connection: close\r\n\r\nok",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(same, 2);
+    ASSERT_NOT_NULL(s);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start",
+             nm_ts_port(s));
+    xo.base_url = url;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    nm_exchange_end(x);
+    rq = nm_ts_request(s, 1);
+    ASSERT_NOT_NULL(rq);
+    ASSERT_NOT_NULL(strstr(rq, "Authorization: Bearer secret"));
+    ASSERT_NOT_NULL(strstr(rq, "X-Keep: yes"));
+    nm_ts_stop(s);
+}
+
 TEST_KEEPALIVE_PIN_CHECK();
 
 int main(void)
@@ -425,6 +668,11 @@ int main(void)
     RUN_TEST(test_exchange_timeouts_total_and_idle);
     RUN_TEST(test_exchange_connect_refused_has_detail);
     RUN_TEST(test_exchange_pooled_versus_fresh);
+    RUN_TEST(test_redirect_follow_and_final_url);
+    RUN_TEST(test_redirect_off_and_missing_location);
+    RUN_TEST(test_redirect_hop_limit_and_bad_location);
+    RUN_TEST(test_redirect_requires_get_or_head);
+    RUN_TEST(test_redirect_secret_header_scope);
     nm_connection_pool_flush();
     nm_config_free(cfg);
     TEST_SUMMARY();

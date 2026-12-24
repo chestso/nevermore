@@ -49,9 +49,13 @@ typedef struct NmHttpGetOpts
     /* Total deadline for this exchange, in ms (> 0). */
     int timeout_ms;
     /* Transport connect policy bits (NM_CONNECT_POLICY_* in transport.h);
-     * 0 = unrestricted. Applied on every redirect hop because the redirect
-     * loop reuses these opts. */
+     * 0 = unrestricted. Applied on every redirect hop because the
+     * exchange engine re-applies it when it re-dials. */
     unsigned connect_policy;
+    /* Follow 301/302/303/307/308 responses carrying Location, up to this
+     * many hops (0 = none: a 3xx is returned as the response). GET only;
+     * cross-origin hops drop secret-marked headers. */
+    int max_redirects;
 } NmHttpGetOpts;
 
 typedef struct NmHttpGetResult
@@ -62,6 +66,9 @@ typedef struct NmHttpGetResult
     char content_type[128];                      /* raw Content-Type, copied before close */
     char location[NM_RESPONSE_HEADER_VALUE_MAX]; /* Location header, "" if
                                                   * absent */
+    NmStrBuf final_url;                          /* absolute URL after
+                                                  * redirects (empty on
+                                                  * failure), heap-owned */
     char detail[NM_ERR_DETAIL_MAX];              /* failure reason (always set when
                                                   * nm_httpget_run returns != OK) */
 } NmHttpGetResult;

@@ -53,6 +53,7 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
     res->location[0] = '\0';
     res->detail[0] = '\0';
     nm_strbuf_reset(&res->body);
+    nm_strbuf_reset(&res->final_url);
     if (!url || !opts || opts->timeout_ms <= 0) {
         snprintf(res->detail, sizeof(res->detail), "invalid request");
         return NM_HTTPGET_FAILED;
@@ -86,6 +87,7 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
         .pooled = 0,
         .body_out = &res->body,
         .tap_response = 0,
+        .max_redirects = opts->max_redirects,
     };
     char err[NM_ERR_DETAIL_MAX];
     NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
@@ -101,6 +103,7 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
     NmDrive drive = { &d, hg_step, hg_fill, hg_wait_ms, NULL };
     nm_drive_run(&drive);
 
+    int oom = 0;
     if (d.status == NM_FETCH_OK) {
         res->status = nm_exchange_status(x);
         res->body_truncated = nm_exchange_body_truncated(x);
@@ -110,6 +113,14 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
         const char *loc = nm_exchange_header(x, "location");
         if (loc)
             snprintf(res->location, sizeof(res->location), "%s", loc);
+        const char *fu = nm_exchange_final_url(x);
+        if (fu && *fu)
+            nm_strbuf_puts(&res->final_url, fu);
+        if (!nm_strbuf_ok(&res->final_url)) {
+            res->detail[0] = '\0';
+            snprintf(res->detail, sizeof(res->detail), "out of memory");
+            oom = 1;
+        }
     } else {
         snprintf(res->detail, sizeof(res->detail), "%s",
                  nm_exchange_error_detail(x));
@@ -119,6 +130,8 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
     NmExchangeError xe = nm_exchange_error(x);
     nm_exchange_end(x);
 
+    if (oom)
+        return NM_HTTPGET_OOM;
     if (d.status == NM_FETCH_OK)
         return NM_HTTPGET_OK;
     switch (xe) {
@@ -138,6 +151,7 @@ void nm_httpget_result_free(NmHttpGetResult *res)
     if (!res)
         return;
     nm_strbuf_free(&res->body);
+    nm_strbuf_free(&res->final_url);
     res->status = 0;
     res->body_truncated = 0;
     res->content_type[0] = '\0';

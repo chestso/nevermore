@@ -1015,12 +1015,13 @@ the ledger answers. It lives and dies with the agent.
   and offset 0 on a zero-byte body stays the structural `(empty)` marker.
   One
   `web_fetch_timeout` deadline covers the whole
-  call: up to five redirect hops (301/302/303/307/308, the `Location` resolved
-  by the pure `url.c` resolver — absolute, scheme-relative, root-relative,
-  path-relative; dot segments removed, fragment dropped, credentials and
-  non-http(s) schemes refused, an IRI reduced to ASCII: a non-ASCII host
-  punycoded through `idna.c`, a non-ASCII path or query byte
-  percent-encoded), with the request body capped at 2 MiB. GET
+  call: the exchange engine follows up to five redirect hops
+  (301/302/303/307/308, the `Location` resolved by the pure `url.c` resolver
+  — absolute, scheme-relative, root-relative, path-relative; dot segments
+  removed, fragment dropped, credentials and non-http(s) schemes refused, an
+  IRI reduced to ASCII: a non-ASCII host punycoded through `idna.c`, a
+  non-ASCII path or query byte percent-encoded; cross-origin hops drop
+  secret-marked headers), with the request body capped at 2 MiB. GET
   only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity
   and `Accept` is `text/html, text/markdown;q=0.9, text/plain;q=0.8, */*;q=0.1`
   (a site that negotiates markdown lands in the verbatim `text/` path); the
