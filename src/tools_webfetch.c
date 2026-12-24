@@ -587,7 +587,9 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
     double deadline = nm_monotonic_seconds() + (double)timeout_ms / 1000.0;
     NmRequestHeader headers[2] = {
         { .name = "User-Agent", .value = NM_USER_AGENT },
-        { .name = "Accept", .value = "text/html, text/plain;q=0.9, */*;q=0.1" },
+        { .name = "Accept",
+          .value = "text/html, text/markdown;q=0.9, text/plain;q=0.8, "
+                   "*/*;q=0.1" },
     };
 
     int redirects = 0;

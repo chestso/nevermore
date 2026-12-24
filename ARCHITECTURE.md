@@ -1007,7 +1007,9 @@ the ledger answers. It lives and dies with the agent.
   non-http(s) schemes refused, an IRI reduced to ASCII: a non-ASCII host
   punycoded through `idna.c`, a non-ASCII path or query byte
   percent-encoded), with the request body capped at 2 MiB. GET
-  only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity.
+  only, no cookies, auth or POST; `User-Agent` is `identity.h`'s own identity
+  and `Accept` is `text/html, text/markdown;q=0.9, text/plain;q=0.8, */*;q=0.1`
+  (a site that negotiates markdown lands in the verbatim `text/` path).
   The result keeps the canonical shape with an honest status line
   `Fetched <final-url> (HTTP <status> <reason>, <media-type>[, offset <N>])`
   — the reason from a static canonical table in the tool (the transport

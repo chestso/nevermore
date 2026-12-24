@@ -1849,6 +1849,79 @@ static void test_web_fetch_offset_in_status_line(void)
     nm_ts_stop(s);
 }
 
+/* The request's own headers: the Accept preference, the app's User-Agent,
+ * the transport's Accept-Encoding, and no Content-Length on a GET. */
+static char g_req_capture[4096];
+
+static void wf_capture_request(NmTsServer *srv, int round, const char *req,
+                               size_t len)
+{
+    (void)srv;
+    (void)round;
+    size_t n = len < sizeof(g_req_capture) - 1 ? len
+                                               : sizeof(g_req_capture) - 1;
+    memcpy(g_req_capture, req, n);
+    g_req_capture[n] = '\0';
+}
+
+static void test_web_fetch_request_headers(void)
+{
+    char resp[256];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", "hi");
+    g_req_capture[0] = '\0';
+    NmTsRound rs[] = { { .reply = resp,
+                         .close_after_reply = 1,
+                         .on_request = wf_capture_request } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/h\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(
+        strstr(g_req_capture,
+               "Accept: text/html, text/markdown;q=0.9, text/plain;q=0.8, "
+               "*/*;q=0.1"));
+    ASSERT_NOT_NULL(strstr(g_req_capture, "User-Agent: nevermore/"));
+    ASSERT_NOT_NULL(strstr(g_req_capture, "Accept-Encoding: gzip, deflate"));
+    ASSERT_NULL(strstr(g_req_capture, "\r\nContent-Length:"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
+/* text/markdown is under text/: the body passes through verbatim, never
+ * through the HTML converter. */
+static void test_web_fetch_markdown_passthrough(void)
+{
+    char resp[512];
+    set_reply(resp, sizeof(resp), 200, "OK", "text/markdown",
+              "<b>bold</b> is literal\n");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/md\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "(HTTP 200 OK, text/markdown)"));
+    char *part = wf_page_part(r.output);
+    ASSERT_NOT_NULL(part);
+    ASSERT_STR_EQ(part, "<b>bold</b> is literal\n");
+    free(part);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+}
+
 static void test_web_fetch_empty_body(void)
 {
     char resp[256];
@@ -2489,6 +2562,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_offset_past_end_on_html);
     RUN_TEST(test_web_fetch_offset_zero_is_unchanged);
     RUN_TEST(test_web_fetch_offset_in_status_line);
+    RUN_TEST(test_web_fetch_request_headers);
+    RUN_TEST(test_web_fetch_markdown_passthrough);
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_empty_body_status_shapes);
     RUN_TEST(test_web_fetch_page_without_text);
