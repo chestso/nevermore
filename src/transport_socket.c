@@ -560,7 +560,8 @@ static void attempt_text(const NmConnection *conn, int idx, char *out,
                          size_t cap)
 {
     if (idx < 0 || idx >= conn->conn_n_addrs) {
-        snprintf(out, cap, "%s", conn->tls_host[0] ? conn->tls_host : "?");
+        snprintf(out, cap, "%.90s",
+                 conn->tls_host[0] ? conn->tls_host : "?");
         return;
     }
     char addr[64];
@@ -573,8 +574,9 @@ static void attempt_text(const NmConnection *conn, int idx, char *out,
     if (addr[0])
         snprintf(out, cap, "%s (%s)", addr, addr_family_name(a));
     else
-        snprintf(out, cap, "%s (%s)",
-                 conn->tls_host[0] ? conn->tls_host : "?", addr_family_name(a));
+        snprintf(out, cap, "%.80s (%s)",
+                 conn->tls_host[0] ? conn->tls_host : "?",
+                 addr_family_name(a));
 }
 
 /* Remember why attempt `idx` was abandoned, for walk_fail's summary.
@@ -588,7 +590,7 @@ static void record_attempt_reason(NmConnection *conn, int idx,
     char at[96];
     attempt_text(conn, idx, at, sizeof(at));
     snprintf(conn->conn_attempt_reason[idx],
-             sizeof(conn->conn_attempt_reason[idx]), "%s: %s", at,
+             sizeof(conn->conn_attempt_reason[idx]), "%.50s: %.40s", at,
              reason && *reason ? reason : "failed");
 }
 
