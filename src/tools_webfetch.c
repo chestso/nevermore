@@ -38,8 +38,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "clock.h" /* the total deadline */
-#include "conf.h"  /* the store the tool reads (no proxies) */
+#include "charset.h" /* charset resolution + UTF-8 normalization */
+#include "clock.h"   /* the total deadline */
+#include "conf.h"    /* the store the tool reads (no proxies) */
 #include "html_text.h"
 #include "httpget.h"
 #include "identity.h" /* NM_USER_AGENT: this app's own identity */
@@ -253,8 +254,14 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         html = is_html_type(mt);
         text = !html && is_text_type(mt);
         if (!html && !text) {
+            char bom[32];
+            int utf16 = nm_charset_bom(res.body.p, res.body.len, bom,
+                                       sizeof(bom)) &&
+                        (strcmp(bom, "utf-16le") == 0 ||
+                         strcmp(bom, "utf-16be") == 0);
             if (mt[0] == '\0' &&
-                !looks_binary(res.body.p ? res.body.p : "", res.body.len)) {
+                (utf16 ||
+                 !looks_binary(res.body.p ? res.body.p : "", res.body.len))) {
                 text = 1;
             } else {
                 char msg[192];
@@ -266,18 +273,34 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
         }
     }
 
+    NmStrBuf decoded = { 0 };
+    const char *body_p = res.body.p ? res.body.p : "";
+    size_t body_n = res.body.len;
+    if (body_n > 0) {
+        char label[32];
+        nm_charset_for_body(res.content_type, html, body_p, body_n, label,
+                            sizeof(label));
+        if (nm_charset_decode(body_p, body_n, label, &decoded) != 0) {
+            nm_strbuf_free(&decoded);
+            return wf_cleanup_error(&cur, &next, &res,
+                                    "web_fetch: out of memory");
+        }
+        body_p = decoded.p ? decoded.p : "";
+        body_n = decoded.len;
+    }
+
     NmStrBuf out = { 0 };
-    if (res.body.len > 0) {
+    if (body_n > 0) {
         nm_strbuf_puts(&out, NOTICE);
         nm_strbuf_puts(&out, "\n\n");
         size_t notice_len = out.len;
         if (html) {
             NmHtmlTextOpts ho = { .base_url = final_url,
                                   .max_out = NM_TOOL_MAX_OUTPUT };
-            if (nm_html_text(res.body.p, res.body.len, &ho, &out))
+            if (nm_html_text(body_p, body_n, &ho, &out))
                 truncated = 1;
         } else {
-            size_t n = res.body.len;
+            size_t n = body_n;
             if (out.len >= NM_TOOL_MAX_OUTPUT) {
                 truncated = 1;
                 n = 0;
@@ -285,16 +308,18 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                 n = NM_TOOL_MAX_OUTPUT - out.len;
                 truncated = 1;
             }
-            nm_strbuf_add(&out, res.body.p, n);
+            nm_strbuf_add(&out, body_p, n);
         }
         if (!nm_strbuf_ok(&out)) {
             nm_strbuf_free(&out);
+            nm_strbuf_free(&decoded);
             return wf_cleanup_error(&cur, &next, &res,
                                     "web_fetch: out of memory");
         }
         if (out.len == notice_len) /* nothing but the notice: empty product */
             nm_strbuf_reset(&out);
     }
+    nm_strbuf_free(&decoded);
 
     char *body = NULL;
     int had_out = out.len > 0;

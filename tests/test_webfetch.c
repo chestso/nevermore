@@ -262,6 +262,129 @@ static void test_web_fetch_plain_and_json_passthrough(void)
     nm_ts_stop(s2);
 }
 
+/* Charset normalization: latin-1 HTML decodes to UTF-8, meta wins when
+ * the header has no charset, BOM strips, invalid UTF-8 becomes U+FFFD,
+ * and a UTF-16LE body with no Content-Type is still text. */
+static void test_web_fetch_charset_decode(void)
+{
+    char resp[1024];
+    set_reply(resp, sizeof(resp), 200, "OK",
+              "text/html; Charset=\"ISO-8859-1\"",
+              "<p>caf\xE9 &amp; th\xE9</p>");
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/latin1\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "caf\xC3\xA9 & th\xC3\xA9"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+
+    /* No charset header: the HTML meta declaration decides. */
+    static const char meta_body[] =
+        "<meta charset=\"windows-1252\"><p>caf\xE9 \x80</p>";
+    set_reply(resp, sizeof(resp), 200, "OK", "text/html", meta_body);
+    const NmTsRound rs2[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/meta\"}", base);
+    NmToolset *ts2 = nm_toolset_new_defaults();
+    NmToolResult r2 = wf_drive(s2, ts2, args);
+    ASSERT_EQ(r2.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r2.output, "caf\xC3\xA9 \xE2\x82\xAC"));
+    nm_tool_result_free(&r2);
+    nm_toolset_free(ts2);
+    nm_ts_stop(s2);
+
+    /* Plain text: latin-1 decodes too, and a UTF-8 BOM is stripped. */
+    set_reply(resp, sizeof(resp), 200, "OK",
+              "text/plain; charset=iso-8859-1", "caf\xE9");
+    const NmTsRound rs3[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s3 = wf_start(rs3, 1);
+    ASSERT_NOT_NULL(s3);
+    base_for(nm_ts_port(s3), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/plain\"}", base);
+    NmToolset *ts3 = nm_toolset_new_defaults();
+    NmToolResult r3 = wf_drive(s3, ts3, args);
+    ASSERT_EQ(r3.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r3.output, "caf\xC3\xA9"));
+    nm_tool_result_free(&r3);
+    nm_toolset_free(ts3);
+    nm_ts_stop(s3);
+
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain",
+              "\xEF\xBB\xBFhello");
+    const NmTsRound rs4[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s4 = wf_start(rs4, 1);
+    ASSERT_NOT_NULL(s4);
+    base_for(nm_ts_port(s4), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/bom\"}", base);
+    NmToolset *ts4 = nm_toolset_new_defaults();
+    NmToolResult r4 = wf_drive(s4, ts4, args);
+    ASSERT_EQ(r4.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r4.output, "\n\nhello"));
+    ASSERT_NULL(strstr(r4.output, "\xEF\xBB\xBF"));
+    nm_tool_result_free(&r4);
+    nm_toolset_free(ts4);
+    nm_ts_stop(s4);
+
+    /* Invalid UTF-8 becomes U+FFFD rather than riding out raw. */
+    set_reply(resp, sizeof(resp), 200, "OK", "text/plain", "a\xFF"
+                                                           "b");
+    const NmTsRound rs5[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s5 = wf_start(rs5, 1);
+    ASSERT_NOT_NULL(s5);
+    base_for(nm_ts_port(s5), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/bad\"}", base);
+    NmToolset *ts5 = nm_toolset_new_defaults();
+    NmToolResult r5 = wf_drive(s5, ts5, args);
+    ASSERT_EQ(r5.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r5.output, "a\xEF\xBF\xBD"
+                                      "b"));
+    nm_tool_result_free(&r5);
+    nm_toolset_free(ts5);
+    nm_ts_stop(s5);
+
+    /* UTF-16LE with BOM and no Content-Type: the BOM says text, so the
+     * NUL bytes are not misread as binary. */
+    {
+        const char body[] = "\xFF\xFEh\0i\0";
+        char head[256];
+        int hl = snprintf(head, sizeof(head),
+                          "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n",
+                          sizeof(body) - 1);
+        char *reply = malloc((size_t)hl + sizeof(body) - 1);
+        ASSERT_NOT_NULL(reply);
+        memcpy(reply, head, (size_t)hl);
+        memcpy(reply + hl, body, sizeof(body) - 1);
+        size_t rlen = (size_t)hl + sizeof(body) - 1;
+        const NmTsRound rs6[] = { { .reply = reply,
+                                    .reply_len = rlen,
+                                    .close_after_reply = 1 } };
+        NmTsServer *s6 = wf_start(rs6, 1);
+        ASSERT_NOT_NULL(s6);
+        base_for(nm_ts_port(s6), base, sizeof(base));
+        snprintf(args, sizeof(args), "{\"url\":\"%s/u16\"}", base);
+        NmToolset *ts6 = nm_toolset_new_defaults();
+        NmToolResult r6 = wf_drive(s6, ts6, args);
+        ASSERT_EQ(r6.status, NM_TOOL_OK);
+        ASSERT_NOT_NULL(strstr(r6.output, "hi"));
+        nm_tool_result_free(&r6);
+        nm_toolset_free(ts6);
+        nm_ts_stop(s6);
+        free(reply);
+    }
+}
+
 /* Missing Content-Type: a NUL in the head says binary, clean text is
  * taken as text. */
 static void test_web_fetch_missing_content_type(void)
@@ -785,6 +908,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_args_validation);
     RUN_TEST(test_web_fetch_html_happy_path);
     RUN_TEST(test_web_fetch_plain_and_json_passthrough);
+    RUN_TEST(test_web_fetch_charset_decode);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
     RUN_TEST(test_web_fetch_follows_relative_redirect);

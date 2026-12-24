@@ -45,6 +45,7 @@ bin_PROGRAMS = nevermore
 EXTRA_DIST = \
     addr_cache.h \
     args.h \
+    charset.h \
     agent.h \
     banner.h \
     chat_app.h \
@@ -192,6 +193,7 @@ nevermore_SOURCES = \
     httpget.c \
     html_text.h \
     html_text.c \
+    charset.c \
     url.h \
     url.c \
     tools_file.c \

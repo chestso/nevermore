@@ -1,0 +1,195 @@
+/* test_charset.c - pure charset resolution and UTF-8 normalization.
+ * No network, no config: canned strings only. */
+
+#include "charset.h"
+#include "strbuf.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_helpers.h"
+
+static char *dec(const char *src, size_t len, const char *label)
+{
+    NmStrBuf o = { 0 };
+    if (nm_charset_decode(src, len, label, &o) != 0) {
+        nm_strbuf_free(&o);
+        return NULL;
+    }
+    char *r = o.p ? strdup(o.p) : strdup("");
+    nm_strbuf_free(&o);
+    return r;
+}
+
+static void test_charset_content_type_parser(void)
+{
+    char lab[32];
+    ASSERT_EQ(nm_charset_from_content_type("text/html; charset=ISO-8859-1",
+                                           lab, sizeof(lab)),
+              1);
+    ASSERT_STR_EQ(lab, "iso-8859-1");
+    ASSERT_EQ(nm_charset_from_content_type("text/html; Charset = \"UTF-8\"",
+                                           lab, sizeof(lab)),
+              1);
+    ASSERT_STR_EQ(lab, "utf-8");
+    ASSERT_EQ(nm_charset_from_content_type(
+                  "text/html; foo=bar; charset=windows-1252; x=1", lab,
+                  sizeof(lab)),
+              1);
+    ASSERT_STR_EQ(lab, "windows-1252");
+    ASSERT_EQ(nm_charset_from_content_type("text/html; charset=", lab,
+                                           sizeof(lab)),
+              0);
+    ASSERT_EQ(nm_charset_from_content_type("text/html; xcharset=utf-8", lab,
+                                           sizeof(lab)),
+              0);
+    ASSERT_EQ(nm_charset_from_content_type("text/html", lab, sizeof(lab)),
+              0);
+    ASSERT_EQ(nm_charset_from_content_type(NULL, lab, sizeof(lab)), 0);
+}
+
+static void test_charset_bom_and_sniff(void)
+{
+    char lab[32];
+    ASSERT_EQ(nm_charset_bom("\xEF\xBB\xBFx", 4, lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "utf-8");
+    ASSERT_EQ(nm_charset_bom("\xFF\xFEx", 3, lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "utf-16le");
+    ASSERT_EQ(nm_charset_bom("\xFE\xFFx", 3, lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "utf-16be");
+    ASSERT_EQ(nm_charset_bom("plain", 5, lab, sizeof(lab)), 0);
+
+    const char *m1 = "<html><head><meta charset=\"ISO-8859-1\"></head>";
+    ASSERT_EQ(nm_charset_sniff_html(m1, strlen(m1), lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "iso-8859-1");
+
+    const char *m2 = "<meta http-equiv=\"Content-Type\" "
+                     "content=\"text/html; charset=windows-1252\">";
+    ASSERT_EQ(nm_charset_sniff_html(m2, strlen(m2), lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "windows-1252");
+
+    const char *m3 = "<meta name=\"x\" content=\"nope\"><meta charset=utf-8>";
+    ASSERT_EQ(nm_charset_sniff_html(m3, strlen(m3), lab, sizeof(lab)), 1);
+    ASSERT_STR_EQ(lab, "utf-8");
+
+    const char *m4 = "<metadata charset=\"bad\">";
+    ASSERT_EQ(nm_charset_sniff_html(m4, strlen(m4), lab, sizeof(lab)), 0);
+
+    /* Past the 1024-byte sniff window. */
+    char big[2048];
+    memset(big, ' ', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    memcpy(big + 1500, "<meta charset=\"windows-1252\">", 29);
+    ASSERT_EQ(nm_charset_sniff_html(big, 1600, lab, sizeof(lab)), 0);
+}
+
+static void test_charset_precedence(void)
+{
+    char lab[32];
+    const char *bom = "\xEF\xBB\xBF<meta charset=windows-1252>";
+    nm_charset_for_body("text/html; charset=iso-8859-1", 1, bom, strlen(bom),
+                        lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "utf-8");
+
+    const char *meta = "<meta charset=windows-1252>";
+    nm_charset_for_body("text/html; charset=iso-8859-1", 1, meta,
+                        strlen(meta), lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "iso-8859-1");
+
+    nm_charset_for_body(NULL, 1, meta, strlen(meta), lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "windows-1252");
+
+    nm_charset_for_body(NULL, 0, meta, strlen(meta), lab, sizeof(lab));
+    ASSERT_STR_EQ(lab, "utf-8");
+}
+
+static void test_charset_decode_utf8(void)
+{
+    char *s = dec("h\xC3\xA9", 3, "utf-8");
+    ASSERT_STR_EQ(s, "h\xC3\xA9");
+    free(s);
+
+    /* BOM stripped; valid bytes kept. */
+    s = dec("\xEF\xBB\xBFok", 5, "utf-8");
+    ASSERT_STR_EQ(s, "ok");
+    free(s);
+
+    /* Malformed input becomes U+FFFD. */
+    s = dec("a\xFF"
+            "b",
+            3, "utf-8");
+    ASSERT_STR_EQ(s, "a\xEF\xBF\xBD"
+                     "b");
+    free(s);
+
+    s = dec("\xE2\x82", 2, "utf-8");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD");
+    free(s);
+
+    /* Unknown labels fall back to UTF-8 sanitization. */
+    s = dec("a\xE9", 2, "x-made-up");
+    ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
+    free(s);
+}
+
+static void test_charset_decode_legacy(void)
+{
+    char *s = dec("caf\xE9 \x80 \x99", 8, "windows-1252");
+    ASSERT_STR_EQ(s, "caf\xC3\xA9 \xE2\x82\xAC \xE2\x84\xA2");
+    free(s);
+
+    /* ISO-8859-1 uses the HTML C1 mapping (windows-1252). */
+    s = dec("\xE9\x80", 2, "iso-8859-1");
+    ASSERT_STR_EQ(s, "\xC3\xA9\xE2\x82\xAC");
+    free(s);
+
+    /* Undefined windows-1252 slots map to their C1 codepoint. */
+    s = dec("\x81", 1, "windows-1252");
+    ASSERT_STR_EQ(s, "\xC2\x81");
+    free(s);
+
+    s = dec("a\xE9", 2, "us-ascii");
+    ASSERT_STR_EQ(s, "a\xEF\xBF\xBD");
+    free(s);
+}
+
+static void test_charset_decode_utf16(void)
+{
+    const char le[] = "\xFF\xFEh\0i\0";
+    char *s = dec(le, sizeof(le) - 1, "utf-16le");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    const char be[] = "\xFE\xFF\0h\0i";
+    s = dec(be, sizeof(be) - 1, "utf-16be");
+    ASSERT_STR_EQ(s, "hi");
+    free(s);
+
+    /* Label utf-16 follows the BOM; a surrogate pair decodes. */
+    const char pair[] = "\xFE\xFF\xD8\x3D\xDE\x00";
+    s = dec(pair, sizeof(pair) - 1, "utf-16");
+    ASSERT_STR_EQ(s, "\xF0\x9F\x98\x80");
+    free(s);
+
+    /* Unpaired surrogate and odd trailing byte -> U+FFFD. */
+    const char bad[] = "\xFF\xFE\x00\xD8x";
+    s = dec(bad, sizeof(bad) - 1, "utf-16le");
+    ASSERT_STR_EQ(s, "\xEF\xBF\xBD\xEF\xBF\xBD");
+    free(s);
+
+    s = dec("", 0, "utf-8");
+    ASSERT_STR_EQ(s, "");
+    free(s);
+}
+
+int main(void)
+{
+    printf("test_charset:\n");
+    RUN_TEST(test_charset_content_type_parser);
+    RUN_TEST(test_charset_bom_and_sniff);
+    RUN_TEST(test_charset_precedence);
+    RUN_TEST(test_charset_decode_utf8);
+    RUN_TEST(test_charset_decode_legacy);
+    RUN_TEST(test_charset_decode_utf16);
+    TEST_SUMMARY();
+}

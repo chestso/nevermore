@@ -1,0 +1,482 @@
+/* charset.c - HTTP text charset resolution and UTF-8 normalization. */
+
+#include "charset.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define LABEL_MAX 32
+#define SNIFF_MAX 1024
+
+static char lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+static int is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
+           c == '\v';
+}
+
+static int eq_ci(const char *s, size_t n, const char *lit)
+{
+    size_t m = strlen(lit);
+    if (n != m)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if (lower(s[i]) != lit[i])
+            return 0;
+    return 1;
+}
+
+/* Copy a label trimmed and lowercased into out; 0 when empty or too
+ * long for the caller's buffer. */
+static int set_label(char *out, size_t cap, const char *s, size_t n)
+{
+    if (!out || cap == 0)
+        return 0;
+    while (n > 0 && is_space(*s)) {
+        s++;
+        n--;
+    }
+    while (n > 0 && is_space(s[n - 1]))
+        n--;
+    if (n == 0 || n >= cap)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        out[i] = lower(s[i]);
+    out[n] = '\0';
+    return 1;
+}
+
+/* Find a `charset=` parameter in a bounded Content-Type-like value. */
+static int charset_param(const char *ct, size_t n, char *out, size_t cap)
+{
+    size_t i = 0;
+    while (i < n) {
+        /* Skip the media type or the previous parameter to its ';'. */
+        while (i < n && ct[i] != ';')
+            i++;
+        if (i >= n)
+            return 0;
+        i++;
+        while (i < n && is_space(ct[i]))
+            i++;
+        size_t ns = i;
+        while (i < n && ct[i] != '=' && ct[i] != ';' && !is_space(ct[i]))
+            i++;
+        size_t nl = i - ns;
+        while (i < n && is_space(ct[i]))
+            i++;
+        if (i >= n || ct[i] != '=') {
+            /* No value: the next loop pass skips to the next ';'. */
+            continue;
+        }
+        i++;
+        while (i < n && is_space(ct[i]))
+            i++;
+        if (i >= n)
+            return 0;
+        const char *vs;
+        size_t vl;
+        if (ct[i] == '"') {
+            i++;
+            vs = ct + i;
+            while (i < n && ct[i] != '"')
+                i++;
+            vl = (size_t)(ct + i - vs);
+            if (i < n)
+                i++;
+        } else {
+            vs = ct + i;
+            while (i < n && ct[i] != ';' && !is_space(ct[i]))
+                i++;
+            vl = (size_t)(ct + i - vs);
+        }
+        if (eq_ci(ct + ns, nl, "charset") && vl > 0)
+            return set_label(out, cap, vs, vl);
+    }
+    return 0;
+}
+
+int nm_charset_bom(const char *body, size_t len, char *out, size_t cap)
+{
+    if (!body || len < 2)
+        return 0;
+    const unsigned char *u = (const unsigned char *)body;
+    if (len >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
+        return set_label(out, cap, "utf-8", 5);
+    if (u[0] == 0xFF && u[1] == 0xFE)
+        return set_label(out, cap, "utf-16le", 8);
+    if (u[0] == 0xFE && u[1] == 0xFF)
+        return set_label(out, cap, "utf-16be", 8);
+    return 0;
+}
+
+int nm_charset_from_content_type(const char *ct, char *out, size_t cap)
+{
+    if (!ct)
+        return 0;
+    return charset_param(ct, strlen(ct), out, cap);
+}
+
+/* Parse one attribute from a <meta ...> tag slice; returns the new pos
+ * and sets the value bounds (unquoted or quoted). */
+static size_t meta_attr(const char *s, size_t n, size_t p, char *name,
+                        size_t name_cap, const char **val, size_t *vlen)
+{
+    *val = NULL;
+    *vlen = 0;
+    while (p < n && is_space(s[p]))
+        p++;
+    size_t ns = p;
+    while (p < n && s[p] != '=' && s[p] != '>' && !is_space(s[p]))
+        p++;
+    size_t nl = p - ns;
+    size_t k = 0;
+    while (k < nl && k + 1 < name_cap) {
+        name[k] = lower(s[ns + k]);
+        k++;
+    }
+    name[k] = '\0';
+    while (p < n && is_space(s[p]))
+        p++;
+    if (p < n && s[p] == '=') {
+        p++;
+        while (p < n && is_space(s[p]))
+            p++;
+        if (p < n && (s[p] == '"' || s[p] == '\'')) {
+            char q = s[p++];
+            *val = s + p;
+            while (p < n && s[p] != q)
+                p++;
+            *vlen = (size_t)(s + p - *val);
+            if (p < n)
+                p++;
+        } else {
+            *val = s + p;
+            while (p < n && s[p] != '>' && !is_space(s[p]))
+                p++;
+            *vlen = (size_t)(s + p - *val);
+        }
+    }
+    return p;
+}
+
+int nm_charset_sniff_html(const char *body, size_t len, char *out,
+                          size_t cap)
+{
+    if (!body || len == 0)
+        return 0;
+    size_t lim = len < SNIFF_MAX ? len : SNIFF_MAX;
+    for (size_t i = 0; i + 5 < lim; i++) {
+        if (body[i] != '<')
+            continue;
+        if (!eq_ci(body + i + 1, 4, "meta"))
+            continue;
+        char after = i + 5 < lim ? body[i + 5] : '\0';
+        if (!(is_space(after) || after == '/' || after == '>' || after == '\0'))
+            continue;
+        size_t p = i + 5;
+        char cs[LABEL_MAX] = { 0 };
+        int has_cs = 0;
+        int http_equiv = 0;
+        const char *content = NULL;
+        size_t content_len = 0;
+        while (p < lim && body[p] != '>') {
+            while (p < lim && (is_space(body[p]) || body[p] == '/'))
+                p++;
+            if (p >= lim || body[p] == '>')
+                break;
+            char name[24];
+            const char *val;
+            size_t vlen;
+            p = meta_attr(body, lim, p, name, sizeof(name), &val, &vlen);
+            if (val && strcmp(name, "charset") == 0 && vlen > 0) {
+                set_label(cs, sizeof(cs), val, vlen);
+                has_cs = cs[0] != '\0';
+            } else if (val && strcmp(name, "http-equiv") == 0 &&
+                       eq_ci(val, vlen, "content-type")) {
+                http_equiv = 1;
+            } else if (val && strcmp(name, "content") == 0) {
+                content = val;
+                content_len = vlen;
+            }
+        }
+        if (has_cs)
+            return set_label(out, cap, cs, strlen(cs));
+        if (http_equiv && content &&
+            charset_param(content, content_len, out, cap))
+            return 1;
+        i = p < lim ? p : lim - 1;
+    }
+    return 0;
+}
+
+void nm_charset_for_body(const char *ct, int is_html, const char *body,
+                         size_t len, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (nm_charset_bom(body, len, out, cap))
+        return;
+    if (nm_charset_from_content_type(ct, out, cap))
+        return;
+    if (is_html && nm_charset_sniff_html(body, len, out, cap))
+        return;
+    set_label(out, cap, "utf-8", 5);
+}
+
+/* ---------------------------------------------------------------- */
+/* UTF-8 validation (json.c's maximal-subpart rule)                  */
+/* ---------------------------------------------------------------- */
+
+static size_t utf8_scan(const char *s, size_t len, size_t *subpart)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    unsigned char c = u[0];
+    size_t expected;
+    unsigned char lo = 0x80, hi = 0xBF;
+
+    if (c < 0x80) {
+        if (subpart)
+            *subpart = 1;
+        return 1;
+    }
+    if (c >= 0xC2 && c <= 0xDF) {
+        expected = 2;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        expected = 3;
+        if (c == 0xE0)
+            lo = 0xA0;
+        else if (c == 0xED)
+            hi = 0x9F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        expected = 4;
+        if (c == 0xF0)
+            lo = 0x90;
+        else if (c == 0xF4)
+            hi = 0x8F;
+    } else {
+        if (subpart)
+            *subpart = 1;
+        return 0;
+    }
+    size_t k = 1;
+    for (; k < expected; k++) {
+        unsigned l = (k == 1) ? lo : 0x80;
+        unsigned h = (k == 1) ? hi : 0xBF;
+        if (k >= len || u[k] < l || u[k] > h)
+            break;
+    }
+    if (k == expected) {
+        if (subpart)
+            *subpart = expected;
+        return expected;
+    }
+    if (subpart)
+        *subpart = k;
+    return 0;
+}
+
+static void put_byte(NmStrBuf *out, char c)
+{
+    nm_strbuf_add(out, &c, 1);
+}
+
+static void put_utf8(NmStrBuf *out, unsigned long cp)
+{
+    char b[4];
+    size_t n;
+    if (cp < 0x80) {
+        b[0] = (char)cp;
+        n = 1;
+    } else if (cp < 0x800) {
+        b[0] = (char)(0xC0 | (cp >> 6));
+        b[1] = (char)(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        b[0] = (char)(0xE0 | (cp >> 12));
+        b[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        b[2] = (char)(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        b[0] = (char)(0xF0 | (cp >> 18));
+        b[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        b[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        b[3] = (char)(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    nm_strbuf_add(out, b, n);
+}
+
+static void put_replacement(NmStrBuf *out)
+{
+    nm_strbuf_add(out, "\xEF\xBF\xBD", 3);
+}
+
+static void decode_utf8(const char *src, size_t len, NmStrBuf *out)
+{
+    size_t i = 0;
+    if (len >= 3 && (unsigned char)src[0] == 0xEF &&
+        (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF)
+        i = 3;
+    while (i < len) {
+        size_t sub = 1;
+        size_t n = utf8_scan(src + i, len - i, &sub);
+        if (n > 0) {
+            nm_strbuf_add(out, src + i, n);
+            i += n;
+        } else {
+            put_replacement(out);
+            i += sub ? sub : 1;
+        }
+    }
+}
+
+static void decode_ascii(const char *src, size_t len, NmStrBuf *out)
+{
+    for (size_t i = 0; i < len; i++) {
+        if ((unsigned char)src[i] < 0x80)
+            put_byte(out, src[i]);
+        else
+            put_replacement(out);
+    }
+}
+
+/* windows-1252 0x80..0x9F; undefined slots map to their C1 codepoint
+ * (the HTML decoding's direct-index behavior). 0xA0..0xFF map direct. */
+static const unsigned short WIN1252_C1[32] = {
+    0x20AC,
+    0x0081,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0x0160,
+    0x2039,
+    0x0152,
+    0x008D,
+    0x017D,
+    0x008F,
+    0x0090,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0x0161,
+    0x203A,
+    0x0153,
+    0x009D,
+    0x017E,
+    0x0178,
+};
+
+static void decode_win1252(const char *src, size_t len, NmStrBuf *out)
+{
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80)
+            put_byte(out, (char)c);
+        else if (c < 0xA0)
+            put_utf8(out, WIN1252_C1[c - 0x80]);
+        else
+            put_utf8(out, c);
+    }
+}
+
+static void decode_utf16(const char *src, size_t len, int be, NmStrBuf *out)
+{
+    size_t i = 0;
+    if (len >= 2) {
+        const unsigned char *u = (const unsigned char *)src;
+        if (!be && u[0] == 0xFF && u[1] == 0xFE)
+            i = 2;
+        else if (be && u[0] == 0xFE && u[1] == 0xFF)
+            i = 2;
+    }
+    while (i < len) {
+        if (i + 1 >= len) {
+            put_replacement(out);
+            break;
+        }
+        const unsigned char *u = (const unsigned char *)(src + i);
+        unsigned long w = be ? ((unsigned long)u[0] << 8) | u[1]
+                             : (unsigned long)u[0] | ((unsigned long)u[1] << 8);
+        if (w >= 0xD800 && w <= 0xDBFF) {
+            if (i + 3 < len) {
+                const unsigned char *u2 =
+                    (const unsigned char *)(src + i + 2);
+                unsigned long w2 =
+                    be ? ((unsigned long)u2[0] << 8) | u2[1]
+                       : (unsigned long)u2[0] | ((unsigned long)u2[1] << 8);
+                if (w2 >= 0xDC00 && w2 <= 0xDFFF) {
+                    unsigned long cp =
+                        0x10000 + ((w - 0xD800) << 10) + (w2 - 0xDC00);
+                    put_utf8(out, cp);
+                    i += 4;
+                    continue;
+                }
+            }
+            put_replacement(out);
+            i += 2;
+        } else if (w >= 0xDC00 && w <= 0xDFFF) {
+            put_replacement(out);
+            i += 2;
+        } else {
+            put_utf8(out, w);
+            i += 2;
+        }
+    }
+}
+
+int nm_charset_decode(const char *src, size_t len, const char *label,
+                      NmStrBuf *out)
+{
+    if (!out)
+        return -1;
+    nm_strbuf_reset(out);
+    if (!src)
+        len = 0;
+    char lab[LABEL_MAX];
+    if (!set_label(lab, sizeof(lab), label ? label : "utf-8",
+                   label ? strlen(label) : 5))
+        snprintf(lab, sizeof(lab), "utf-8");
+
+    if (strcmp(lab, "utf-16") == 0) {
+        int be = 0;
+        if (len >= 2) {
+            const unsigned char *u = (const unsigned char *)src;
+            if (u[0] == 0xFE && u[1] == 0xFF)
+                be = 1;
+        }
+        decode_utf16(src, len, be, out);
+    } else if (strcmp(lab, "utf-16le") == 0 ||
+               strcmp(lab, "utf16le") == 0) {
+        decode_utf16(src, len, 0, out);
+    } else if (strcmp(lab, "utf-16be") == 0 ||
+               strcmp(lab, "utf16be") == 0) {
+        decode_utf16(src, len, 1, out);
+    } else if (strcmp(lab, "windows-1252") == 0 || strcmp(lab, "cp1252") == 0 ||
+               strcmp(lab, "iso-8859-1") == 0 ||
+               strcmp(lab, "iso8859-1") == 0 || strcmp(lab, "latin1") == 0 ||
+               strcmp(lab, "latin-1") == 0) {
+        decode_win1252(src, len, out);
+    } else if (strcmp(lab, "us-ascii") == 0 || strcmp(lab, "ascii") == 0) {
+        decode_ascii(src, len, out);
+    } else {
+        /* utf-8/utf8 and unknown labels: validate and repair as UTF-8. */
+        decode_utf8(src, len, out);
+    }
+    return nm_strbuf_ok(out) ? 0 : -1;
+}

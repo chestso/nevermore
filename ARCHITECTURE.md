@@ -981,7 +981,12 @@ the ledger answers. It lives and dies with the agent.
   decoded in text and in href/src/alt attributes, whitespace collapsed,
   relative links resolved against the final URL, early stop at the output
   cap); other text types and JSON/XML pass through verbatim; any other
-  content type is refused by name instead of dumping binary. There is no
+  content type is refused by name instead of dumping binary. Every decoded
+  body is normalized to valid UTF-8 first (`charset.c`): a BOM beats the
+  Content-Type charset, which beats an HTML `<meta>` declaration (first
+  1024 bytes), which beats UTF-8; UTF-8, UTF-16LE/BE, windows-1252,
+  iso-8859-1 (HTML C1 mapping) and US-ASCII are decoded, malformed bytes
+  become U+FFFD, and unknown labels are UTF-8-sanitized. There is no
   reachability latch: a dead host is a fact about that URL, not the tool's
   health.
 - **Worker processes are the one tool shape.** A worker-backed tool (every
