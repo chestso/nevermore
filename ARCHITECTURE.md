@@ -1010,9 +1010,11 @@ the ledger answers. It lives and dies with the agent.
   a more specific URL.`) when more page text exists; the next offset is
   computed from the page bytes that actually fit, so consecutive pages stitch
   with no gap or overlap, and a tiny output budget falls back to a short
-  footer (`(Content truncated; offset=<next>)`). The raw body cap keeps the
-  narrower-URL footer (those bytes were never fetched, so no offset can
-  reach them). The output cap is the
+  footer (`(Content truncated; offset=<next>)`). A source body that hit the
+  2 MiB fetch cap names that limit in the footer (`(Content truncated: the
+  page exceeded the 2 MiB fetch limit, so the remaining text is
+  unavailable.)`) and offers no offset: those bytes were never received. The
+  output cap is the
   `web_fetch_max_output` key (default `NM_TOOL_MAX_OUTPUT`, 30000 bytes; the
   tool clamps the effective value to `NM_WEBFETCH_MAX_OUTPUT_CEILING`, 256
   KiB, well under the protocol's 1 MiB cap) and the tool finishes through

@@ -1362,6 +1362,7 @@ static void test_web_fetch_output_truncation(void)
     ASSERT_NOT_NULL(strstr(r.output, "Content truncated"));
     ASSERT_NOT_NULL(strstr(r.output, "Call web_fetch with offset="));
     ASSERT_TRUE(wf_footer_offset(r.output) > 0);
+    ASSERT_NULL(strstr(r.output, "2 MiB fetch limit"));
     ASSERT_NULL(strstr(r.output, "bytes omitted"));
     ASSERT_TRUE(strlen(r.output) < 30500);
     nm_tool_result_free(&r);
@@ -1406,7 +1407,47 @@ static void test_web_fetch_body_cap_truncates(void)
     ASSERT_EQ(r.status, NM_TOOL_OK);
     ASSERT_NOT_NULL(strstr(r.output, "HEAD"));
     ASSERT_NULL(strstr(r.output, "TAIL"));
-    ASSERT_NOT_NULL(strstr(r.output, "Content truncated."));
+    ASSERT_NOT_NULL(strstr(r.output, "exceeded the 2 MiB fetch limit"));
+    ASSERT_TRUE(wf_footer_offset(r.output) < 0);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+}
+
+/* When the raw body cap and the output cap both bite, the result names
+ * the fetch limit and offers no offset: the bytes past 2 MiB were never
+ * received, so no continuation exists. */
+static void test_web_fetch_body_cap_beats_offset(void)
+{
+    const size_t n = 2u * 1024u * 1024u + 1000u;
+    char *resp = malloc(n + 256);
+    ASSERT_NOT_NULL(resp);
+    size_t off = (size_t)snprintf(
+        resp, n + 256,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+        n);
+    memset(resp + off, 'a', n);
+    off += n;
+    resp[off] = '\0';
+
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/bigtext\"}", base);
+
+    wf_set_max_output(512);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "exceeded the 2 MiB fetch limit"));
+    ASSERT_NULL(strstr(r.output, "Call web_fetch with offset="));
+    ASSERT_TRUE(wf_footer_offset(r.output) < 0);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -1769,6 +1810,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_empty_body);
     RUN_TEST(test_web_fetch_output_truncation);
     RUN_TEST(test_web_fetch_body_cap_truncates);
+    RUN_TEST(test_web_fetch_body_cap_beats_offset);
     RUN_TEST(test_web_fetch_large_response_head_succeeds);
     RUN_TEST(test_web_fetch_redirect_resets_head_buffer);
     RUN_TEST(test_web_fetch_long_header_line_is_skipped);
