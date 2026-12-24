@@ -61,6 +61,7 @@ EXTRA_DIST = \
     drop.h \
     history.h \
     identity.h \
+    httpget.h \
     json.h \
     nevermore.h \
     clock.h \
@@ -184,6 +185,8 @@ nevermore_SOURCES = \
     sysout.c \
     tools_internal.h \
     tools.c \
+    httpget.h \
+    httpget.c \
     tools_file.c \
     tools_websearch.c \
     tools_exec.c \
