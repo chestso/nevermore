@@ -188,78 +188,9 @@ int nm_openai_chat_wait_ms(NmChatStream *h);
 int nm_openai_chat_finishing(NmChatStream *h);
 void nm_openai_chat_end(NmChatStream *h);
 
-/* Blocking one-shot JSON fetch — GONE (2026-10-07): the catalog seam
- * below is the only one-shot fetch. `nm_fetch_json` and
- * `nm_openai_models` had no production caller left once every provider
- * moved onto the seam, and a blocking drive nothing calls is dead
- * code. The blocking drive of the seam is `nm_catalog_run`. */
-
-/* ---------------------------------------------------------------- */
-/* Async one-shot JSON fetch (the catalog seam's engine)             */
-/* ---------------------------------------------------------------- */
-
-/* The fetch reports the SAME three states the provider catalog seam
- * does (NmFetchStatus, provider.h): the fetch is that seam's engine,
- * and one vocabulary keeps step loops uniform. PENDING is not an
- * error: step again when nm_fetch_source says the socket is ready. */
-
-typedef struct NmFetchStream NmFetchStream;
-
-/* Open the connection (non-blocking) and queue the request; NULL when
- * the base URL is unusable, the connect could not start, or on OOM.
- * The connect's failure detail is in nm_fetch_json's *err slot. */
-NmFetchStream *nm_fetch_begin(const char *base_url, const char *method,
-                              const char *path, const char *auth_header,
-                              const char *api_key,
-                              const NmRequestHeader *extra, size_t n_extra,
-                              const char *body);
-
-/* The catalog DOCUMENT fetch: a big JSON document of which only a few
- * top-level members are wanted (the model catalog document: 5.9 MB,
- * 230 providers, two of them ours).
- *
- *  - `keep` names the members worth BUILDING; the rest of the document
- *    is scanned and dropped, so the tree is the wanted members and not
- *    the whole document (~50 MB of tree when built whole, measured).
- *    The names are copied: the caller's array need not outlive the
- *    fetch.
- *  - `max_body` is the response body cap in bytes (0 = the 4 MiB
- *    default). The document is bigger than the default and grows with
- *    every provider it lists, so the cap is the caller's — a backstop
- *    against a runaway peer, not a budget.
- *
- * The request is tokenless and carries no provider headers: the
- * document is public and belongs to another vendor. */
-NmFetchStream *nm_fetch_begin_document(const char *base_url, const char *path,
-                                       const char *const *keep,
-                                       size_t n_keep, size_t max_body);
-
-/* One non-blocking pump: connect -> send -> read head+body -> parse. */
-NmFetchStatus nm_fetch_step(NmFetchStream *f);
-
-/* What to wait on (handle + interest), or {-1} when nothing is open. */
-NmSource nm_fetch_source(NmFetchStream *f);
-
-/* The fetch's deadline seam (the event loop's only timer input for a
- * fetch): milliseconds until it wants a step with no fd ready — the
- * transport's connect/handshake budget while those phases run, then
- * the response's own inactivity budget — or -1 when it is purely
- * interest-driven (or finished). 0 means a deadline is spent: the next
- * step fails the fetch. */
-int nm_fetch_wait_ms(const NmFetchStream *f);
-
-/* Transfer the parsed document out (NM_FETCH_OK only; NULL otherwise).
- * The caller owns it: nm_json_free when done. */
-NmJson *nm_fetch_take(NmFetchStream *f);
-
-/* Close the connection and free everything (cancel any time). */
-void nm_fetch_end(NmFetchStream *f);
-
-/* HTTP status code of the response (0 if not yet received or error). */
-int nm_fetch_http_status(const NmFetchStream *f);
-
-/* Header value from the response (NULL if absent or not yet received). */
-const char *nm_fetch_header(const NmFetchStream *f, const char *name);
+/* The one-shot fetch engine (NmFetchStream / nm_fetch_*) lives in
+ * request.h; the catalog seam below wraps it, and its blocking drive
+ * is `nm_catalog_run`. */
 
 /* ---------------------------------------------------------------- */
 /* A provider's one-request catalog fetch                            */

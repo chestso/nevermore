@@ -426,10 +426,17 @@ test_idna_CFLAGS = $(TEST_CFLAGS)
 test_url_SOURCES = test_url.c ../src/url.c ../src/idna.c ../src/strbuf.c
 test_url_CFLAGS = $(TEST_CFLAGS)
 
-# The shared request-header set: order, defaults, skip rules, exact auth
-# sizing and redaction markers. Pure strings, no network.
-test_request_SOURCES = test_request.c ../src/request.c
-test_request_CFLAGS = $(TEST_CFLAGS)
+# The shared request layer: the header-set builder (order, defaults,
+# skip rules, exact auth sizing, redaction markers) and the one-shot
+# exchange engine against the scripted pump server.
+test_request_SOURCES = test_request.c net_server.c fake_clock.c \
+    ../src/request.c ../src/transport.c ../src/transport_socket.c \
+    ../src/addr_policy.c ../src/inflate.c ../src/addr_cache.c \
+    ../src/conf.c ../src/wire_recorder.c ../src/json.c ../src/strbuf.c \
+    ../src/url.c ../src/idna.c $(TEST_TLS_SOURCE)
+test_request_CFLAGS = $(TEST_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)
+test_request_LDFLAGS = $(TEST_TLS_LDFLAGS_EXTRA)
+test_request_LDADD = $(TEST_TLS_LIBS)
 
 # The pure web-text half: the http(s) reference resolver (src/url.c) and
 # the one-pass HTML to markdown-ish converter (src/html_text.c). Canned

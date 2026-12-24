@@ -1,89 +1,27 @@
-/* httpget.c - the shared worker-side bounded HTTP GET (see httpget.h). */
+/* httpget.c - the worker-facing bounded HTTP GET (see httpget.h): a
+ * thin policy wrapper over the shared one-shot exchange engine
+ * (request.h). Total deadline, truncating body cap, no pool. */
 
 #include "httpget.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#include "clock.h" /* the total deadline */
-#include "drive.h" /* nm_drive_run: the bounded synchronous pump */
-#include "url.h"   /* nm_url_split: the ONE URL parser */
+#include "drive.h"   /* nm_drive_run: the bounded synchronous pump */
+#include "request.h" /* NmExchange: the shared exchange engine */
+#include "url.h"     /* nm_url_split: bad-URL validation */
 
 typedef struct
 {
-    NmConnection *conn;
-    NmHttpGetResult *res;
-    const NmHttpGetOpts *opts;
-    double deadline;
-    int sent;   /* request on the wire (phase READING) */
-    int failed; /* terminal failure: `detail` and `status` say which */
-    NmHttpGetStatus status;
+    NmExchange *x;
+    NmFetchStatus status;
 } HttpGetDrive;
-
-static void hg_fail(HttpGetDrive *d, NmHttpGetStatus st, const char *detail)
-{
-    d->status = st;
-    d->failed = 1;
-    snprintf(d->res->detail, sizeof(d->res->detail), "%s",
-             detail && *detail ? detail : "request failed");
-}
 
 static int hg_step(void *vp)
 {
     HttpGetDrive *d = vp;
-    NmHttpGetResult *res = d->res;
-    for (;;) {
-        if (nm_monotonic_seconds() >= d->deadline) {
-            char msg[64];
-            snprintf(msg, sizeof(msg), "request timed out after %d ms",
-                     d->opts->timeout_ms);
-            hg_fail(d, NM_HTTPGET_TIMEOUT, msg);
-            return 0;
-        }
-        if (!d->sent) {
-            NmTransportStatus ts = nm_connection_step(d->conn);
-            if (ts == NM_TRANSPORT_PENDING)
-                return 1;
-            if (ts != NM_TRANSPORT_OK) {
-                const char *err = nm_connection_last_error(d->conn);
-                hg_fail(d, NM_HTTPGET_FAILED,
-                        err && *err ? err : "request failed");
-                return 0;
-            }
-            d->sent = 1;
-        }
-        /* One byte past the cap is read so an exact-cap body is not
-         * falsely marked truncated; the trim happens right here. */
-        if (d->opts->body_max && res->body.len > d->opts->body_max) {
-            res->body.len = d->opts->body_max;
-            res->body.p[res->body.len] = '\0';
-            res->body_truncated = 1;
-            return 0;
-        }
-        size_t want = 4096;
-        if (d->opts->body_max) {
-            size_t room = d->opts->body_max + 1 - res->body.len;
-            if (want > room)
-                want = room;
-        }
-        if (nm_strbuf_grow(&res->body, want) != 0) {
-            hg_fail(d, NM_HTTPGET_OOM, "out of memory");
-            return 0;
-        }
-        long n = nm_read_body(d->conn, res->body.p + res->body.len, want);
-        if (n == NM_READ_WOULD_BLOCK)
-            return 1;
-        if (n < 0) {
-            const char *err = nm_connection_last_error(d->conn);
-            hg_fail(d, NM_HTTPGET_FAILED,
-                    err && *err ? err : "read failed");
-            return 0;
-        }
-        if (n == 0)
-            return 0; /* body complete */
-        res->body.len += (size_t)n;
-        res->body.p[res->body.len] = '\0';
-    }
+    d->status = nm_exchange_step(d->x);
+    return d->status == NM_FETCH_PENDING;
 }
 
 static size_t hg_fill(const void *vp, NmSource *out, size_t cap)
@@ -91,7 +29,7 @@ static size_t hg_fill(const void *vp, NmSource *out, size_t cap)
     const HttpGetDrive *d = vp;
     if (!cap)
         return 0;
-    NmSource src = nm_connection_source(d->conn);
+    NmSource src = nm_exchange_source(d->x);
     if (src.handle < 0 || !src.flags)
         return 0;
     out[0] = src;
@@ -101,11 +39,7 @@ static size_t hg_fill(const void *vp, NmSource *out, size_t cap)
 static int hg_wait_ms(const void *vp)
 {
     const HttpGetDrive *d = vp;
-    int left = nm_until_ms(d->deadline);
-    if (left <= 0)
-        return 0;
-    int cw = nm_connection_wait_ms(d->conn);
-    return cw >= 0 && cw < left ? cw : left;
+    return nm_exchange_wait_ms(d->x);
 }
 
 NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
@@ -124,6 +58,9 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
         return NM_HTTPGET_FAILED;
     }
 
+    /* Validate the URL before opening the engine so a malformed URL has
+     * its own status (the engine would report it as an immediate
+     * failure detail). */
     char host[256];
     int port = 0;
     NmTransportMode mode = NM_TRANSPORT_PLAIN;
@@ -132,54 +69,68 @@ NmHttpGetStatus nm_httpget_run(const char *url, const NmHttpGetOpts *opts,
         snprintf(res->detail, sizeof(res->detail), "invalid URL");
         return NM_HTTPGET_BAD_URL;
     }
-    if (!path || !*path)
-        path = "/";
 
-    NmConnectInfo ci;
-    ci.status = NM_TRANSPORT_OK;
-    ci.detail[0] = '\0';
-    NmConnection *conn = nm_connect_async_policy(host, port, mode,
-                                                 opts->connect_policy, &ci);
-    if (!conn) {
+    NmExchangeOpts xo = {
+        .method = "GET",
+        .base_url = url,
+        .path = NULL, /* the split's own path, "/" when empty */
+        .headers = opts->headers,
+        .n_headers = opts->n_headers,
+        .body = NULL,
+        .body_len = 0,
+        .body_max = opts->body_max,
+        .cap_mode = NM_BODY_CAP_TRUNCATE,
+        .timeout_mode = NM_TIMEOUT_TOTAL,
+        .timeout_ms = opts->timeout_ms,
+        .connect_policy = opts->connect_policy,
+        .pooled = 0,
+        .body_out = &res->body,
+        .tap_response = 0,
+    };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    if (!x) {
         snprintf(res->detail, sizeof(res->detail), "%s",
-                 ci.detail[0] ? ci.detail : "connect failed");
+                 err[0] ? err : "request failed");
+        if (strcmp(err, "invalid URL") == 0)
+            return NM_HTTPGET_BAD_URL;
         return NM_HTTPGET_FAILED;
     }
 
-    NmTransportStatus qs = nm_request_queue(conn, "GET", path, opts->headers,
-                                            opts->n_headers, NULL, 0);
-    if (qs != NM_TRANSPORT_OK && qs != NM_TRANSPORT_PENDING) {
-        const char *err = nm_connection_last_error(conn);
-        snprintf(res->detail, sizeof(res->detail), "%s",
-                 err && *err ? err : "request failed");
-        nm_connection_close(conn);
-        return NM_HTTPGET_FAILED;
-    }
-
-    HttpGetDrive d = { 0 };
-    d.conn = conn;
-    d.res = res;
-    d.opts = opts;
-    d.deadline = nm_monotonic_seconds() + (double)opts->timeout_ms / 1000.0;
+    HttpGetDrive d = { x, NM_FETCH_PENDING };
     NmDrive drive = { &d, hg_step, hg_fill, hg_wait_ms, NULL };
     nm_drive_run(&drive);
 
-    if (!d.failed) {
-        /* Capture the response fields before the close: both are owned
-         * by the connection. */
-        const NmResponse *resp = nm_response(conn);
-        res->status = resp ? resp->status : 0;
-        if (resp && resp->content_type)
-            snprintf(res->content_type, sizeof(res->content_type), "%s",
-                     resp->content_type);
-        const char *loc = nm_response_header(conn, "location");
+    if (d.status == NM_FETCH_OK) {
+        res->status = nm_exchange_status(x);
+        res->body_truncated = nm_exchange_body_truncated(x);
+        const char *ct = nm_exchange_header(x, "content-type");
+        if (ct)
+            snprintf(res->content_type, sizeof(res->content_type), "%s", ct);
+        const char *loc = nm_exchange_header(x, "location");
         if (loc)
             snprintf(res->location, sizeof(res->location), "%s", loc);
+    } else {
+        snprintf(res->detail, sizeof(res->detail), "%s",
+                 nm_exchange_error_detail(x));
+        if (!res->detail[0])
+            snprintf(res->detail, sizeof(res->detail), "request failed");
     }
-    nm_connection_close(conn);
-    if (d.failed)
-        return d.status;
-    return NM_HTTPGET_OK;
+    NmExchangeError xe = nm_exchange_error(x);
+    nm_exchange_end(x);
+
+    if (d.status == NM_FETCH_OK)
+        return NM_HTTPGET_OK;
+    switch (xe) {
+    case NM_XERR_TIMEOUT:
+        return NM_HTTPGET_TIMEOUT;
+    case NM_XERR_OOM:
+        return NM_HTTPGET_OOM;
+    case NM_XERR_BAD_URL:
+        return NM_HTTPGET_BAD_URL;
+    default:
+        return NM_HTTPGET_FAILED;
+    }
 }
 
 void nm_httpget_result_free(NmHttpGetResult *res)

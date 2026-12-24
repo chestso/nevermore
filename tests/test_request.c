@@ -4,12 +4,22 @@
 
 #include "request.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "conf.h"
+#include "fake_clock.h"
 #include "identity.h"
+#include "net_server.h"
 #include "test_helpers.h"
+#include "test_keepalive_pin.h"
+#include "test_net_helpers.h"
 
 /* Header order: Content-Type, Authorization (secret-marked), extras in
  * array order (empty pairs skipped), User-Agent last (default when the
@@ -114,12 +124,308 @@ static void test_headers_extra_cap_clamps(void)
     nm_request_headers_free(&hs);
 }
 
+/* ---------------------------------------------------------------- */
+/* The one-shot exchange engine against the scripted pump server     */
+/* ---------------------------------------------------------------- */
+
+static NmTsServer *rx_start(const NmTsRound *rs, int n)
+{
+    NmTsServer *s = nm_ts_start(rs, n);
+    if (!s)
+        fprintf(stderr, "  FAIL: %s:%d: nm_ts_start\n", __FILE__, __LINE__);
+    return s;
+}
+
+static int ex_drive(NmTsServer *s, NmExchange *x)
+{
+    for (;;) {
+        NmFetchStatus st = nm_exchange_step(x);
+        if (st != NM_FETCH_PENDING)
+            return st == NM_FETCH_OK ? 0 : -1;
+        NmSource src = nm_exchange_source(x);
+        if (src.handle >= 0 && src.flags) {
+            if (nm_ts_wait(s, src.handle, src.flags, 5000) == 0)
+                return -2;
+        } else {
+            nm_ts_pump(s);
+        }
+    }
+}
+
+#define RX_REPLY_201                                       \
+    "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\n" \
+    "X-Thing: yes\r\nContent-Length: 5\r\n"                \
+    "Connection: close\r\n\r\nhello"
+#define RX_REPLY_404                                  \
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n" \
+    "Connection: close\r\n\r\nmiss"
+#define RX_REPLY_JSON_NO_CLOSE                              \
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" \
+    "Content-Length: 2\r\n\r\n{}"
+
+static void test_exchange_raw_status_body_and_headers(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = RX_REPLY_201, .close_after_reply = 1 },
+        { .reply = RX_REPLY_404, .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/a/b?c=1",
+             nm_ts_port(s));
+
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .path = NULL,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_status(x), 201);
+    const NmStrBuf *b = nm_exchange_body(x);
+    ASSERT_NOT_NULL(b);
+    ASSERT_EQ(b->len, 5);
+    ASSERT_TRUE(strncmp(b->p, "hello", 5) == 0);
+    ASSERT_EQ(nm_exchange_body_truncated(x), 0);
+    ASSERT_STR_EQ(nm_exchange_header(x, "content-type"), "text/plain");
+    ASSERT_STR_EQ(nm_exchange_header(x, "X-THING"), "yes");
+    ASSERT_NULL(nm_exchange_header(x, "location"));
+    nm_exchange_end(x);
+
+    /* A non-2xx response is an ordinary OK exchange with its status;
+     * accepting it is the caller's policy. */
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_status(x), 404);
+    b = nm_exchange_body(x);
+    ASSERT_NOT_NULL(b);
+    ASSERT_TRUE(strncmp(b->p, "miss", 4) == 0);
+    nm_exchange_end(x);
+
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    ASSERT_TRUE(strstr(nm_ts_request(s, 0), "GET /a/b?c=1 HTTP/1.1"));
+    nm_ts_stop(s);
+}
+
+static void test_exchange_body_cap_exact_and_modes(void)
+{
+    static const NmTsRound rs[] = {
+        { .reply = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                   "Connection: close\r\n\r\nhello",
+          .close_after_reply = 1 },
+    };
+    NmTsServer *s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/x", nm_ts_port(s));
+
+    /* Exactly the cap: success, not truncated. */
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .body_max = 5,
+                          .cap_mode = NM_BODY_CAP_FAIL,
+                          .timeout_mode = NM_TIMEOUT_NONE };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_body(x)->len, 5);
+    ASSERT_EQ(nm_exchange_body_truncated(x), 0);
+    nm_exchange_end(x);
+
+    /* Over the cap in fail mode: BODY_LIMIT error. */
+    xo.body_max = 4;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), -1);
+    ASSERT_EQ(nm_exchange_error(x), NM_XERR_BODY_LIMIT);
+    ASSERT_TRUE(nm_exchange_error_detail(x)[0] != '\0');
+    nm_exchange_end(x);
+
+    /* Over the cap in truncate mode: keep the prefix and flag it. */
+    xo.cap_mode = NM_BODY_CAP_TRUNCATE;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ASSERT_EQ(ex_drive(s, x), 0);
+    ASSERT_EQ(nm_exchange_body(x)->len, 4);
+    ASSERT_TRUE(strncmp(nm_exchange_body(x)->p, "hell", 4) == 0);
+    ASSERT_EQ(nm_exchange_body_truncated(x), 1);
+    nm_exchange_end(x);
+
+    nm_ts_stop(s);
+}
+
+/* Pump the drive until the scripted server has the request, then
+ * advance the virtual clock past a budget and step once more. */
+static void ex_land_and_expire(NmTsServer *s, NmExchange *x,
+                               NmTimeoutMode mode, int timeout_ms)
+{
+    nm_test_clock_reset();
+    for (int i = 0; i < 200 && nm_ts_requests(s) == 0; i++) {
+        NmFetchStatus st = nm_exchange_step(x);
+        if (st != NM_FETCH_PENDING)
+            return;
+        NmSource src = nm_exchange_source(x);
+        if (src.handle >= 0 && src.flags)
+            nm_ts_wait(s, src.handle, src.flags, 20);
+        else
+            nm_ts_pump(s);
+    }
+    ASSERT_EQ(nm_ts_requests(s), 1);
+    ASSERT_EQ(nm_exchange_step(x), NM_FETCH_PENDING);
+    nm_test_clock_advance_ms(timeout_ms + 50);
+    ASSERT_EQ(nm_exchange_step(x), NM_FETCH_ERR);
+    ASSERT_EQ(nm_exchange_error(x), NM_XERR_TIMEOUT);
+    (void)mode;
+}
+
+static void test_exchange_timeouts_total_and_idle(void)
+{
+    static const NmTsRound rs[] = { { .action = NM_TS_STALL } };
+    NmTsServer *s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/stall", nm_ts_port(s));
+
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_TOTAL,
+                          .timeout_ms = 150 };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ex_land_and_expire(s, x, NM_TIMEOUT_TOTAL, 150);
+    ASSERT_NOT_NULL(strstr(nm_exchange_error_detail(x),
+                           "timed out after 150 ms"));
+    nm_exchange_end(x);
+
+    /* Idle mode: the clock is only armed on the wire and expires the
+     * same way once the peer goes silent. */
+    nm_test_clock_reset();
+    xo.timeout_mode = NM_TIMEOUT_IDLE;
+    xo.timeout_ms = 150;
+    x = nm_exchange_begin(&xo, err, sizeof(err));
+    ASSERT_NOT_NULL(x);
+    ex_land_and_expire(s, x, NM_TIMEOUT_IDLE, 150);
+    nm_exchange_end(x);
+
+    nm_ts_stop(s);
+}
+
+static void test_exchange_connect_refused_has_detail(void)
+{
+    static const NmTsRound rs[] = { { .reply = RX_REPLY_JSON_NO_CLOSE } };
+    NmTsServer *s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    int port = nm_ts_port(s);
+    nm_ts_kill(s); /* close the listener: the next dial is refused */
+
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/x", port);
+    NmExchangeOpts xo = { .method = "GET",
+                          .base_url = url,
+                          .pooled = 0,
+                          .timeout_mode = NM_TIMEOUT_NONE };
+    char err[NM_ERR_DETAIL_MAX];
+    NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+    if (x) {
+        ASSERT_EQ(ex_drive(s, x), -1);
+        ASSERT_EQ(nm_exchange_error(x), NM_XERR_OTHER);
+        ASSERT_TRUE(nm_exchange_error_detail(x)[0] != '\0');
+        nm_exchange_end(x);
+    } else {
+        ASSERT_TRUE(err[0] != '\0');
+    }
+    nm_ts_stop(s);
+}
+
+static void test_exchange_pooled_versus_fresh(void)
+{
+    static const NmTsRound rs[] = { { .reply = RX_REPLY_JSON_NO_CLOSE } };
+    NmConfig *cfg = nm_config_store();
+
+    /* pooled = 1: two exchanges ride one connection. */
+    nm_config_runtime_set(cfg, NM_CFG_KEY_KEEPALIVE, "on");
+    NmTsServer *s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/models",
+             nm_ts_port(s));
+    for (int i = 0; i < 2; i++) {
+        NmExchangeOpts xo = { .method = "GET",
+                              .base_url = url,
+                              .pooled = 1,
+                              .timeout_mode = NM_TIMEOUT_NONE };
+        char err[NM_ERR_DETAIL_MAX];
+        NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+        ASSERT_NOT_NULL(x);
+        ASSERT_EQ(ex_drive(s, x), 0);
+        nm_exchange_end(x);
+    }
+    ASSERT_EQ(nm_ts_accepts(s), 1);
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    nm_connection_pool_flush();
+    nm_ts_stop(s);
+
+    /* pooled = 0: every exchange dials fresh and closes. */
+    s = rx_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/models",
+             nm_ts_port(s));
+    for (int i = 0; i < 2; i++) {
+        NmExchangeOpts xo = { .method = "GET",
+                              .base_url = url,
+                              .pooled = 0,
+                              .timeout_mode = NM_TIMEOUT_NONE };
+        char err[NM_ERR_DETAIL_MAX];
+        NmExchange *x = nm_exchange_begin(&xo, err, sizeof(err));
+        ASSERT_NOT_NULL(x);
+        ASSERT_EQ(ex_drive(s, x), 0);
+        nm_exchange_end(x);
+    }
+    ASSERT_EQ(nm_ts_accepts(s), 2);
+    ASSERT_EQ(nm_ts_requests(s), 2);
+    nm_ts_stop(s);
+    nm_config_runtime_set(cfg, NM_CFG_KEY_KEEPALIVE, "off");
+}
+
+TEST_KEEPALIVE_PIN_CHECK();
+
 int main(void)
 {
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN); /* writes to closed sockets: EPIPE, not a signal */
+#endif
+    if (test_wsa_init() != 0) {
+        fprintf(stderr, "  FAIL: WSAStartup\n");
+        return 1;
+    }
+    NmConfig *cfg = nm_config_new();
+    if (!cfg) {
+        fprintf(stderr, "  FAIL: config store alloc\n");
+        return 1;
+    }
+    nm_config_set_store(cfg);
+    test_net_pin_keepalive_off(cfg);
+
     printf("test_request:\n");
+    RUN_TEST(test_keepalive_pin_is_set);
     RUN_TEST(test_headers_order_and_defaults);
     RUN_TEST(test_headers_custom_ua_and_optional_parts);
     RUN_TEST(test_headers_auth_is_exact_length);
     RUN_TEST(test_headers_extra_cap_clamps);
+    RUN_TEST(test_exchange_raw_status_body_and_headers);
+    RUN_TEST(test_exchange_body_cap_exact_and_modes);
+    RUN_TEST(test_exchange_timeouts_total_and_idle);
+    RUN_TEST(test_exchange_connect_refused_has_detail);
+    RUN_TEST(test_exchange_pooled_versus_fresh);
+    nm_connection_pool_flush();
+    nm_config_free(cfg);
     TEST_SUMMARY();
 }

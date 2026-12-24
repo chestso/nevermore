@@ -1,11 +1,11 @@
 /* httpget.h - one bounded HTTP GET from a tool worker.
  *
- * The shared seam behind the web tools' worker-side requests: web_search
- * and web_fetch both need the same thing — a plain GET over the transport
- * step machine, driven synchronously (nm_drive_run) but with ONE total
- * deadline covering connect, TLS handshake, send, response head and body,
- * and a cap on how many body bytes are kept. The worker process may block
- * in nm_drive_run; no single wait inside it is unbounded.
+ * The worker-facing policy wrapper over the shared one-shot exchange
+ * engine (request.h): web_search and web_fetch both need a plain GET
+ * driven synchronously (nm_drive_run) with ONE total deadline covering
+ * connect, TLS handshake, send, response head and body, and a cap on how
+ * many body bytes are kept. The worker process may block in
+ * nm_drive_run; no single wait inside it is unbounded.
  *
  * Memory: the body lives in the caller's NmStrBuf and is reset — capacity
  * kept — at entry, so a redirect chain reuses one allocation. Only one

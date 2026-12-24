@@ -84,6 +84,8 @@ docs/               wire specs and platform notes
 - `nevermore.c`, `provider*.c`, `source.c`, `catalog_data.h`: provider registry,
   vtables, shared OpenAI-compatible surface, picker data
 - `conf.c`: config store and its layers
+- `request.c`: the shared request-header set and the one-shot HTTP exchange
+  engine (connect/read/deadline loop; the fetch and web-tool wrappers ride it)
 - `openai_client.c`: shared wire client, SSE, usage mapping
 - `transport*.c`, `addr_cache.c`, TLS backends: connect walk, TLS handshake
   phase, HTTP framing
@@ -192,8 +194,9 @@ entry counts and `getenv` is never consulted directly.
   returns 0 when there is nothing to fetch (cached, gated off, or already in
   flight).
 
-The engine is `NmFetchStream` (`openai_client.c`), an async one-shot JSON fetch
-with a per-request **inactivity** budget (5 s of silence). A total budget cannot
+The engine is `NmFetchStream` (`request.c`, a thin JSON wrapper over the
+shared `NmExchange`), an async one-shot JSON fetch with a per-request
+**inactivity** budget (5 s of silence). A total budget cannot
 tell a slow peer from a hung one (the OpenRouter catalog is ~907 KB: ~0.3 s from
 the Cloudflare edge cache that serves it today, 2-3 s when a miss makes the
 origin generate it — the re-probe's "fast until it isn't", docs/OPENROUTER-API.md
@@ -973,15 +976,15 @@ the ledger answers. It lives and dies with the agent.
   `read_file_bytes` refuses non-regular paths before `fopen` and checks `ferror`
   after `fread`; a failed read fails with the cause and never reads as empty.
 - **One bounded GET serves the web tools** (`httpget.c`): `nm_httpget_run` is
-  a synchronous `nm_drive_run` pump over the transport's step machine —
-  connect, handshake, send, response head and body all end at ONE total
-  deadline, and `body_max` keeps at most that prefix (one byte past the cap is
-  read so an exact-cap body is not falsely marked truncated). The body lives
-  in the caller's `NmStrBuf` and is reset at entry with capacity kept, so a
-  redirect chain reuses one allocation; only one connection is open at a time
-  and it is closed on every path. The response `Content-Type` and `Location`
-  are copied before the close. GET only: a future tool that needs another
-  method widens the opts struct, never forks the seam.
+  a thin policy wrapper over the shared exchange engine (`request.c`) — a
+  synchronous `nm_drive_run` pump with ONE total deadline covering connect,
+  handshake, send, response head and body, a truncating `body_max` (one byte
+  past the cap is read so an exact-cap body is not falsely marked truncated)
+  and no connection pool. The body lives in the caller's `NmStrBuf` and is
+  reset at entry with capacity kept, so a redirect chain reuses one
+  allocation; only one connection is open at a time and it is closed on every
+  path. The response `Content-Type` and `Location` are copied before the
+  close. GET only.
 - **`web_search`** (`tools_websearch.c`) queries a local SearXNG from the
   hidden tool worker over that shared bounded GET, bounded by
   `searxng_timeout`, so no HTTP ever runs on the event-loop thread and the
