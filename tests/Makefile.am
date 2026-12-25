@@ -325,7 +325,7 @@ test_tls_LDADD = -lpthread $(TEST_TLS_LIBS)
 # the image byte half, which the attach path shares with the display
 # path — image_bytes.c is nacre-free precisely so this stays so; the
 # save's meta line is JSON, so json.c rides along).
-test_session_SOURCES = test_session.c ../src/session.c ../src/image_bytes.c ../src/size.c ../src/json.c
+test_session_SOURCES = test_session.c ../src/session.c ../src/image_bytes.c ../src/size.c ../src/json.c ../src/temp_file.c
 test_session_CFLAGS = $(TEST_CFLAGS)
 
 # Context: AGENTS.md discovery + system-prompt assembly (pure C,
@@ -475,7 +475,7 @@ test_webfetch_LDADD = -lpthread $(TEST_TLS_LIBS)
 # Agent: the full stream -> tool -> stream loop against a canned
 # loopback SSE server (the openai vtable with a test endpoint).
 test_agent_SOURCES = test_agent.c net_server.c ../src/clock.c ../src/agent.c ../src/conversation_id.c ../src/session.c \
-    ../src/image_bytes.c ../src/size.c \
+    ../src/image_bytes.c ../src/size.c ../src/temp_file.c \
     ../src/context.c \
     ../src/skills.c \
     ../src/file_ledger.c \

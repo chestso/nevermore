@@ -78,6 +78,11 @@ typedef struct NmImage
     char *marker_json;
     size_t marker_json_len;
     char *marker_text;
+    /* The store's own temp copy of the frozen bytes for an ATTACHed
+     * image: the marker's read_file address. NULL for tool/received
+     * images and when the temp copy could not be written. Removed with
+     * the session. */
+    char *reload_path;
     /* The request sequence in which this image was FIRST CARRIED
      * (0 = never sent yet). The age rule is `seq - first_seq < N`. */
     unsigned long first_seq;
@@ -185,8 +190,13 @@ long nm_session_attach_image(NmSession *s, const char *path, char *reason,
  * to its last component) replaces the path's basename in the image's
  * `alt` and its ATTACH marker. An absent/empty name falls back to the
  * path, so `nm_session_attach_image` is this with NULL. The clipboard
- * path attaches bytes fetched to a temp file under "clipboard.png" —
- * the temp path is meaningless to the model and gone after the attach. */
+ * path attaches bytes fetched to a temp file under its chat name
+ * ("clipboard-<n>.png") — the fetch's temp path is meaningless to the
+ * model and gone after the attach.
+ *
+ * Every ATTACHed image also gets a private temp copy of the frozen
+ * bytes (`reload_path`), named in the marker so the model can call
+ * read_file to see it again; it lives until the session is freed. */
 long nm_session_attach_image_named(NmSession *s, const char *path,
                                    const char *name, char *reason,
                                    size_t reason_cap);

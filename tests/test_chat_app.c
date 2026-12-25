@@ -7902,7 +7902,9 @@ static void test_clip_attach_all_triggers(void)
         NmConfig *cfg = clip_cfg(h, script);
         clip_fire(h, ways[i]);
         ASSERT_EQ(clip_drive_only(h, 5000), 0);
-        ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+        /* The fetch's own temp is gone; the session's reload copy is the
+         * one file left. */
+        ASSERT_EQ(clip_tmp_files(tmpdir), 1);
         const char *out = harness_read(h);
         ASSERT_TRUE(strstr(out, "image: clipboard.png — PNG 64x32, 126 B") !=
                     NULL);
@@ -7919,6 +7921,7 @@ static void test_clip_attach_all_triggers(void)
         (void)render_frame(h);
         ASSERT_FALSE(status_has(h, "+1 img "));
         harness_free(h);
+        ASSERT_EQ(clip_tmp_files(tmpdir), 0); /* the reload copy died too */
         nm_config_free(cfg);
     }
 }
@@ -8531,12 +8534,13 @@ static void test_clip_term_image_attaches(void)
     clip_term_types(h, "image/png text/plain", "P", 0);
     clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
     ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
-    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1); /* the session's reload copy */
     (void)render_frame(h);
     ASSERT_TRUE(status_has(h, "+1 img "));
     harness_submit(h, "/image");
     ASSERT_TRUE(strstr(harness_read(h), "images: 1 pending") != NULL);
     harness_free(h);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
 }
 
 static void test_clip_term_uri_list_mentions_and_undo(void)

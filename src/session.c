@@ -12,6 +12,7 @@
 #include "image_bytes.h"
 #include "json.h"
 #include "session.h"
+#include "temp_file.h"
 
 struct NmSession
 {
@@ -116,6 +117,8 @@ void nm_session_free(NmSession *s)
         free(s->images[i].part_json);
         free(s->images[i].marker_json);
         free(s->images[i].marker_text);
+        nm_temp_file_remove(s->images[i].reload_path);
+        free(s->images[i].reload_path);
     }
     free(s->images);
     free(s->msgs);
@@ -257,13 +260,13 @@ typedef enum
  * that cost a paragraph would cost a paragraph forever. */
 static char *build_marker_text(const char *alt, const char *tool,
                                NmMarkerKind kind, NmImageFormat fmt, int w,
-                               int h, size_t bytes)
+                               int h, size_t bytes, const char *reload_path)
 {
     char desc[NM_IMAGE_DESC_MAX];
     nm_image_describe(nm_image_format_name(fmt), w, h, bytes, desc,
                       sizeof(desc));
     const char *name = (alt && *alt) ? alt : "image";
-    char buf[512];
+    char buf[1024];
     switch (kind) {
     case NM_MARKER_TOOL:
         /* The one honest affordance: the tool that read the file can
@@ -279,11 +282,18 @@ static char *build_marker_text(const char *alt, const char *tool,
         break;
     case NM_MARKER_ATTACH:
     default:
-        /* No affordance: the store keeps the bytes, not a path, and the
-         * model has no tool that could send them again. */
-        snprintf(buf, sizeof(buf),
-                 "[image %s — %s — attached earlier, not repeated]", name,
-                 desc);
+        /* The store keeps the frozen bytes and a private temp copy: the
+         * marker hands the model the path read_file can take to bring
+         * the picture back. No path (the write failed): no affordance. */
+        if (reload_path && *reload_path)
+            snprintf(buf, sizeof(buf),
+                     "[image %s — %s — attached earlier, not repeated; "
+                     "call read_file %s to see it again]",
+                     name, desc, reload_path);
+        else
+            snprintf(buf, sizeof(buf),
+                     "[image %s — %s — attached earlier, not repeated]", name,
+                     desc);
         break;
     }
     return strdup(buf);
@@ -369,11 +379,25 @@ static long attach_core(NmSession *s, const unsigned char *bytes, size_t len,
         attach_reason(reason, reason_cap, "no memory");
         return -1;
     }
+    /* A user attachment's re-read copy: the store's frozen bytes land
+     * in a private temp file, and the marker names that path so the
+     * model can read_file it again. A failed write is not an attach
+     * failure: the marker simply keeps the no-affordance shape. */
+    char *reload_path = NULL;
+    if (kind == NM_MARKER_ATTACH) {
+        char tb[1024];
+        if (nm_temp_file_write(bytes, len, tb, sizeof(tb)) == 0) {
+            reload_path = strdup(tb);
+            if (!reload_path)
+                nm_temp_file_remove(tb);
+        }
+    }
     /* The name the marker and the alt show: the caller's name, reduced
      * to its last component (the path variant passes a path; the tool
      * passes a base name already). */
     const char *name = base_name(alt ? alt : "");
-    char *marker_text = build_marker_text(name, tool, kind, fmt, w, h, len);
+    char *marker_text = build_marker_text(name, tool, kind, fmt, w, h, len,
+                                          reload_path);
     size_t marker_len = 0;
     char *marker_json = marker_text ? build_marker_json(marker_text,
                                                         &marker_len)
@@ -383,6 +407,8 @@ static long attach_core(NmSession *s, const unsigned char *bytes, size_t len,
         free(part);
         free(marker_text);
         free(marker_json);
+        nm_temp_file_remove(reload_path);
+        free(reload_path);
         attach_reason(reason, reason_cap, "no memory");
         return -1;
     }
@@ -393,6 +419,8 @@ static long attach_core(NmSession *s, const unsigned char *bytes, size_t len,
         free(part);
         free(marker_text);
         free(marker_json);
+        nm_temp_file_remove(reload_path);
+        free(reload_path);
         attach_reason(reason, reason_cap, "no memory");
         return -1;
     }
@@ -403,6 +431,7 @@ static long attach_core(NmSession *s, const unsigned char *bytes, size_t len,
     img->marker_json = marker_json;
     img->marker_json_len = marker_len;
     img->marker_text = marker_text;
+    img->reload_path = reload_path;
     img->format = fmt;
     img->w = w;
     img->h = h;
@@ -540,7 +569,7 @@ long nm_session_attach_image_url(NmSession *s, const char *url, size_t len,
      * the store, and the model has no tool that could send them
      * again. */
     char *marker_text = build_marker_text("image", NULL, NM_MARKER_RECEIVED,
-                                          fmt, w, h, (size_t)n);
+                                          fmt, w, h, (size_t)n, NULL);
     size_t marker_len = 0;
     char *marker_json = marker_text ? build_marker_json(marker_text,
                                                         &marker_len)

@@ -1299,6 +1299,17 @@ Two halves, one sniffer.
   `nm_json_new_raw`. One cap, `NM_IMAGE_MAX_WIRE_BYTES` (8 MiB), bounds one
   image at attach. There is no display-side cap: refusing to render a payload
   already in the conversation would make the transcript lie.
+- **Reload on demand.** An ATTACHed image also gets `reload_path`: a private
+  `temp_file` copy of the frozen bytes (unique `nevermore-tmp-XXXXXX`, 0600),
+  named in the frozen ATTACH marker so an aged-out model can call `read_file`
+  on it and get the picture back. `read_file`'s image branch returns the bytes
+  as a tool result, the agent attaches them as a new store entry and fans them
+  out as a user message at the tail (append, never an in-place flip, so the
+  prefix cache stays whole); the tool image's own marker keeps the "call
+  read_file again" affordance. The copy is unlinked when the session is freed;
+  a failed temp write leaves the marker without the affordance and never fails
+  the attach. Tool-read images need no copy (their source path is the
+  affordance), and received images keep their no-affordance marker.
 - **A user image is shown once, where it is attached.** `/image <path>` posts
   the `![alt](data_url)` block to the content stream right under the naming line
   when the terminal renders it, and finalizes the block (so a second `/image`

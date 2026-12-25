@@ -486,9 +486,10 @@ tool are absent.
 **Attach:** `/image <path>` attaches an image to the next message (repeatable);
 `-i <path>` does the same in ask mode. PNG, JPEG and GIF up to 8 MiB are
 accepted. The file is read once at attach and frozen into the session, so later
-rounds never re-read it. On a graphics terminal (kitty, iTerm2/WezTerm, sixel)
-the image shows right under the attach line; elsewhere you get a one-line
-marker.
+rounds never re-read it. The store also keeps a private 0600 temp copy of the
+frozen bytes for the chat's life and names it in the aged-out marker. On a
+graphics terminal (kitty, iTerm2/WezTerm, sixel) the image shows right under
+the attach line; elsewhere you get a one-line marker.
 
 **Clipboard:** On a terminal that speaks the clipboard paste-event protocol
 (kitty, Ghostty, portty), the terminal's own paste key attaches an image or
@@ -515,9 +516,12 @@ request.
 
 **Age-out:** an image rides the request that introduced it and the next
 `image_live - 1` requests. After that it becomes a short frozen text marker such
-as `[image shot.png — PNG 800x600, 42.0 KiB — attached earlier, not repeated]`.
-The swap costs one re-bill of the prompt tail and keeps the cache valid after
-it.
+as `[image shot.png — PNG 800x600, 42.0 KiB — attached earlier, not repeated;
+call read_file /tmp/nevermore-tmp-XXXXXX to see it again]`. Calling `read_file`
+on that path attaches the picture again for that turn (the path is a private
+temp copy of the frozen bytes, removed when the chat ends); tool-read images
+keep their `call <tool> again` marker instead. The swap costs one re-bill of
+the prompt tail and keeps the cache valid after it.
 
 **Vision flag:** sending an image to a text-only model is only a warning, never
 a refusal.

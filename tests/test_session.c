@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "image_bytes.h"
 #include "json.h"
@@ -487,6 +488,29 @@ static void t_write(const char *path, const void *bytes, size_t len)
     fclose(f);
 }
 
+static int t_exists(const char *path)
+{
+    struct stat st;
+    return path && stat(path, &st) == 0;
+}
+
+static int t_has_bytes(const char *path, const void *want, size_t len)
+{
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f)
+        return 0;
+    unsigned char *got = malloc(len + 1);
+    if (!got) {
+        fclose(f);
+        return 0;
+    }
+    size_t n = fread(got, 1, len + 1, f);
+    int ok = n == len && (len == 0 || memcmp(got, want, len) == 0);
+    free(got);
+    fclose(f);
+    return ok;
+}
+
 /* ---------------------------------------------------------------- */
 /* The format read back — the loader is production                   */
 /* ---------------------------------------------------------------- */
@@ -909,33 +933,53 @@ static void test_session_attach_image(void)
              want_url);
     ASSERT_STR_EQ(img->part_json, want_part);
     ASSERT_EQ(img->part_json_len, strlen(want_part));
+    /* The reload copy: the store's own temp file with the frozen
+     * bytes, named in the marker's affordance. */
+    ASSERT_NOT_NULL(img->reload_path);
+    ASSERT_TRUE(t_exists(img->reload_path));
+    ASSERT_TRUE(t_has_bytes(img->reload_path, T_PNG, sizeof(T_PNG)));
+    char *reload_a = strdup(img->reload_path);
+    ASSERT_NOT_NULL(reload_a);
 
     /* CAPTURE, NOT REFERENCE: the file may change (or vanish) after
      * attach — the conversation must keep the bytes it was told about.
      * A re-read would silently swap the image AND break the provider's
-     * prefix cache (the serialized prefix is the cache key). */
+     * prefix cache (the serialized prefix is the cache key). The reload
+     * copy keeps the ORIGINAL bytes too. */
     t_write(path, "something else entirely", 23);
     remove(path);
     ASSERT_STR_EQ(img->data_url, want_url);
     ASSERT_STR_EQ(img->part_json, want_part);
     ASSERT_EQ(img->bytes, sizeof(T_PNG));
+    ASSERT_TRUE(t_has_bytes(reload_a, T_PNG, sizeof(T_PNG)));
 
     /* the store grows (a second attach is a new slot) */
     t_path(path, sizeof(path), "gif");
     t_write(path, T_GIF, sizeof(T_GIF));
     ASSERT_EQ(nm_session_attach_image(s, path, reason, sizeof(reason)), 1);
     ASSERT_EQ(nm_session_image_count(s), 2u);
-    ASSERT_EQ(nm_session_image(s, 1)->format, NM_IMAGE_FMT_GIF);
-    ASSERT_STR_EQ(nm_session_image(s, 1)->alt, path);
+    const NmImage *img2 = nm_session_image(s, 1);
+    ASSERT_EQ(img2->format, NM_IMAGE_FMT_GIF);
+    ASSERT_STR_EQ(img2->alt, path);
+    ASSERT_NOT_NULL(img2->reload_path);
+    ASSERT_TRUE(strcmp(img2->reload_path, reload_a) != 0);
+    ASSERT_TRUE(t_has_bytes(img2->reload_path, T_GIF, sizeof(T_GIF)));
+    char *reload_b = strdup(img2->reload_path);
+    ASSERT_NOT_NULL(reload_b);
     ASSERT_NULL(nm_session_image(s, 2)); /* out of range */
     remove(path);
 
+    /* The temp copies die with the session. */
     nm_session_free(s);
+    ASSERT_FALSE(t_exists(reload_a));
+    ASSERT_FALSE(t_exists(reload_b));
+    free(reload_a);
+    free(reload_b);
 }
 
 /* A caller-supplied display name replaces the path's basename in the
- * alt and the ATTACH marker (the clipboard path's temp file is named
- * "clipboard.png"). */
+ * alt and the ATTACH marker (the clipboard path names it
+ * "clipboard-<n>.png"). */
 static void test_session_attach_image_named(void)
 {
     char path[128];
@@ -946,19 +990,81 @@ static void test_session_attach_image_named(void)
     ASSERT_NOT_NULL(s);
     char reason[64];
 
-    long id = nm_session_attach_image_named(s, path, "clipboard.png", reason,
-                                            sizeof(reason));
+    long id = nm_session_attach_image_named(s, path, "clipboard-1.png",
+                                            reason, sizeof(reason));
     ASSERT_EQ(id, 0);
     ASSERT_STR_EQ(reason, "");
     const NmImage *img = nm_session_image(s, 0);
     ASSERT_NOT_NULL(img);
-    ASSERT_STR_EQ(img->alt, "clipboard.png");
-    ASSERT_STR_EQ(img->marker_text,
-                  "[image clipboard.png — PNG 64x32, 24 B — attached earlier, "
-                  "not repeated]");
+    ASSERT_STR_EQ(img->alt, "clipboard-1.png");
+    ASSERT_NOT_NULL(img->reload_path);
+    ASSERT_TRUE(t_has_bytes(img->reload_path, T_PNG, sizeof(T_PNG)));
+    char want_marker[512];
+    snprintf(want_marker, sizeof(want_marker),
+             "[image clipboard-1.png — PNG 64x32, 24 B — attached earlier, "
+             "not repeated; call read_file %s to see it again]",
+             img->reload_path);
+    ASSERT_STR_EQ(img->marker_text, want_marker);
+    char *reload = strdup(img->reload_path);
+    ASSERT_NOT_NULL(reload);
 
     remove(path);
     nm_session_free(s);
+    ASSERT_FALSE(t_exists(reload));
+    free(reload);
+}
+
+/* Two sessions (or two attaches with the same display name) never share
+ * a reload copy, and each session frees only its own. */
+static void test_session_reload_copy_lifecycle(void)
+{
+    char path[128];
+    t_path(path, sizeof(path), "shared.png");
+    t_write(path, T_PNG, sizeof(T_PNG));
+
+    NmSession *a = nm_session_new("sys");
+    NmSession *b = nm_session_new("sys");
+    ASSERT_NOT_NULL(a);
+    ASSERT_NOT_NULL(b);
+    char reason[64];
+    ASSERT_EQ(nm_session_attach_image_named(a, path, "clipboard-1.png",
+                                            reason, sizeof(reason)),
+              0);
+    ASSERT_EQ(nm_session_attach_image_named(b, path, "clipboard-1.png",
+                                            reason, sizeof(reason)),
+              0);
+    /* A second attach with the same name in one session is a new copy. */
+    ASSERT_EQ(nm_session_attach_image_named(a, path, "clipboard-1.png",
+                                            reason, sizeof(reason)),
+              1);
+    const NmImage *a0 = nm_session_image(a, 0);
+    const NmImage *a1 = nm_session_image(a, 1);
+    const NmImage *b0 = nm_session_image(b, 0);
+    ASSERT_NOT_NULL(a0->reload_path);
+    ASSERT_NOT_NULL(a1->reload_path);
+    ASSERT_NOT_NULL(b0->reload_path);
+    ASSERT_TRUE(strcmp(a0->reload_path, a1->reload_path) != 0);
+    ASSERT_TRUE(strcmp(a0->reload_path, b0->reload_path) != 0);
+    char *pa0 = strdup(a0->reload_path);
+    char *pa1 = strdup(a1->reload_path);
+    char *pb0 = strdup(b0->reload_path);
+    ASSERT_NOT_NULL(pa0);
+    ASSERT_NOT_NULL(pa1);
+    ASSERT_NOT_NULL(pb0);
+    ASSERT_TRUE(t_has_bytes(pa0, T_PNG, sizeof(T_PNG)));
+    ASSERT_TRUE(t_has_bytes(pa1, T_PNG, sizeof(T_PNG)));
+    ASSERT_TRUE(t_has_bytes(pb0, T_PNG, sizeof(T_PNG)));
+
+    nm_session_free(a);
+    ASSERT_FALSE(t_exists(pa0));
+    ASSERT_FALSE(t_exists(pa1));
+    ASSERT_TRUE(t_exists(pb0)); /* the other session's copy survives */
+    nm_session_free(b);
+    ASSERT_FALSE(t_exists(pb0));
+    free(pa0);
+    free(pa1);
+    free(pb0);
+    remove(path);
 }
 
 static void test_session_attach_refusals(void)
@@ -1368,9 +1474,13 @@ static void test_session_image_marker(void)
     ASSERT_NOT_NULL(img);
     ASSERT_NOT_NULL(img->marker_text);
     ASSERT_NOT_NULL(img->marker_json);
+    ASSERT_NOT_NULL(img->reload_path);
+    ASSERT_TRUE(t_exists(img->reload_path));
+    ASSERT_TRUE(t_has_bytes(img->reload_path, T_PNG, sizeof(T_PNG)));
     ASSERT_TRUE(strstr(img->marker_text, img->alt) != NULL);
     ASSERT_TRUE(strstr(img->marker_text, "not repeated") != NULL);
-    ASSERT_TRUE(strstr(img->marker_text, "call ") == NULL);
+    ASSERT_TRUE(strstr(img->marker_text, "call read_file ") != NULL);
+    ASSERT_TRUE(strstr(img->marker_text, img->reload_path) != NULL);
     /* The part is a TEXT part: {"type":"text","text":"..."} */
     ASSERT_TRUE(strncmp(img->marker_json, "{\"type\":\"text\",\"text\":\"", 21) ==
                 0);
@@ -1433,7 +1543,11 @@ static void test_session_image_marker(void)
     }
 
     remove(shot); /* the scratch file is ours to take away */
+    char *reload = strdup(img->reload_path);
+    ASSERT_NOT_NULL(reload);
     nm_session_free(s);
+    ASSERT_FALSE(t_exists(reload)); /* the reload copy died with it */
+    free(reload);
 }
 
 /* The age rule (LIVE-N): an image rides the request that introduced
@@ -1530,6 +1644,7 @@ int main(void)
     RUN_TEST(test_session_save_heading_is_one_line);
     RUN_TEST(test_session_attach_image);
     RUN_TEST(test_session_attach_image_named);
+    RUN_TEST(test_session_reload_copy_lifecycle);
     RUN_TEST(test_session_attach_refusals);
     RUN_TEST(test_session_attach_image_bytes);
     RUN_TEST(test_session_append_user_images);
