@@ -8,7 +8,8 @@
  * convention: a "Fetched <url> (HTTP <n> <reason>)" status line (the
  * reason from a static canonical table, omitted when the code is
  * unknown), an untrusted-content notice, the decoded text, and a
- * truncation footer naming the next offset when more page text exists.
+ * truncation footer naming the next offset when more page text exists, and
+ * the page-text total when known (bounded second pass).
  * The cut pulls back to a line boundary when one is within WF_SNAP_MAX
  * bytes of it, so a resumed page starts on a line and a markdown link is
  * never torn across the footer; the footer offset stays byte-exact. A
@@ -33,8 +34,9 @@
  * (no binary dumping; remote images belong to the deferred image-fetch
  * tier). A conversion that comes back nearly empty climbs WF_RETRY_RUNGS
  * (landmarks kept, then link farms kept too) so a page that is all
- * boilerplate still yields its text. Relative links resolve against the
- * final URL after redirects.
+ * boilerplate still yields its text; a dropped row-duplicate table gets one
+ * keep_tables pass when it was the page's content. Relative links resolve
+ * against the final URL after redirects.
  *
  * Memory: one body buffer reused across redirect hops (httpget resets
  * it, capacity kept), one output buffer, and fixed request/response
@@ -342,12 +344,20 @@ static size_t wf_snap_cut(const char *p, size_t kept)
 }
 
 /* The truncation footer naming the offset that continues the page.
- * The full spelling is the normal one; the short one is for a budget
- * too small to hold it. */
-static size_t wf_trunc_footer(char *buf, size_t cap, size_t next, int full)
+ * `total` is the rendered page-text length when known (0 = unknown): the
+ * full spelling then names it beside the next offset. The short spelling
+ * is for a budget too small to hold the full one. */
+static size_t wf_trunc_footer(char *buf, size_t cap, size_t next,
+                              size_t total, int full)
 {
     int n;
-    if (full)
+    if (full && total > 0)
+        n = snprintf(buf, cap,
+                     "\n\n(Content truncated at %zu of %zu bytes. Call "
+                     "web_fetch with offset=%zu to continue, or fetch a "
+                     "more specific URL.)",
+                     next, total, next);
+    else if (full)
         n = snprintf(buf, cap,
                      "\n\n(Content truncated. Call web_fetch with offset=%zu "
                      "to continue, or fetch a more specific URL.)",
@@ -376,15 +386,16 @@ static size_t wf_body_limit_footer(char *buf, size_t cap, int full)
     return (size_t)n < cap ? (size_t)n : cap - 1;
 }
 
-/* The widest footer of this form (the full footer names the argument, the
- * short one fits a tiny budget; a source-capped body names the fetch
- * limit, an output cut names the next offset). Measured from the two
- * spellings — the %zu printed at its widest, 20 digits — so the budget
- * reserve cannot drift from the wording. */
+/* The widest footer of this form (the full footer names the argument and
+ * the total when known, the short one fits a tiny budget; a source-capped
+ * body names the fetch limit). Measured from the spellings — each %zu
+ * printed at its widest, 20 digits — so the budget reserve cannot drift
+ * from the wording. */
 static size_t wf_footer_reserve(int full)
 {
-    char buf[192];
-    size_t trunc = wf_trunc_footer(buf, sizeof(buf), (size_t)-1, full);
+    char buf[256];
+    size_t trunc =
+        wf_trunc_footer(buf, sizeof(buf), (size_t)-1, (size_t)-1, full);
     size_t limit = wf_body_limit_footer(buf, sizeof(buf), full);
     return trunc > limit ? trunc : limit;
 }
@@ -403,6 +414,74 @@ static const struct
     { 1, 0 },
     { 1, 1 },
 };
+
+/* Convert an HTML body to page text: the boilerplate ladder, then the
+ * keep-tables fallback when the converter dropped a row-duplicate table.
+ * On return *text holds the rendered prefix through `cap`, *cut says that
+ * prefix is a prefix of longer text, and *chosen is the exact options that
+ * produced it (a later total pass reruns those, never the ladder). 0 ok,
+ * -1 OOM. */
+static int wf_render_html(const char *body, size_t body_n,
+                          const char *base_url, size_t cap, NmStrBuf *text,
+                          int *cut_out, NmHtmlTextOpts *chosen)
+{
+    *cut_out = 0;
+    memset(chosen, 0, sizeof(*chosen));
+    size_t nrungs = sizeof(WF_RETRY_RUNGS) / sizeof(WF_RETRY_RUNGS[0]);
+    NmHtmlTextStats chosen_stats = { 0 };
+    for (size_t i = 0; i < nrungs; i++) {
+        if (i > 0 &&
+            (*cut_out || text->len >= NM_WEBFETCH_RETRY_MIN ||
+             !headings_only(text->p, text->len)))
+            break;
+        NmHtmlTextStats st = { 0 };
+        NmHtmlTextOpts ho = { .base_url = base_url,
+                              .max_out = cap,
+                              .keep_landmarks =
+                                  WF_RETRY_RUNGS[i].keep_landmarks,
+                              .keep_linkfarms =
+                                  WF_RETRY_RUNGS[i].keep_linkfarms,
+                              .stats = &st };
+        NmStrBuf alt = { 0 };
+        int cut_i = nm_html_text(body, body_n, &ho, &alt);
+        if (!nm_strbuf_ok(&alt)) {
+            nm_strbuf_free(&alt);
+            nm_strbuf_free(text);
+            return -1;
+        }
+        if (i == 0 || alt.len > text->len) {
+            nm_strbuf_free(text);
+            *text = alt;
+            *cut_out = cut_i;
+            *chosen = ho;
+            chosen->stats = NULL;
+            chosen_stats = st;
+        } else {
+            nm_strbuf_free(&alt);
+        }
+    }
+    if (chosen_stats.tables_dropped > 0) {
+        NmHtmlTextStats kst = { 0 };
+        NmHtmlTextOpts kt = *chosen;
+        kt.keep_tables = 1;
+        kt.stats = &kst;
+        NmStrBuf alt = { 0 };
+        int cut_k = nm_html_text(body, body_n, &kt, &alt);
+        if (!nm_strbuf_ok(&alt)) {
+            nm_strbuf_free(&alt);
+            nm_strbuf_free(text);
+            return -1;
+        }
+        if (text->len < WF_TABLE_KEEP_MIN || text->len < alt.len / 2) {
+            nm_strbuf_free(text);
+            *text = alt;
+            *cut_out = cut_k;
+        } else {
+            nm_strbuf_free(&alt);
+        }
+    }
+    return 0;
+}
 
 /* Slice page text tp[0..tn) at `offset`, at most `room` bytes of it into
  * `out`. `cut` is the converter's/reflow's truncated flag: the text is a
@@ -434,10 +513,12 @@ static int wf_slice_text(const char *tp, size_t tn, size_t offset,
  * one-pass converter can know what the offset means — and JSON offsets
  * name the reflowed text, which depends only on the body). Sets *more
  * when page text remains past the returned slice, *past when offset is
- * at or beyond the end of the page text (with *total filled), and returns
- * 0 or -1 on OOM. The tool's own paging cut (wf_snap_cut) pulls the
- * slice back to a line boundary when one is close, so the next offset it
- * names is a line start while staying byte-exact. */
+ * at or beyond the end of the page text (with *total filled), *total to
+ * the rendered page-text length when known (0 = unknown: a prefix cut by
+ * the conversion or JSON cap whose full pass was itself capped), and
+ * returns 0 or -1 on OOM. The tool's own paging cut (wf_snap_cut) pulls
+ * the slice back to a line boundary when one is close, so the next offset
+ * it names is a line start while staying byte-exact. */
 static int wf_page_text(const char *body, size_t body_n, int html, int json,
                         const char *base_url, size_t offset, size_t room,
                         NmStrBuf *out, int *more, int *past, size_t *total)
@@ -466,6 +547,19 @@ static int wf_page_text(const char *body, size_t body_n, int html, int json,
         }
         int rc = wf_slice_text(text.p ? text.p : "", text.len, offset, room,
                                cut, out, more, past, total);
+        if (rc == 0 && !*past) {
+            if (!cut) {
+                *total = text.len;
+            } else {
+                char *pb2 = NULL;
+                size_t plen2 = 0, pcap2 = 0;
+                int cut2 = nm_json_pretty(body, body_n,
+                                          NM_WEBFETCH_MAX_OFFSET, &pb2,
+                                          &plen2, &pcap2);
+                *total = cut2 == 0 ? plen2 : 0;
+                free(pb2);
+            }
+        }
         nm_strbuf_free(&text);
         return rc;
     }
@@ -473,76 +567,34 @@ static int wf_page_text(const char *body, size_t body_n, int html, int json,
         NmStrBuf text = { 0 };
         int cut = 0;
         NmHtmlTextOpts chosen = { 0 };
-        NmHtmlTextStats chosen_stats = { 0 };
-        size_t nrungs = sizeof(WF_RETRY_RUNGS) / sizeof(WF_RETRY_RUNGS[0]);
-        /* The ladder is a page-shape heuristic and runs at every offset
-         * (with the same cap-sized prefix): a page whose visible text
-         * lived in dropped boilerplate must render the same way on a
-         * resumed page, or page 2 would find nothing. A rung is tried
-         * only while every earlier one came back empty or heading-only;
-         * the largest product wins. */
-        for (size_t i = 0; i < nrungs; i++) {
-            if (i > 0 &&
-                (cut || text.len >= NM_WEBFETCH_RETRY_MIN ||
-                 !headings_only(text.p, text.len)))
-                break;
-            NmHtmlTextStats st = { 0 };
-            NmHtmlTextOpts ho = { .base_url = base_url,
-                                  .max_out = cap,
-                                  .keep_landmarks =
-                                      WF_RETRY_RUNGS[i].keep_landmarks,
-                                  .keep_linkfarms =
-                                      WF_RETRY_RUNGS[i].keep_linkfarms,
-                                  .stats = &st };
-            NmStrBuf alt = { 0 };
-            int cut_i = nm_html_text(body, body_n, &ho, &alt);
-            if (!nm_strbuf_ok(&alt)) {
-                nm_strbuf_free(&alt);
-                nm_strbuf_free(&text);
-                return -1;
-            }
-            if (i == 0 || alt.len > text.len) {
-                nm_strbuf_free(&text);
-                text = alt;
-                cut = cut_i;
-                chosen = ho;
-                chosen_stats = st;
-            } else {
-                nm_strbuf_free(&alt);
-            }
-        }
-        /* A row-duplicate table was dropped; when the suppressed result is
-         * tiny or under half the keep-tables result, the table was the
-         * page's content (a repo tree page) rather than repo-home chrome. */
-        if (chosen_stats.tables_dropped > 0) {
-            NmHtmlTextStats kst = { 0 };
-            NmHtmlTextOpts kt = chosen;
-            kt.keep_tables = 1;
-            kt.stats = &kst;
-            NmStrBuf alt = { 0 };
-            int cut_k = nm_html_text(body, body_n, &kt, &alt);
-            if (!nm_strbuf_ok(&alt)) {
-                nm_strbuf_free(&alt);
-                nm_strbuf_free(&text);
-                return -1;
-            }
-            if (text.len < WF_TABLE_KEEP_MIN || text.len < alt.len / 2) {
-                nm_strbuf_free(&text);
-                text = alt;
-                cut = cut_k;
-            } else {
-                nm_strbuf_free(&alt);
-            }
-        }
+        if (wf_render_html(body, body_n, base_url, cap, &text, &cut,
+                           &chosen) != 0)
+            return -1;
         const char *tp = text.p ? text.p : "";
         size_t tn = text.len;
         int rc = wf_slice_text(tp, tn, offset, room, cut, out, more, past,
                                total);
+        if (rc == 0 && !*past) {
+            if (!cut) {
+                *total = tn;
+            } else {
+                NmHtmlTextOpts o = chosen;
+                o.max_out = NM_WEBFETCH_MAX_OFFSET;
+                o.stats = NULL;
+                NmStrBuf all = { 0 };
+                int cut_all = nm_html_text(body, body_n, &o, &all);
+                *total = nm_strbuf_ok(&all) && !cut_all ? all.len : 0;
+                nm_strbuf_free(&all);
+            }
+        }
         nm_strbuf_free(&text);
         return rc;
     }
-    return wf_slice_text(body, body_n, offset, room, 0, out, more, past,
-                         total);
+    int rc = wf_slice_text(body, body_n, offset, room, 0, out, more, past,
+                           total);
+    if (rc == 0 && !*past)
+        *total = body_n;
+    return rc;
 }
 
 /* ---------------------------------------------------------------- */
@@ -798,8 +850,9 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
              * product. */
         } else {
             size_t kept = page.len;
-            char marker[160];
+            char marker[256];
             size_t marker_len = 0;
+            int have_total = !source_cut && total > 0;
             if (more || source_cut) {
                 /* Reserve the footer's room before taking the slice so
                  * the next offset is computed from the bytes that
@@ -832,7 +885,8 @@ static NmToolResult wf_run(const char *args_json, NmToolCtx *ctx)
                             marker, sizeof(marker), full);
                     else
                         marker_len = wf_trunc_footer(
-                            marker, sizeof(marker), offset + kept, full);
+                            marker, sizeof(marker), offset + kept,
+                            have_total ? total : 0, full);
                 }
             }
             if (kept > 0)

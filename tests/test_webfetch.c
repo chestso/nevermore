@@ -2349,13 +2349,15 @@ static void test_web_fetch_output_truncation(void)
     ASSERT_TRUE(wf_footer_offset(r.output) > 0);
     ASSERT_NULL(strstr(r.output, "2 MiB fetch limit"));
     ASSERT_NULL(strstr(r.output, "bytes omitted"));
+    ASSERT_NOT_NULL(strstr(r.output, "of 39999 bytes"));
     ASSERT_TRUE(strlen(r.output) < 30500);
-    /* The body fills the cap: only the reserved footer width (sized for a
-     * 20-digit offset) and the clamp's absence show in the difference. */
+    /* The body fills the cap: only the reserved footer width (sized for
+     * 20-digit offset and total numbers) and the clamp's absence show in
+     * the difference. */
     const char *resbody = wf_body(r.output);
     ASSERT_NOT_NULL(resbody);
     ASSERT_TRUE(strlen(resbody) <= 30000);
-    ASSERT_TRUE(strlen(resbody) >= 29970);
+    ASSERT_TRUE(strlen(resbody) >= 29940);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
@@ -2391,8 +2393,9 @@ static void test_web_fetch_footer_reserve_is_exact(void)
     ASSERT_NOT_NULL(body);
     ASSERT_TRUE(strlen(body) <= 512);
     /* The only slack under the cap is the width difference between the
-     * 20-digit reserve and the 3-digit offset actually printed. */
-    ASSERT_TRUE(strlen(body) >= 512 - 17 - 2);
+     * 20-digit reserve (three numbers in the full footer) and the small
+     * numbers actually printed. */
+    ASSERT_TRUE(strlen(body) >= 512 - 50);
     const char *notice = strstr(body, "External web content follows.");
     ASSERT_NOT_NULL(notice);
     const char *page = strstr(notice, "\n\n");
@@ -2404,6 +2407,118 @@ static void test_web_fetch_footer_reserve_is_exact(void)
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
     nm_ts_stop(s);
+}
+
+/* The truncation footer names the page-text total when the conversion
+ * fits the bounded total pass: text knows its length directly, HTML
+ * reruns the chosen options at NM_WEBFETCH_MAX_OFFSET. */
+static void test_web_fetch_footer_names_total(void)
+{
+    /* HTML: 50 paragraphs of ten characters each convert to
+     * 50*10 + 49*2 = 598 bytes of page text. */
+    static char body[4096];
+    size_t o = 0;
+    for (int i = 0; i < 50; i++)
+        o += (size_t)snprintf(body + o, sizeof(body) - o,
+                              "<p>0123456789</p>");
+    char *resp = malloc(strlen(body) + 512);
+    ASSERT_NOT_NULL(resp);
+    set_reply(resp, strlen(body) + 512, 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\"}", base);
+
+    wf_set_max_output(512);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "Content truncated at "));
+    ASSERT_NOT_NULL(strstr(r.output, "of 598 bytes"));
+    ASSERT_TRUE(wf_footer_offset(r.output) > 0);
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+
+    /* Plain text: the body length is the total, with no second pass. */
+    char text[4096];
+    memset(text, 'z', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    char resp2[8192];
+    set_reply(resp2, sizeof(resp2), 200, "OK", "text/plain", text);
+    const NmTsRound rs2[] = { { .reply = resp2, .close_after_reply = 1 } };
+    NmTsServer *s2 = wf_start(rs2, 1);
+    ASSERT_NOT_NULL(s2);
+    base_for(nm_ts_port(s2), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/t\"}", base);
+    wf_set_max_output(512);
+    ts = nm_toolset_new_defaults();
+    NmToolResult r2 = wf_drive(s2, ts, args);
+    wf_clear_max_output();
+    ASSERT_EQ(r2.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r2.output, "Content truncated at "));
+    ASSERT_NOT_NULL(strstr(r2.output, "of 4095 bytes"));
+    nm_tool_result_free(&r2);
+    nm_toolset_free(ts);
+    nm_ts_stop(s2);
+}
+
+/* When the total pass itself hits NM_WEBFETCH_MAX_OFFSET the total is
+ * unknown: the footer keeps the plain wording and offers the offset. A
+ * 2 MiB one-line JSON array expands past 4 MiB when reflowed. */
+static void test_web_fetch_footer_total_unknown_when_capped(void)
+{
+    size_t n = 2u * 1024u * 1024u - 64;
+    char *body = malloc(n + 8);
+    ASSERT_NOT_NULL(body);
+    size_t o = 0;
+    body[o++] = '[';
+    while (o + 2 < n) {
+        body[o++] = '0';
+        body[o++] = ',';
+    }
+    body[o++] = '0';
+    body[o++] = ']';
+    body[o] = '\0';
+    size_t len = o;
+    size_t cap = len + 512;
+    char *resp = malloc(cap);
+    ASSERT_NOT_NULL(resp);
+    size_t off = (size_t)snprintf(
+        resp, cap,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+        len);
+    memcpy(resp + off, body, len);
+    off += len;
+    resp[off] = '\0';
+    free(body);
+
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    char args[160];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/j\"}", base);
+
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult r = wf_drive(s, ts, args);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "Content truncated"));
+    ASSERT_NOT_NULL(strstr(r.output, "Call web_fetch with offset="));
+    ASSERT_NULL(strstr(r.output, "Content truncated at "));
+    ASSERT_TRUE(wf_footer_offset(r.output) > 0);
+    ASSERT_NULL(strstr(r.output, "2 MiB fetch limit"));
+    nm_tool_result_free(&r);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
 }
 
 /* The raw body cap: a body over 2 MiB is cut while reading; the cut
@@ -2444,6 +2559,7 @@ static void test_web_fetch_body_cap_truncates(void)
     ASSERT_NOT_NULL(strstr(r.output, "HEAD"));
     ASSERT_NULL(strstr(r.output, "TAIL"));
     ASSERT_NOT_NULL(strstr(r.output, "exceeded the 2 MiB fetch limit"));
+    ASSERT_NULL(strstr(r.output, "Content truncated at "));
     ASSERT_TRUE(wf_footer_offset(r.output) < 0);
     nm_tool_result_free(&r);
     nm_toolset_free(ts);
@@ -2864,6 +2980,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_empty_body_status_shapes);
     RUN_TEST(test_web_fetch_page_without_text);
     RUN_TEST(test_web_fetch_output_truncation);
+    RUN_TEST(test_web_fetch_footer_names_total);
+    RUN_TEST(test_web_fetch_footer_total_unknown_when_capped);
     RUN_TEST(test_web_fetch_footer_reserve_is_exact);
     RUN_TEST(test_web_fetch_body_cap_truncates);
     RUN_TEST(test_web_fetch_body_cap_beats_offset);

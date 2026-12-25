@@ -1041,7 +1041,13 @@ the ledger answers. It lives and dies with the agent.
   then carries the untrusted-content notice, the decoded text, and a
   truncation footer naming
   the next offset (`Call web_fetch with offset=<next> to continue, or fetch
-  a more specific URL.`) when more page text exists; the next offset is
+  a more specific URL.`) when more page text exists; when the page-text
+  total is known the full footer names it too (`Content truncated at <next>
+  of <total> bytes. ...`). The total is the slice's own rendered length when
+  the conversion was not capped, or comes from one bounded second pass with
+  the chosen options at `NM_WEBFETCH_MAX_OFFSET` (4 MiB) when it was; a pass
+  still capped there, or a source-capped body, leaves the total unknown and
+  keeps the plain wording. The next offset is
   computed from the page bytes that actually fit, so consecutive pages stitch
   with no gap or overlap, and the cut pulls back to just after the last `\n`
   within 2 KiB of it when the window has one there (a document with giant
@@ -1070,7 +1076,13 @@ the ledger answers. It lives and dies with the agent.
   links is judged without the 80-byte floor, because a masthead's link text
   is short, and so is a candidate whose visible text is two or more links
   and nothing else — every visible byte link text, whatever its size, no
-  prose byte ever dropped by that arm) dropped, a `<header>` with a heading
+  prose byte ever dropped by that arm; and a data table with no heading or
+  `<pre>`, at least 8 links, at least 40% of its links repeating the same
+  resolved href within one row, at least 80 bytes of visible text and under
+  400 bytes of non-link prose — the repo file-listing shape — buffered as a
+  table candidate and dropped, while a link-heavy table without that
+  duplicate signature stays content and `opts->keep_tables` turns the drop
+  off) dropped, a `<header>` with a heading
   or prose kept,
   block/heading/list/pre/link/table markup (an image contributes its alt
   text only, never its URL; Markdown header separator;
@@ -1093,7 +1105,11 @@ the ledger answers. It lives and dies with the agent.
   then `opts->keep_linkfarms` too (a page that is nothing but links).
   The largest product wins and the raw-text tags are never kept, so a
   page whose whole text lived in dropped boilerplate returns that text
-  instead of nothing. The ladder is decided the same way at every offset
+  instead of nothing. A page where a row-duplicate table was dropped gets
+  one more pass with `opts->keep_tables`: the kept product replaces the
+  dropped one when the suppressed text is under 1 KiB or under half the
+  kept length, so a repo tree page keeps its file list while a repo home
+  still drops its chrome. The ladder is decided the same way at every offset
   (the converter renders the prefix through `offset + room`), so a resumed
   page of boilerplate-only content finds its text instead of reporting
   past-end. A heading line repeated verbatim right after

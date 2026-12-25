@@ -89,8 +89,8 @@ variable says so with an `_MS` suffix.
   every redirect hop (`web_search` and the providers are unaffected)
 - `web_fetch_max_output` (default 30000 bytes, effective ceiling 262144): the
   body budget of one `web_fetch` result; a cut ends with a footer naming the
-  next `offset` to continue from, or the 2 MiB fetch limit when the source
-  body itself was capped
+  next `offset` to continue from (and the page-text total when known), or the
+  2 MiB fetch limit when the source body itself was capped
 - `reasoning_echo`, `signature_echo` (default `all`): what reasoning data is
   sent back to the provider: `off`, `tools` or `all` (see [Reasoning
   echo](#reasoning-echo))
