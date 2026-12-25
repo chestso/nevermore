@@ -20,8 +20,6 @@ sixel image attach) and degrades gracefully elsewhere.
 - **Vision:** attach images to a prompt; image-output models render in the
   terminal.
 
-> **Status:** pre-alpha. There is no backwards-compatibility constraint.
-
 ## Quick start
 
 ### Install
@@ -79,6 +77,40 @@ nevermore -i shot.png "what is wrong in this screenshot?"
 `ask` and `models` are subcommands and must come **first**; a bare prompt is ask
 mode. API keys, the chat screen, mentions, shell mode, slash commands and the
 session are covered in [Using nevermore](docs/USAGE.md).
+
+## Security
+
+nevermore has **no tool permission mechanism**: its tools (`read_file`,
+`write_file`, `edit_file`, `run_command`, `exec_command`, ...) run with your
+user's privileges, without per-call approval or a sandbox. A prompt-injected or
+mistaken model can read, change or execute anything your user can. If that
+matters for your prompts, repositories or keys, run nevermore inside a sandbox —
+ideally a microVM with its own kernel rather than a plain container sharing the
+host kernel. Free/libre options:
+
+- [Firecracker](https://github.com/firecracker-microvm/firecracker) (Apache-2.0):
+  AWS's KVM microVM monitor, the basis of many agent sandboxes.
+- [Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor)
+  (Apache-2.0 / BSD-3-Clause): a Rust VMM on Linux and a common backend for Kata
+  Containers.
+- [Kata Containers](https://katacontainers.io/) (Apache-2.0): runs each container
+  or pod in its own VM using Firecracker, Cloud Hypervisor or QEMU's `microvm`
+  machine (QEMU is GPL-2.0).
+- [microsandbox](https://microsandbox.dev/) (Apache-2.0): a local-first microVM
+  runtime for AI agents and untrusted code on Linux, macOS and Windows, built on
+  [libkrun](https://github.com/containers/libkrun) (Apache-2.0) — the library
+  that boots microVMs in-process on KVM or Hypervisor.framework.
+- [gVisor](https://gvisor.dev/) (Apache-2.0): a user-space kernel sandbox rather
+  than a microVM; lighter than a VM, still a stronger boundary than a plain
+  container.
+
+Give the sandbox only the project directory and the credentials the run needs
+(not your whole home directory or `~/.ssh`), and decide its network egress
+deliberately. Also run nevermore as an ordinary user: never as root/Administrator
+or with elevated privileges (`sudo`, an Administrator token, or membership of a
+group that grants equivalent access), and use an unprivileged account inside the
+sandbox too — privilege only widens what a mistaken or prompt-injected tool call
+can damage.
 
 ## Documentation
 
