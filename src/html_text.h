@@ -34,6 +34,12 @@
  * A link whose label produced no bytes (an icon, an image with
  * no alt, a stray <div>) is dropped whole — no empty "[](url)" shell, and
  * it does not count as a link for the header rule.
+ * A data table can be dropped by its own rule: no heading or <pre> inside,
+ * at least 8 links, at least 40% of those links repeating the same resolved
+ * href within one row (the icon+name duplicate of a repo file listing), at
+ * least 80 bytes of visible text, and under 400 bytes of non-link prose.
+ * Link-heavy tables without that duplicate signature (a list of software, a
+ * comparison timeline) stay content; opts->keep_tables turns the drop off.
  * Whitespace outside <pre> collapses; relative links are
  * resolved against opts->base_url through url.h.
  *
@@ -54,22 +60,33 @@
 extern "C" {
 #endif
 
+typedef struct NmHtmlTextStats
+{
+    size_t tables_dropped; /* row-duplicate link tables dropped */
+} NmHtmlTextStats;
+
 typedef struct NmHtmlTextOpts
 {
-    const char *base_url; /* borrowed; resolves relative links; NULL = only
-                           * absolute http(s) links resolve */
-    size_t max_out;       /* stop once out->len reaches this; 0 = no cap */
-    int keep_landmarks;   /* 0 = drop nav/aside/footer + the ARIA landmark
-                           * roles (boilerplate); 1 = keep them. The caller
-                           * retries with 1 when the first pass came back
-                           * nearly empty: some pages keep their content
-                           * inside a landmark. */
-    int keep_linkfarms;   /* 0 = drop link-only containers (the link-farm
-                           * rule); 1 = keep them. Independent of
-                           * keep_landmarks: a caller's last-resort pass
-                           * sets both, for a page that is nothing but
-                           * links. The raw-text tags (script/style/head,
-                           * hidden elements) are dropped either way. */
+    const char *base_url;   /* borrowed; resolves relative links; NULL = only
+                             * absolute http(s) links resolve */
+    size_t max_out;         /* stop once out->len reaches this; 0 = no cap */
+    int keep_landmarks;     /* 0 = drop nav/aside/footer + the ARIA landmark
+                             * roles (boilerplate); 1 = keep them. The caller
+                             * retries with 1 when the first pass came back
+                             * nearly empty: some pages keep their content
+                             * inside a landmark. */
+    int keep_linkfarms;     /* 0 = drop link-only containers (the link-farm
+                             * rule); 1 = keep them. Independent of
+                             * keep_landmarks: a caller's last-resort pass
+                             * sets both, for a page that is nothing but
+                             * links. The raw-text tags (script/style/head,
+                             * hidden elements) are dropped either way. */
+    int keep_tables;        /* 0 = drop row-duplicate link tables (the table
+                             * rule above); 1 = keep them. Independent of
+                             * keep_linkfarms: a caller retries with 1 when
+                             * the dropped table was the page's only content. */
+    NmHtmlTextStats *stats; /* optional: zeroed at entry and filled with the
+                             * conversion's counters (tables_dropped). */
 } NmHtmlTextOpts;
 
 /* Convert html[0..len) and append the text to `out` (existing content is

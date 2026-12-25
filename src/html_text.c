@@ -31,6 +31,14 @@
 #define LINKFARM_PROSE_MAX 400
 #define HEADER_MIN_LINKS   2
 #define LINKFARM_MIN_LINKS 2
+/* Row-duplicate table rule: a table is boilerplate chrome when a large
+ * share of its links are the same resolved href opened twice inside one
+ * row (a repo file listing's icon link + name link). Real link-heavy
+ * content tables (a software list, a comparison timeline) have distinct
+ * links in a row. */
+#define TABLE_DUP_MIN_LINKS 8
+#define TABLE_DUP_RATIO     40
+#define TABLE_ROW_HASH_MAX  16
 /* Nested candidate stack limit; a container opened past it is content. */
 #define CAND_MAX_DEPTH 8
 /* Table nesting levels whose state is tracked; deeper tables share the
@@ -54,8 +62,11 @@ typedef struct
     int depth;
     size_t total;
     size_t link;
-    size_t links; /* links opened inside the frame (the header rule) */
-    int veto;     /* a heading or <pre> was seen: content, keep it */
+    size_t links;     /* links opened inside the frame (the header rule) */
+    size_t dup_links; /* table frame: in-row duplicate hrefs */
+    unsigned long long row_hash[TABLE_ROW_HASH_MAX];
+    int row_hash_n;
+    int veto; /* a heading or <pre> was seen: content, keep it */
     int sv_started;
     int sv_pending_break;
     int sv_pending_space;
@@ -136,6 +147,26 @@ typedef struct
 static Cand *cand_top(Html *h)
 {
     return h->ncand > 0 ? &h->cand[h->ncand - 1] : NULL;
+}
+
+/* The innermost open table candidate frame, or NULL. */
+static Cand *cand_table(Html *h)
+{
+    for (int i = h->ncand - 1; i >= 0; i--)
+        if (strcmp(h->cand[i].tag, "table") == 0)
+            return &h->cand[i];
+    return NULL;
+}
+
+/* FNV-1a-64 over a resolved href: equal hash = equal link target. */
+static unsigned long long hash_href(const char *s, size_t n)
+{
+    unsigned long long h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 static int is_alpha(char c)
@@ -722,6 +753,8 @@ static void cand_begin(Html *h, const char *tag)
     c->total = 0;
     c->link = 0;
     c->links = 0;
+    c->dup_links = 0;
+    c->row_hash_n = 0;
     c->veto = 0;
     c->sv_started = h->started;
     c->sv_pending_break = h->pending_break;
@@ -767,17 +800,28 @@ static void cand_end(Html *h)
     if (h->ncand <= 0)
         return;
     Cand *c = &h->cand[h->ncand - 1];
-    int keep_farms = h->opts && h->opts->keep_linkfarms;
-    int min_ok =
-        c->total >= LINKFARM_MIN ||
-        (c->links >= LINKFARM_MIN_LINKS &&
-         (c->total == c->link ||
-          (strcmp(c->tag, "header") == 0 &&
-           c->links >= HEADER_MIN_LINKS)));
-    int discard = !keep_farms && !c->veto && min_ok &&
+    int discard;
+    if (strcmp(c->tag, "table") == 0) {
+        int keep_tables = h->opts && h->opts->keep_tables;
+        discard = !keep_tables && !c->veto && c->total >= LINKFARM_MIN &&
+                  c->links >= TABLE_DUP_MIN_LINKS &&
+                  c->dup_links * 100 >= c->links * TABLE_DUP_RATIO &&
+                  c->total - c->link < LINKFARM_PROSE_MAX;
+    } else {
+        int keep_farms = h->opts && h->opts->keep_linkfarms;
+        int min_ok =
+            c->total >= LINKFARM_MIN ||
+            (c->links >= LINKFARM_MIN_LINKS &&
+             (c->total == c->link ||
+              (strcmp(c->tag, "header") == 0 &&
+               c->links >= HEADER_MIN_LINKS)));
+        discard = !keep_farms && !c->veto && min_ok &&
                   c->link * 100 >= c->total * LINKFARM_RATIO &&
                   c->total - c->link < LINKFARM_PROSE_MAX;
+    }
     if (discard) {
+        if (strcmp(c->tag, "table") == 0 && h->opts && h->opts->stats)
+            h->opts->stats->tables_dropped++;
         cand_restore(h, c);
         nm_strbuf_reset(&c->buf);
         h->ncand--;
@@ -1120,7 +1164,10 @@ static void open_tag(Html *h, const Tag *t)
         Cand *top = cand_top(h);
         if (top && strcmp(n, top->tag) == 0)
             top->depth++;
-        else if (hl == 0 && is_candidate_tag(n))
+        else if (hl == 0 &&
+                 (is_candidate_tag(n) ||
+                  (strcmp(n, "table") == 0 && h->table_depth == 0 &&
+                   !(h->opts && h->opts->keep_tables))))
             cand_begin(h, n);
     }
     if (hl > 0) {
@@ -1141,6 +1188,9 @@ static void open_tag(Html *h, const Tag *t)
         return;
     }
     if (strcmp(n, "tr") == 0) {
+        Cand *tc = cand_table(h);
+        if (tc)
+            tc->row_hash_n = 0;
         int l = table_lvl(h);
         if (l >= 0 && h->table_kind[l] == TABLE_KIND_LAYOUT) {
             /* A layout row is a line of its own, no pipes. */
@@ -1320,6 +1370,22 @@ static void close_tag(Html *h, const Tag *t)
             } else {
                 h->pending_space = 0; /* a break inside the label leaves no
                                        * trailing space before ']' */
+                Cand *tc = cand_table(h);
+                if (tc && h->link_url.len > 0) {
+                    unsigned long long hv =
+                        hash_href(h->link_url.p ? h->link_url.p : "",
+                                  h->link_url.len);
+                    int dup = 0;
+                    for (int k = 0; k < tc->row_hash_n; k++)
+                        if (tc->row_hash[k] == hv) {
+                            dup = 1;
+                            break;
+                        }
+                    if (dup)
+                        tc->dup_links++;
+                    else if (tc->row_hash_n < TABLE_ROW_HASH_MAX)
+                        tc->row_hash[tc->row_hash_n++] = hv;
+                }
                 emit_inline(h, "](", 2);
                 emit_inline(h, h->link_url.p ? h->link_url.p : "",
                             h->link_url.len);
@@ -1409,6 +1475,8 @@ int nm_html_text(const char *html, size_t len, const NmHtmlTextOpts *opts,
     if (!out)
         return 0;
     size_t out_start = out->len;
+    if (opts && opts->stats)
+        opts->stats->tables_dropped = 0;
     Html h;
     memset(&h, 0, sizeof(h));
     h.in = html;

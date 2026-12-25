@@ -41,6 +41,28 @@ static char *conv_farms(const char *html, const char *base, size_t max_out,
     return r;
 }
 
+/* Converter with the table switch and its stats, for the table rule. */
+static char *conv_tables(const char *html, const char *base, int keep_tables,
+                         size_t *dropped, int *trunc)
+{
+    NmStrBuf out = { 0 };
+    NmHtmlTextStats st = { 0 };
+    NmHtmlTextOpts o = { .base_url = base,
+                         .max_out = 0,
+                         .keep_landmarks = 0,
+                         .keep_linkfarms = 0,
+                         .keep_tables = keep_tables,
+                         .stats = &st };
+    int t = nm_html_text(html, strlen(html), &o, &out);
+    if (trunc)
+        *trunc = t;
+    if (dropped)
+        *dropped = st.tables_dropped;
+    char *r = out.p ? strdup(out.p) : strdup("");
+    nm_strbuf_free(&out);
+    return r;
+}
+
 static char *conv(const char *html, const char *base, size_t max_out,
                   int *trunc)
 {
@@ -742,6 +764,127 @@ static void test_html_linkfarm_capture_bounded(void)
     free(s);
 }
 
+/* A repo file listing's data table: every row repeats the same href
+ * twice (icon link + name link). It is boilerplate and drops whole; the
+ * prose around it survives, and keep_tables restores it. */
+static void test_html_duplicate_row_table_dropped(void)
+{
+    char html[4096];
+    size_t o = (size_t)snprintf(html, sizeof(html),
+                                "<div><p>before the table</p><table><tr>"
+                                "<th>Name</th><th>Name</th>"
+                                "<th>Last commit message</th><th>Date</th>"
+                                "</tr>");
+    for (int i = 0; i < 6; i++)
+        o += (size_t)snprintf(html + o, sizeof(html) - o,
+                              "<tr><td><a href=\"/f/file-%d.txt\">"
+                              "file-%d.txt</a></td>"
+                              "<td><a href=\"/f/file-%d.txt\">"
+                              "file-%d.txt</a></td>"
+                              "<td>initial commit</td><td>2026-12-25</td>"
+                              "</tr>",
+                              i, i, i, i);
+    snprintf(html + o, sizeof(html) - o,
+             "</table><p>after the table</p></div>");
+    size_t dropped = 99;
+    char *s = conv_tables(html, "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 1u);
+    ASSERT_TRUE(strstr(s, "before the table") != NULL);
+    ASSERT_TRUE(strstr(s, "after the table") != NULL);
+    ASSERT_NULL(strstr(s, "file-0.txt"));
+    free(s);
+
+    s = conv_tables(html, "https://example.test/", 1, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "file-0.txt") != NULL);
+    ASSERT_TRUE(strstr(s, "before the table") != NULL);
+    free(s);
+}
+
+/* A link-only content table (distinct links, high link ratio, little
+ * prose — a software list or a comparison) is kept: only the duplicate
+ * signature marks boilerplate. */
+static void test_html_link_table_kept(void)
+{
+    char html[4096];
+    size_t o = (size_t)snprintf(html, sizeof(html), "<table>");
+    for (int i = 0; i < 8; i++)
+        o += (size_t)snprintf(
+            html + o, sizeof(html) - o,
+            "<tr><td><a href=\"/item/%d\">Item %d</a></td>"
+            "<td><a href=\"/other/%d\">Other %d</a></td></tr>",
+            i, i, i, i);
+    snprintf(html + o, sizeof(html) - o, "</table>");
+    size_t dropped = 99;
+    char *s = conv_tables(html, "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "Item 0") != NULL);
+    ASSERT_TRUE(strstr(s, "Other 7") != NULL);
+    free(s);
+}
+
+/* The duplicate-link table rules out its drop cases: a heading inside,
+ * >= 400 bytes of non-link prose, or fewer than 8 links. */
+static void test_html_duplicate_table_guards(void)
+{
+    char rows[2048];
+    size_t o = 0;
+    for (int i = 0; i < 6; i++)
+        o += (size_t)snprintf(rows + o, sizeof(rows) - o,
+                              "<tr><td><a href=\"/f/%d\">file-%d</a></td>"
+                              "<td><a href=\"/f/%d\">file-%d</a></td>"
+                              "<td>msg</td></tr>",
+                              i, i, i, i);
+    char html[4096];
+    size_t dropped = 99;
+
+    snprintf(html, sizeof(html), "<table><tr><td><h2>Files</h2></td></tr>%s"
+                                 "</table>",
+             rows);
+    char *s = conv_tables(html, "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "Files") != NULL);
+    free(s);
+
+    char prose[512];
+    memset(prose, 'p', sizeof(prose) - 1);
+    prose[sizeof(prose) - 1] = '\0';
+    snprintf(html, sizeof(html), "<table>%s<tr><td>%s</td></tr></table>", rows,
+             prose);
+    s = conv_tables(html, "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "file-0") != NULL);
+    free(s);
+
+    char few[1024];
+    o = 0;
+    for (int i = 0; i < 3; i++)
+        o += (size_t)snprintf(few + o, sizeof(few) - o,
+                              "<tr><td><a href=\"/f/%d\">file-%d</a></td>"
+                              "<td><a href=\"/f/%d\">file-%d</a></td></tr>",
+                              i, i, i, i);
+    snprintf(html, sizeof(html), "<table>%s</table>", few);
+    s = conv_tables(html, "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "file-0") != NULL);
+    free(s);
+}
+
+/* Nested tables do not start a second candidate frame; the outer table's
+ * conversion still carries the nested data table's rows. */
+static void test_html_nested_table_single_candidate(void)
+{
+    size_t dropped = 99;
+    char *s = conv_tables("<table><tr><td>outer</td>"
+                          "<td><table><tr><td>inner</td><td>x</td></tr>"
+                          "</table></td></tr></table>",
+                          "https://example.test/", 0, &dropped, NULL);
+    ASSERT_EQ(dropped, 0u);
+    ASSERT_TRUE(strstr(s, "outer") != NULL);
+    ASSERT_TRUE(strstr(s, "inner") != NULL);
+    free(s);
+}
+
 /* The tool's result is text a model reads: a heading repeated verbatim
  * right after itself (a desktop and a mobile banner both carrying the
  * page title) collapses into one, while the same heading after other
@@ -801,5 +944,9 @@ int main(void)
     RUN_TEST(test_html_linkfarm_pure_link_container_dropped);
     RUN_TEST(test_html_linkfarm_prose_floor);
     RUN_TEST(test_html_linkfarm_capture_bounded);
+    RUN_TEST(test_html_duplicate_row_table_dropped);
+    RUN_TEST(test_html_link_table_kept);
+    RUN_TEST(test_html_duplicate_table_guards);
+    RUN_TEST(test_html_nested_table_single_candidate);
     TEST_SUMMARY();
 }
