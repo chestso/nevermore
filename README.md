@@ -500,7 +500,8 @@ that key as an ordinary bracketed paste.
 
 `Ctrl+V` or `Alt+V` reads the clipboard through the helper (plain
 `Ctrl+Shift+V` stays the terminal's own paste action). Image data is attached
-to the next message as `clipboard.png`, exactly like `/image <path>` and armed
+to the next message as `clipboard-<n>.png` (`n` is the image's chat-scoped
+number, the `#n` `/image list` prints), exactly like `/image <path>` and armed
 for the next submit — `/image paste` does the image-only half and says
 `clipboard: no image` when there is none. With no image on the clipboard,
 `Ctrl+V` / `Alt+V` paste the clipboard's text through the same path a terminal

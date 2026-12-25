@@ -21,7 +21,7 @@ wait-for "❯" 5
 # so half a second is twice the latest the mode can turn on.
 wait 0.5
 paste-event
-wait-for "image: clipboard.png" 5
+wait-for "image: clipboard-1.png" 5
 
 # Nothing was submitted: the attachment is still pending — the status
 # row's +1 img (its frame), while the canned model never answered a

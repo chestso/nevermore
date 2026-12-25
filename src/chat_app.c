@@ -1492,29 +1492,36 @@ static const char *clip_workdir(void *ud)
     return NULL;
 }
 
-/* The fetched image is attached under the fixed display name
- * "clipboard.png" (the temp path is meaningless to the model and is
- * unlinked right after the callback returns). Busy attaches arm the
- * next message and name themselves with a notice (D5). Both clipboard
- * paths (the helper job and the terminal paste event) land here. */
+/* The fetched image is attached under its chat-scoped name
+ * "clipboard-<n>.png": n is the number the new image will take in the
+ * store (the #n /image list prints and /image save takes), so pasting
+ * several gives each a distinct handle. The fetch's temp path is
+ * meaningless to the model and is unlinked right after the callback
+ * returns; the session keeps its own reload copy named in the marker.
+ * Busy attaches arm the next message and name themselves with a notice
+ * (D5). Both clipboard paths (the helper job and the terminal paste
+ * event) land here. */
 static void clip_attach_image(NmChatApp *app, const char *path)
 {
     if (!app || !path)
         return;
+    char name[64];
+    snprintf(name, sizeof(name), "clipboard-%zu.png",
+             nm_agent_image_count(app->agent) + 1);
     char reason[64];
-    long id = nm_agent_attach_image_named(app->agent, path, "clipboard.png",
-                                          reason, sizeof(reason));
+    long id = nm_agent_attach_image_named(app->agent, path, name, reason,
+                                          sizeof(reason));
     if (id < 0) {
         char body[SYS_LINE_BUF];
-        snprintf(body, sizeof(body),
-                 "image: clipboard.png — not attached: %s", reason);
+        snprintf(body, sizeof(body), "image: %s — not attached: %s", name,
+                 reason);
         if (app_busy(app))
             sys_notice(app, NM_SGR_ERROR, body);
         else
             sys_role(app, NM_SGR_ERROR, "%s", body);
         return;
     }
-    attach_done(app, id, "clipboard.png", app_busy(app));
+    attach_done(app, id, name, app_busy(app));
 }
 
 static void clip_image_cb(void *ud, const char *path)

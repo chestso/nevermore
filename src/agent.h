@@ -450,8 +450,8 @@ long nm_agent_attach_image(NmAgent *a, const char *path, char *reason,
                            size_t reason_cap);
 
 /* The same attach with a caller-supplied display name for the image's
- * `alt` and ATTACH marker (the clipboard path names its temp file
- * "clipboard.png"); NULL/empty keeps the path's basename. */
+ * `alt` and ATTACH marker (the clipboard path names it
+ * "clipboard-<n>.png"); NULL/empty keeps the path's basename. */
 long nm_agent_attach_image_named(NmAgent *a, const char *path,
                                  const char *name, char *reason,
                                  size_t reason_cap);

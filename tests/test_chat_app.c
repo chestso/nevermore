@@ -125,19 +125,37 @@ static void unpin_shell_env(void)
     }
 }
 
-/* The clipboard tests pin TMPDIR to their own scratch subdir so the
- * temp file's disappearance is observable; restored after each test. */
-static char g_tmpdir_saved[512];
+/* The clipboard tests pin the temp root to their own scratch subdir so
+ * the temp file's disappearance is observable; restored after each
+ * test. Windows' GetTempPathW reads TMP/TEMP, so those are pinned too. */
+static char g_tmpdir_saved[3][512];
+static const char *g_tmpdir_names[3];
+static int g_tmpdir_had[3];
+static int g_tmpdir_n;
 static int g_tmpdir_pinned;
-static int g_tmpdir_had;
+
+static void pin_one_temp_env(const char *name, const char *dir, int slot)
+{
+    const char *old = getenv(name);
+    g_tmpdir_names[slot] = name;
+    g_tmpdir_had[slot] = old != NULL;
+    if (old && strlen(old) < sizeof(g_tmpdir_saved[slot]))
+        snprintf(g_tmpdir_saved[slot], sizeof(g_tmpdir_saved[slot]), "%s",
+                 old);
+    else
+        g_tmpdir_saved[slot][0] = '\0';
+    test_setenv(name, dir);
+}
 
 static void pin_tmpdir(const char *dir)
 {
-    const char *old = getenv("TMPDIR");
-    g_tmpdir_had = old != NULL;
-    if (old && strlen(old) < sizeof(g_tmpdir_saved))
-        snprintf(g_tmpdir_saved, sizeof(g_tmpdir_saved), "%s", old);
-    test_setenv("TMPDIR", dir);
+    int n = 0;
+#ifdef _WIN32
+    pin_one_temp_env("TMP", dir, n++);
+    pin_one_temp_env("TEMP", dir, n++);
+#endif
+    pin_one_temp_env("TMPDIR", dir, n++);
+    g_tmpdir_n = n;
     g_tmpdir_pinned = 1;
 }
 
@@ -145,11 +163,14 @@ static void unpin_tmpdir(void)
 {
     if (!g_tmpdir_pinned)
         return;
-    if (g_tmpdir_had)
-        test_setenv("TMPDIR", g_tmpdir_saved);
-    else
-        test_unsetenv("TMPDIR");
+    for (int i = 0; i < g_tmpdir_n; i++) {
+        if (g_tmpdir_had[i])
+            test_setenv(g_tmpdir_names[i], g_tmpdir_saved[i]);
+        else
+            test_unsetenv(g_tmpdir_names[i]);
+    }
     g_tmpdir_pinned = 0;
+    g_tmpdir_n = 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -7770,7 +7791,9 @@ static int clip_tmp_files(const char *dir)
     int n = 0;
     struct dirent *e;
     while ((e = readdir(dp)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+        /* Only the shared primitive's files: Windows' tmpfile() (the
+         * harness's output stream) keeps its own file in TMP/TEMP. */
+        if (strncmp(e->d_name, "nevermore-tmp-", 14) != 0)
             continue;
         n++;
     }
@@ -7906,9 +7929,9 @@ static void test_clip_attach_all_triggers(void)
          * one file left. */
         ASSERT_EQ(clip_tmp_files(tmpdir), 1);
         const char *out = harness_read(h);
-        ASSERT_TRUE(strstr(out, "image: clipboard.png — PNG 64x32, 126 B") !=
+        ASSERT_TRUE(strstr(out, "image: clipboard-1.png — PNG 64x32, 126 B") !=
                     NULL);
-        ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png"));
+        ASSERT_TRUE(rec_says(rec(h), "image: clipboard-1.png"));
         (void)render_frame(h);
         ASSERT_TRUE(status_has_in(h, "+1 img ",
                                   nm_color_gauge_output(NM_COLOR_16)));
@@ -7916,7 +7939,7 @@ static void test_clip_attach_all_triggers(void)
         /* /image -1 clears the pending set and the indicator. */
         harness_submit(h, "/image -1");
         ASSERT_TRUE(strstr(harness_read(h),
-                           "image: clipboard.png — dropped (0 pending)") !=
+                           "image: clipboard-1.png — dropped (0 pending)") !=
                     NULL);
         (void)render_frame(h);
         ASSERT_FALSE(status_has(h, "+1 img "));
@@ -7924,6 +7947,164 @@ static void test_clip_attach_all_triggers(void)
         ASSERT_EQ(clip_tmp_files(tmpdir), 0); /* the reload copy died too */
         nm_config_free(cfg);
     }
+}
+
+/* Whole-file equality for the reload copy check. */
+static int clip_files_equal(const char *a, const char *b)
+{
+    FILE *fa = fopen(a, "rb");
+    FILE *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa)
+            fclose(fa);
+        if (fb)
+            fclose(fb);
+        return 0;
+    }
+    int ok = 1;
+    unsigned char ba[1024], bb[1024];
+    for (;;) {
+        size_t na = fread(ba, 1, sizeof(ba), fa);
+        size_t nb = fread(bb, 1, sizeof(bb), fb);
+        if (na != nb || (na && memcmp(ba, bb, na) != 0)) {
+            ok = 0;
+            break;
+        }
+        if (na == 0)
+            break;
+    }
+    fclose(fa);
+    fclose(fb);
+    return ok;
+}
+
+/* Two pastes get distinct chat-scoped names and distinct reload copies;
+ * the copies die with the chat, and the next chat counts from 1 again. */
+static void test_clip_unique_names_and_reload_paths(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-two.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-two.sh", body);
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    const char *out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "image: clipboard-1.png — PNG 64x32, 126 B") !=
+                NULL);
+    ASSERT_TRUE(strstr(out, "image: clipboard-2.png — PNG 64x32, 126 B") !=
+                NULL);
+    (void)render_frame(h);
+    ASSERT_TRUE(status_has(h, "+2 img "));
+    harness_submit(h, "/image list");
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "#1  clipboard-1.png") != NULL);
+    ASSERT_TRUE(strstr(out, "#2  clipboard-2.png") != NULL);
+
+    NmAgent *agent = nm_chat_app_agent(h->app);
+    const NmImage *i0 = nm_agent_image(agent, 0);
+    const NmImage *i1 = nm_agent_image(agent, 1);
+    ASSERT_NOT_NULL(i0);
+    ASSERT_NOT_NULL(i1);
+    ASSERT_STR_EQ(i0->alt, "clipboard-1.png");
+    ASSERT_STR_EQ(i1->alt, "clipboard-2.png");
+    ASSERT_NOT_NULL(i0->reload_path);
+    ASSERT_NOT_NULL(i1->reload_path);
+    ASSERT_TRUE(strcmp(i0->reload_path, i1->reload_path) != 0);
+    ASSERT_TRUE(clip_files_equal(i0->reload_path, png));
+    ASSERT_TRUE(clip_files_equal(i1->reload_path, png));
+    ASSERT_EQ(clip_tmp_files(tmpdir), 2);
+    /* The marker the model reads names the path and the affordance. */
+    ASSERT_TRUE(strstr(i0->marker_text, "call read_file ") != NULL);
+    ASSERT_TRUE(strstr(i0->marker_text, i0->reload_path) != NULL);
+
+    /* /new drops the session (and its copies) and restarts numbering. */
+    harness_submit(h, "/new");
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard-1.png"));
+    ASSERT_FALSE(rec_says(rec(h), "image: clipboard-2.png"));
+    harness_free(h);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    nm_config_free(cfg);
+}
+
+/* The aged-out marker's read_file path brings the picture back: the
+ * model calls read_file on the reload copy and the fan-out carries the
+ * image on the next request. */
+static void test_clip_reload_via_read_file(void)
+{
+    const char *tmpdir = clip_tmpdir_begin();
+    const char *png = chat_png_fixture("clip-reload.png");
+    char body[512], script[400];
+    snprintf(body, sizeof(body), "cat '%s' > \"$NM_CLIP_OUT\"\nexit 0\n",
+             png);
+    clip_script_write(script, sizeof(script), "clip-reload.sh", body);
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
+    NmConfig *cfg = clip_cfg(h, script);
+    clip_fire(h, CLIP_CTRL_V);
+    ASSERT_EQ(clip_drive_only(h, 5000), 0);
+    const NmImage *img = nm_agent_image(nm_chat_app_agent(h->app), 0);
+    ASSERT_NOT_NULL(img);
+    ASSERT_NOT_NULL(img->reload_path);
+    char reload[1200];
+    snprintf(reload, sizeof(reload), "%s", img->reload_path);
+    /* Windows temp paths use backslashes; forward slashes are accepted
+     * and keep the canned SSE JSON escape-free. */
+    for (char *p = reload; *p; p++)
+        if (*p == '\\')
+            *p = '/';
+
+    /* The pending image rides no message: this turn's picture comes
+     * from the marker's read_file call alone. */
+    harness_submit(h, "/image -1");
+
+    char sse0[2048];
+    snprintf(sse0, sizeof(sse0),
+             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+             "\"id\":\"call_reload\",\"type\":\"function\",\"function\":"
+             "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
+             "\\\"}\"}}]}}]}\n\n"
+             "data: [DONE]\n\n",
+             reload);
+    static const char sse1[] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"i see it\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    struct ServerScript sc;
+    script_init(&sc, 2);
+    sc.sse[0] = sse0;
+    sc.sse[1] = sse1;
+    if (!chat_server_start(&sc)) {
+        fprintf(stderr, "  FATAL: the canned server did not start\n");
+        exit(1);
+    }
+    h->ts = sc.ts;
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", sc.port);
+    nm_chat_app_set_endpoint(h->app, base, NULL);
+
+    harness_submit(h, "look at that image again");
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_TRUE(strstr(greq(sc.ts), "\"type\":\"image_url\"") != NULL);
+    NmAgent *agent = nm_chat_app_agent(h->app);
+    ASSERT_EQ(nm_agent_image_count(agent), 2u);
+    const NmImage *back = nm_agent_image(agent, 1);
+    ASSERT_NOT_NULL(back);
+    ASSERT_STR_EQ(back->data_url, img->data_url);
+    ASSERT_TRUE(strstr(back->marker_text, "call read_file again") != NULL);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 1); /* still just the one copy */
+
+    harness_free(h);
+    ASSERT_EQ(clip_tmp_files(tmpdir), 0);
+    nm_config_free(cfg);
+    chat_server_stop(&sc);
 }
 
 static void test_clip_attach_rides_the_next_submit(void)
@@ -8222,7 +8403,7 @@ static void test_clip_bad_outputs(void)
     clip_fire(h, CLIP_CTRL_V);
     ASSERT_EQ(clip_drive_only(h, 5000), 0);
     ASSERT_TRUE(strstr(harness_read(h),
-                       "image: clipboard.png — not attached: unknown "
+                       "image: clipboard-1.png — not attached: unknown "
                        "container") != NULL);
     ASSERT_EQ(clip_tmp_files(tmpdir), 0);
     harness_free(h);
@@ -8237,7 +8418,7 @@ static void test_clip_bad_outputs(void)
     clip_fire(h, CLIP_CTRL_V);
     ASSERT_EQ(clip_drive_only(h, 10000), 0);
     ASSERT_TRUE(strstr(harness_read(h),
-                       "image: clipboard.png — not attached: too large") !=
+                       "image: clipboard-1.png — not attached: too large") !=
                 NULL);
     ASSERT_EQ(clip_tmp_files(tmpdir), 0);
     harness_free(h);
@@ -8304,10 +8485,10 @@ static void test_clip_busy_attach(void)
     /* Mid-stream attach, serviced alone so the server does not advance. */
     clip_fire(h, CLIP_CTRL_V);
     ASSERT_EQ(clip_drive_only(h, 5000), 0);
-    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard-1.png — PNG 64x32, 126 B"));
     ASSERT_TRUE(rec_says_role(rec(h), NM_SGR_TOOL,
-                              "image: clipboard.png — PNG 64x32"));
-    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard.png");
+                              "image: clipboard-1.png — PNG 64x32"));
+    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard-1.png");
     ASSERT_TRUE(note_at != (size_t)-1);
     ASSERT_TRUE(alpha_at < note_at);
     ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 0u); /* nothing displayed */
@@ -8370,7 +8551,7 @@ static void test_clip_stale_result_is_dropped(void)
     ASSERT_EQ(clip_drive_only(h, 5000), 0);
     ASSERT_EQ(nm_proc_count(), 0);
     ASSERT_EQ(clip_tmp_files(tmpdir), 0);
-    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    ASSERT_FALSE(rec_says(rec(h), "clipboard-"));
     (void)render_frame(h);
     ASSERT_FALSE(status_has(h, "+1 img "));
     harness_submit(h, "/image");
@@ -8533,7 +8714,7 @@ static void test_clip_term_image_attaches(void)
     harness_probe(h, TERM_REPLY_CLIP);
     clip_term_types(h, "image/png text/plain", "P", 0);
     clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
-    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard-1.png — PNG 64x32, 126 B"));
     ASSERT_EQ(clip_tmp_files(tmpdir), 1); /* the session's reload copy */
     (void)render_frame(h);
     ASSERT_TRUE(status_has(h, "+1 img "));
@@ -8646,10 +8827,10 @@ static void test_clip_term_busy_delivery_is_a_notice(void)
 
     clip_term_types(h, "image/png", "P", 0);
     clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
-    ASSERT_TRUE(rec_says(rec(h), "image: clipboard.png — PNG 64x32, 126 B"));
+    ASSERT_TRUE(rec_says(rec(h), "image: clipboard-1.png — PNG 64x32, 126 B"));
     ASSERT_TRUE(rec_says_role(rec(h), NM_SGR_TOOL,
-                              "image: clipboard.png — PNG 64x32"));
-    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard.png");
+                              "image: clipboard-1.png — PNG 64x32"));
+    size_t note_at = rec_find(rec(h), NM_TR_SYS, "image: clipboard-1.png");
     ASSERT_TRUE(note_at != (size_t)-1);
     ASSERT_TRUE(alpha_at < note_at);
     ASSERT_EQ(rec_count(h, NM_TR_IMAGE), 0u);
@@ -8689,7 +8870,7 @@ static void test_clip_term_stale_result_dropped(void)
     clip_term_types(h, "image/png", "P", 0);
     harness_submit(h, "/new");
     clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
-    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    ASSERT_FALSE(rec_says(rec(h), "clipboard-"));
     ASSERT_EQ(clip_tmp_files(tmpdir), 0);
     (void)render_frame(h);
     ASSERT_FALSE(status_has(h, "+1 img "));
@@ -8731,7 +8912,7 @@ static void test_clip_term_timeout(void)
     tui_runtime_flush(h->rt);
     ASSERT_TRUE(rec_says(rec(h), "clipboard: timed out"));
     clip_term_data(h, "image/png", CHAT_PNG, sizeof(CHAT_PNG));
-    ASSERT_FALSE(rec_says(rec(h), "clipboard.png"));
+    ASSERT_FALSE(rec_says(rec(h), "clipboard-"));
     harness_free(h);
 }
 
@@ -12359,6 +12540,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_status_row_pending_image_indicator);
 #ifndef _WIN32
     RUN_TEST(test_clip_attach_all_triggers);
+    RUN_TEST(test_clip_unique_names_and_reload_paths);
+    RUN_TEST(test_clip_reload_via_read_file);
     RUN_TEST(test_clip_attach_rides_the_next_submit);
     RUN_TEST(test_clip_no_image);
     RUN_TEST(test_clip_no_image_never_reaches_the_wire);

@@ -1333,9 +1333,11 @@ Two halves, one sniffer.
   helper missing, else failed); the output path is written into the command as
   `NM_CLIP_OUT` because the child's environment cannot be extended otherwise.
   `clip_ui.{h,c}` owns the one hidden `proc` job (`user_env = 1`), its temp file
-  (unlinked on every outcome), the 5 s timeout and reap poll, the result
-  mapping and the stale-chat generation bumped by `chat_boundary`. The app's
-  `clip` host turns a fetched image into an attach named `clipboard.png`
+  (the shared `temp_file` primitive, unlinked on every outcome), the 5 s
+  timeout and reap poll, the result mapping and the stale-chat generation
+  bumped by `chat_boundary`. The app's
+  `clip` host turns a fetched image into an attach named `clipboard-<n>.png`
+  (`n` is the chat-scoped image number, so every paste is distinct)
   (through `attach_done`, so a busy attach prints a notice and rides the next
   submit) and feeds fetched text through `paste_text` (the same classifier and
   one-edit path as a terminal paste). Triggers are Ctrl+V / Alt+V before nacre
@@ -1357,7 +1359,7 @@ Two halves, one sniffer.
   the other wire-accepted images, `text/uri-list`, then the text types), keeps
   one wait keyed by that password with a 5 s deadline and the stale-chat
   generation, and delivers through the same image (`clip_attach_image`,
-  `clipboard.png`) and text (`clip_deliver_text` / `paste_text` plus the
+  `clipboard-<n>.png`) and text (`clip_deliver_text` / `paste_text` plus the
   mention and shell re-sync) hosts tier 1 uses. The declaration is gated on
   the profile being resolved with `clipboard_events` and the
   `terminal_clipboard` key not being `off`, because with
