@@ -109,12 +109,13 @@ byte assertion needs a reason of that kind, not convenience.
 - `make bear`: `compile_commands.json` for clangd.
 - `make regen-icon`: re-render `icons/nevermore.ico` from the SVG; commit it.
 - `make dist` / `make distcheck`: the Linux artifact and its self-test.
-- `make dist-portable`: the self-contained Linux tarball or macOS/Windows ZIP,
-  from a build dir configured `--enable-release --enable-bundle` against a
-  **release** nacre (a sanitized binary is not portable). `--enable-bundle`
-  links nacre (and mbedTLS on Linux) from static archives; on Linux build the
-  pinned static mbedTLS prefix first with `scripts/build-bundle-deps.sh` and
-  point `PKG_CONFIG_PATH` at it. `DIST_TARGET=windows` packs the wine cross
+- `make dist-portable`: the self-contained Linux, macOS or Windows bundle, from
+  a build dir configured `--enable-release --enable-bundle` against a
+  **release** nacre (a sanitized binary is not a shippable bundle).
+  `--enable-bundle` links nacre (and mbedTLS on Linux) from static archives;
+  on Linux build the pinned static mbedTLS prefix first with
+  `scripts/build-bundle-deps.sh` and point `PKG_CONFIG_PATH` at it. The
+  archive lands in the source root. `DIST_TARGET=windows` packs the wine cross
   tree.
 
 `make -j` does not rebuild test binaries: use `make -C build/tests test_x` or
@@ -150,7 +151,7 @@ minutes, so catch failures locally:
 - **macOS:** `scripts/zig-macos-check.sh` compiles the app and every test
   program for aarch64 (compile-only: a real link needs an SDK).
 - **Windows:** `scripts/w32-wine-check.sh` cross-builds for Windows and runs the
-  suite under wine; `--no-zip` skips the portable-ZIP half.
+  suite under wine; `--no-zip` skips the bundle half.
 
 Run the scripts from the repo root (0 results from a build dir) and read the
 logs once: `build-w32/{configure,build,check}.log` with `build-w32/tests/*.log`,
@@ -166,10 +167,13 @@ When CI is red anyway, every workflow uploads its test logs on failure
 ## Releasing
 
 A pushed `v*` tag is the whole trigger: `release.yml` (the only workflow with a
-`tags:` trigger) calls the three platform workflows and publishes the Linux
-tarball, the macOS ZIP, the Windows ZIP, the source tarball and `SHA256SUMS`,
-checking that every artifact is stamped with the tag's own version. The Linux
-bundle is built on `ubuntu-24.04`, which sets its glibc floor.
+`tags:` trigger) calls the three platform workflows and publishes the Linux,
+macOS and Windows bundles, the source tarball and `SHA256SUMS`, checking that
+every artifact is stamped with the tag's own version
+(`scripts/ci-check-release-artifacts.sh`). The Linux bundle is built on
+`ubuntu-24.04`, which sets its glibc floor. Each platform workflow verifies
+its built bundle with `scripts/ci-verify-{linux,macos,windows}-bundle.sh` and
+tests its installer with `scripts/ci-test-install.{sh,ps1}`.
 
 The installers (`scripts/install.sh`, `scripts/install.ps1`) are served at
 `https://chest.so/nevermore/install.{sh,ps1}` by the chest.so site's worker,

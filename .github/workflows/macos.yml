@@ -14,18 +14,19 @@ permissions:
   contents: write
 
 jobs:
-  macos:
-    name: macOS (ARM64)
+  build-and-test:
+    name: Bundle & Test (arm64)
+    # Don't pin an older macOS image; GitHub retires them.
     runs-on: macos-latest
 
     steps:
       - name: Checkout nevermore
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Checkout nacre (dependency)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
@@ -245,8 +246,8 @@ jobs:
         # test here (its default build is ASan+UBSan). Its own CI owns its
         # suite; nothing here runs nacre's `make check`, and nothing
         # should. The installed archive also carries no __asan_/__ubsan_
-        # references, which is what lets the ZIP step below link a release
-        # nevermore against it without a second nacre build.
+        # references, which is what lets the bundle step below link a
+        # release nevermore against it without a second nacre build.
         run: |
           cd nacre
           ./autogen.sh
@@ -255,7 +256,7 @@ jobs:
           make -j"$(sysctl -n hw.ncpu)" && make install
 
       - name: Checkout coffer (the `coffer` E2E PTY inspector)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/coffer
           # Pinned: tests/e2e_portty drives the BUILT binary through
@@ -346,12 +347,16 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           make -C build check
 
-      - name: Build portable ZIP
+      - name: Show test logs
+        if: failure()
+        run: scripts/ci-show-test-logs.sh build/tests
+
+      - name: Build bundle
         # The shipped binary is NOT the tested one, on purpose: the tested
         # tree is the sanitized build (ASan+UBSan by default), and a binary
         # that needs a sanitizer runtime the user's machine does not have is
-        # not portable. Second out-of-tree build dir, release mode, src
-        # only — the ZIP carries one .app.
+        # not a bundle. Second out-of-tree build dir, release mode, src
+        # only — the bundle carries one .app.
         #
         # No second nacre build: nacre is installed --enable-release above,
         # so its archive holds no __asan_/__ubsan_ references and the
@@ -366,84 +371,23 @@ jobs:
           make -j"$(sysctl -n hw.ncpu)" -C src
           make dist-portable
 
-      - name: Verify extracted portable ZIP
+      - name: Verify bundle
         run: |
-          set -eu
-          archives=(build-rel/nevermore-*-macos-*.zip)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}" || {
-            echo "ERROR: expected exactly one macOS ZIP, found: ${archives[*]}" >&2
-            exit 1
-          }
-          archive="${archives[0]}"
-          package_dir=$(mktemp -d "$RUNNER_TEMP/nm-zip.XXXXXX")
-          ditto -x -k "$archive" "$package_dir"
-
-          # The archive name IS the version: nevermore-<ver>-macos-<arch>.zip.
+          archive=$(ls nevermore-*-macos-*.zip)
           version=$(basename "$archive" | sed 's/^nevermore-//; s/-macos-.*$//')
-          stage=("$package_dir"/nevermore-"$version"-macos-*)
-          test -d "$stage" || {
-            echo "ERROR: the ZIP does not hold a nevermore-$version-macos-* folder:" >&2
-            find "$package_dir" -maxdepth 2 >&2
-            exit 1
-          }
-          app="$stage/Nevermore.app"
-          bin="$app/Contents/MacOS/nevermore"
-          for file in "$bin" "$app/Contents/Info.plist" \
-              "$app/Contents/Resources/nevermore.icns" \
-              "$stage/README.md" "$stage/COPYING" \
-              "$stage/README-PORTABLE.txt"; do
-            test -f "$file" || { echo "ERROR: $file missing from the ZIP" >&2; exit 1; }
-          done
-
-          # Every load command must be a system one — the same rule the
-          # packing script applies, checked on the bytes that actually
-          # shipped rather than on the ones it started from.
-          otool -l "$bin" |
-            awk '$1 == "cmd" {
-                   want = ($2 ~ /^LC_(LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD|LAZY_LOAD)_DYLIB$/)
-                 }
-                 want && $1 == "name" {
-                   sub(/^[[:space:]]*name /, ""); sub(/ \(offset [0-9]+\)$/, "")
-                   print
-                   want = 0
-                 }' >"$package_dir/deps.txt"
-          if grep -qvE '^(/usr/lib|/System/Library)' "$package_dir/deps.txt"; then
-            echo "ERROR: the shipped binary links a non-system library:" >&2
-            cat "$package_dir/deps.txt" >&2
-            exit 1
-          fi
-          echo "  links only system libraries:"
-          sed 's/^/    /' "$package_dir/deps.txt"
-
-          # The linker's ad-hoc signature has to survive the ZIP, and the
-          # version the binary prints has to be the version it is named for.
-          codesign --verify --strict "$bin"
-          out=$("$bin" --version)
-          echo "  $out"
-          # Both halves of the line, not just the name the ZIP carries:
-          # nacre's version comes from ITS configure, via its own
-          # build-aux/git-version.sh rule (strip the `v`, `-<n>-g<sha>`
-          # becomes `.<n>-<sha>`, `-dirty` on a dirty tree), so the
-          # packaged binary has to agree with what this checkout
-          # describes as. A nacre built from anywhere else — a cache, a
-          # stale prefix — fails here instead of shipping a version the
-          # pin does not name.
           expected_nacre=$(git -C nacre describe --tags --match 'v*' |
             sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
-          printf '%s\n' "$out" | grep -q "nevermore $version (nacre $expected_nacre; " || {
-            echo "ERROR: named $version, but the binary reports '$out' —" >&2
-            echo "       this checkout builds '(nacre $expected_nacre)'" >&2
-            exit 1
-          }
+          scripts/ci-verify-macos-bundle.sh "$archive" \
+            "$(mktemp -d "$RUNNER_TEMP/nm-package.XXXXXX")" "$version" "$expected_nacre"
 
       - name: Test install script
-        run: scripts/ci-test-install.sh "$(ls build-rel/nevermore-*-macos-*.zip)"
+        run: scripts/ci-test-install.sh "$(ls nevermore-*-macos-*.zip)"
 
-      - name: Upload portable ZIP
+      - name: Upload bundle artifact
         uses: actions/upload-artifact@v7
         with:
           name: nevermore-macos-arm64
-          path: build-rel/nevermore-*-macos-*.zip
+          path: nevermore-*-macos-*.zip
           if-no-files-found: error
           retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 1 || 30 }}
 

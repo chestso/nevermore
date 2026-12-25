@@ -1,6 +1,6 @@
 #!/bin/sh
 # build-bundle-deps.sh - build the static third-party library the Linux
-# portable bundle links.
+# release bundle links.
 #
 # --enable-bundle needs static archives for mbedTLS. Distro packages often
 # ship no .a files, or not the version the bundle should carry, so the bundle

@@ -14,8 +14,8 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    name: Windows (MSYS2 UCRT64 x86_64)
+  build-and-test:
+    name: Build & Test
     runs-on: windows-latest
     defaults:
       run:
@@ -23,12 +23,12 @@ jobs:
 
     steps:
       - name: Checkout nevermore
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Checkout nacre (dependency)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
@@ -234,7 +234,8 @@ jobs:
           path: nacre
           fetch-depth: 0
 
-      - uses: msys2/setup-msys2@v2
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
@@ -300,12 +301,16 @@ jobs:
         timeout-minutes: 20
         run: make -C build check
 
-      - name: Build portable ZIP
+      - name: Show test logs
+        if: failure()
+        run: scripts/ci-show-test-logs.sh build/tests
+
+      - name: Build bundle
         # The shipped .exe is NOT the tested one, on purpose: --enable-release
         # is the -O3 build with no sanitizer, and a .exe that needs a
-        # sanitizer runtime the user's machine does not have is not portable.
-        # Second out-of-tree build dir, src only — the ZIP carries one exe
-        # plus whatever DLLs Windows does not ship.
+        # sanitizer runtime the user's machine does not have is not a
+        # bundle. Second out-of-tree build dir, src only — the bundle
+        # carries one exe plus whatever DLLs Windows does not ship.
         run: |
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
           mkdir build-rel && cd build-rel
@@ -313,71 +318,24 @@ jobs:
           make -j"$(nproc)" -C src
           make dist-portable
 
-      - name: Verify extracted portable ZIP
+      - name: Verify bundle
         run: |
-          set -eu
-          archives=(build-rel/nevermore-*-windows-*.zip)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}" || {
-            echo "ERROR: expected exactly one Windows ZIP, found: ${archives[*]}" >&2
-            exit 1
-          }
-          archive="${archives[0]}"
-          package_dir=$(mktemp -d)
-          unzip -q "$archive" -d "$package_dir"
-
-          # The archive name IS the version: nevermore-<ver>-windows-<arch>.zip.
+          archive=$(ls nevermore-*-windows-*.zip)
           version=$(basename "$archive" | sed 's/^nevermore-//; s/-windows-.*$//')
-          stage=("$package_dir"/nevermore-"$version"-windows-*)
-          test -d "$stage" || {
-            echo "ERROR: the ZIP does not hold a nevermore-$version-windows-* folder:" >&2
-            find "$package_dir" -maxdepth 2 >&2
-            exit 1
-          }
-          exe="$stage/nevermore.exe"
-          for file in "$exe" "$stage/README.md" "$stage/COPYING" \
-              "$stage/README-PORTABLE.txt"; do
-            test -f "$file" || { echo "ERROR: $file missing from the ZIP" >&2; exit 1; }
-          done
-          echo "  the bundle:"
-          ls -l "$stage" | sed 's/^/    /'
-
-          # Windows resolves an executable's imports from its own directory
-          # first, so a PATH holding nothing but System32 proves the bundle is
-          # self-contained: whatever it does not provide has to come from
-          # Windows. System32 has its own timeout.exe, so name the coreutils
-          # one outright.
-          timeout_bin=$(command -v timeout)
-          test -n "$timeout_bin"
-          system32="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32"
-          if ! out=$(cd "$stage" && PATH="$system32" "$timeout_bin" 60 "$exe" --version); then
-            echo "ERROR: the packaged nevermore.exe did not start with only $system32 on PATH" >&2
-            exit 1
-          fi
-          echo "  $out"
-          # The pin is the claim, the binary is the evidence — and the
-          # nacre half of the line is the half that lies when the install
-          # came from anywhere but this checkout. nacre bakes its version
-          # in at ITS configure time, from the tags it can see, with the
-          # rule in its own build-aux/git-version.sh (strip the `v`,
-          # `-<n>-g<sha>` becomes `.<n>-<sha>`, `-dirty` on a dirty tree):
-          # reproduce that rule and require the packaged .exe to agree.
           expected_nacre=$(git -C nacre describe --tags --match 'v*' |
             sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
-          printf '%s\n' "$out" | grep -q "nevermore $version (nacre $expected_nacre; " || {
-            echo "ERROR: named $version, but the .exe reports '$out' —" >&2
-            echo "       this checkout builds '(nacre $expected_nacre)'" >&2
-            exit 1
-          }
+          scripts/ci-verify-windows-bundle.sh "$archive" "$(mktemp -d)" \
+            "$version" "$expected_nacre"
 
       - name: Test install script
         shell: pwsh
         run: scripts/ci-test-install.ps1
 
-      - name: Upload portable ZIP
+      - name: Upload bundle artifact
         uses: actions/upload-artifact@v7
         with:
           name: nevermore-windows-x86_64
-          path: build-rel/nevermore-*-windows-*.zip
+          path: nevermore-*-windows-*.zip
           if-no-files-found: error
           retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 1 || 30 }}
 

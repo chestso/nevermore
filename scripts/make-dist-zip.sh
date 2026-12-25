@@ -1,7 +1,7 @@
 #!/bin/sh
-# make-dist-zip.sh - assemble a portable bundle of nevermore.
+# make-dist-zip.sh - assemble a release bundle of nevermore.
 #
-# A portable bundle is a folder the user drops anywhere and runs with no
+# A release bundle is a folder the user drops anywhere and runs with no
 # installer, no MSYS2, no Homebrew:
 #
 #   nevermore-<ver>-windows-<arch>/      nevermore-<ver>-macos-<arch>/
@@ -42,8 +42,8 @@
 # Or directly:
 #   scripts/make-dist-zip.sh [BUILD_DIR] [OUTPUT_DIR] [TARGET]
 #
-# BUILD_DIR defaults to "build", OUTPUT_DIR to BUILD_DIR, TARGET to the
-# host platform. The result is nevermore-<version>-<target>-<arch>.zip
+# BUILD_DIR defaults to "build", OUTPUT_DIR to the source root, TARGET to
+# the host platform. The result is nevermore-<version>-<target>-<arch>.zip
 # (.tar.gz on GNU/Linux).
 
 set -eu
@@ -51,8 +51,9 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${1:-$SRC_DIR/build}"
-OUTPUT_DIR="${2:-$BUILD_DIR}"
+OUTPUT_DIR="${2:-$SRC_DIR}"
 TARGET="${3:-}"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 VERSION="$("$SRC_DIR/build-aux/git-version.sh" "$SRC_DIR" 2>/dev/null || echo "")"
 [ -n "$VERSION" ] || {

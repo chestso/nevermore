@@ -21,11 +21,10 @@
 # nacre-linking binaries are not special any more: in a cross tree EVERY
 # test binary links nacre, exactly as on CI.
 #
-# The portable-ZIP half (--no-zip skips it) is the Windows end of the
-# release recipe, run the same way: a second, --enable-release
-# --enable-bundle cross tree, `make dist-portable DIST_TARGET=windows`,
-# then the EXTRACTED
-# .exe under wine with the MinGW bin dirs OFF the path — the
+# The bundle half (--no-zip skips it) is the Windows end of the release
+# recipe, run the same way: a second, --enable-release --enable-bundle
+# cross tree, `make dist-portable DIST_TARGET=windows`, then the
+# EXTRACTED .exe under wine with the MinGW bin dirs OFF the path — the
 # self-containment proof AGENTS.md otherwise asks for by hand.
 #
 # Prereqs: x86_64-w64-mingw32-gcc, wine, and nacre for the Windows target
@@ -270,9 +269,10 @@ skipped=$(sed -n 's/^# SKIP: *//p' "$builddir/check.log")
 echo "PASS: ${passed:-?} tests under wine, ${skipped:-?} skipped ($builddir/check.log)"
 
 if [ "$DO_ZIP" = 1 ]; then
-	echo "==> portable ZIP (release cross tree)"
+	echo "==> bundle (release cross tree)"
 	rm -rf "$relbuild"
 	mkdir -p "$relbuild"
+	rm -f "$srcdir"/nevermore-*-windows-*.zip
 	(cd "$relbuild" && env -u PKG_CONFIG_PATH PKG_CONFIG=pkg-config \
 		PKG_CONFIG_LIBDIR="$pkg_libdir" \
 		"$srcdir/configure" --host=x86_64-w64-mingw32 \
@@ -290,10 +290,10 @@ if [ "$DO_ZIP" = 1 ]; then
 		tail -20 "$relbuild/build.log" "$relbuild/zip.log"
 		exit 1
 	fi
-	zip=$(find "$relbuild" -maxdepth 1 -name 'nevermore-*-windows-*.zip' |
+	zip=$(find "$srcdir" -maxdepth 1 -name 'nevermore-*-windows-*.zip' |
 		head -1)
 	if [ -z "$zip" ]; then
-		echo "FAIL: dist-portable produced no ZIP in $relbuild"
+		echo "FAIL: dist-portable produced no bundle in $srcdir"
 		exit 1
 	fi
 	echo "PASS: $(basename "$zip")"

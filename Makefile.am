@@ -141,21 +141,21 @@ charset-tables:
 charset-tables-check:
 	@python3 "$(top_srcdir)/tools/generate-charset-tables.py" --out "$(top_srcdir)" --check
 
-# Portable bundle — a self-contained folder for Linux, macOS or Windows: the
+# Release bundle — a self-contained folder for Linux, macOS or Windows: the
 # binary, the runtime libraries it needs that the OS does not ship (none on
 # Linux beyond glibc: --enable-bundle links nacre and mbedTLS statically),
 # the docs, the third-party notices and a README-PORTABLE.txt. Linux packs a
-# .tar.gz; macOS and Windows pack a .zip. The source tarball (`make dist`) is
-# separate.
+# .tar.gz; macOS and Windows pack a .zip. The archive lands in the source
+# root. The source tarball (`make dist`) is separate.
 #
 # Run it from a build dir configured --enable-release --enable-bundle: the
 # default build is the sanitizer build, and a sanitizer binary is not a
-# portable binary. For Linux, build static mbedTLS first with
+# shippable bundle. For Linux, build static mbedTLS first with
 # scripts/build-bundle-deps.sh and point PKG_CONFIG_PATH at its prefix.
 # DIST_TARGET=windows|macos packs a cross-built tree from another host.
 .PHONY: dist-portable
 dist-portable:
-	@sh "$(top_srcdir)/scripts/make-dist-zip.sh" "$(abs_builddir)" "$(abs_builddir)" "$(DIST_TARGET)"
+	@sh "$(top_srcdir)/scripts/make-dist-zip.sh" "$(abs_builddir)" "$(top_srcdir)" "$(DIST_TARGET)"
 
 # Bear target — produce compile_commands.json for clangd.
 .PHONY: bear

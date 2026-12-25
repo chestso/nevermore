@@ -2,19 +2,11 @@
 # file:// download base so the test needs no network. Installs into a temp
 # directory, checks the installed files, PATH entry and binary, then uninstalls
 # and checks the cleanup. A tampered checksum must abort before writing.
-param([string]$Archive)
 $ErrorActionPreference = 'Stop'
 
-if (-not $Archive) {
-	$root = Split-Path -Parent $PSScriptRoot
-	foreach ($dir in @((Join-Path $root 'build-rel'), $root)) {
-		$found = Get-ChildItem -Path $dir -Filter 'nevermore-*-windows-*.zip' -File -ErrorAction SilentlyContinue |
-			Select-Object -First 1
-		if ($found) { $Archive = $found.FullName; break }
-	}
-}
-if (-not $Archive) { throw 'no Windows bundle archive found' }
-$archive = Get-Item -LiteralPath $Archive
+$archive = Get-ChildItem -Path (Join-Path $PSScriptRoot '..') -Filter 'nevermore-*-windows-*.zip' -File |
+	Select-Object -First 1
+if (-not $archive) { throw 'no Windows bundle archive found' }
 if ($archive.Name -notmatch '^nevermore-(.+)-windows-.*\.zip$') {
 	throw "unexpected archive name: $($archive.Name)"
 }

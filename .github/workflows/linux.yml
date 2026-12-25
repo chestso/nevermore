@@ -14,27 +14,22 @@ permissions:
   contents: write
 
 jobs:
-  linux:
-    name: GNU/Linux (${{ matrix.backend }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # Both Linux TLS backends are compiled AND tested — an explicit
-        # --with-tls per job, so neither depends on distro-version luck.
-        # mbedTLS auto-detect would pick Ubuntu's 2.28 (the widened
-        # floor), which would leave tls_openssl.c dead; openssl would
-        # leave tls_mbedtls.c dead. Two jobs close both blind spots.
-        backend: [openssl, mbedtls]
+  build-and-test:
+    name: Bundle & Test
+    # ubuntu-24.04 (glibc 2.39) is the floor the Linux bundle is built
+    # against; README-PORTABLE.txt names it.
+    runs-on: ubuntu-24.04
+    env:
+      BUNDLE_PREFIX: ${{ github.workspace }}/bundle-deps
 
     steps:
       - name: Checkout nevermore
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Checkout nacre (dependency)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/nacre
           # Pinned: bump alongside the nevermore commit that consumes a
@@ -246,16 +241,29 @@ jobs:
           fetch-depth: 0
 
       - name: Install dependencies
+        run: scripts/ci-install-linux-deps.sh
+
+      - name: Restore static bundle dependencies
+        id: deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.BUNDLE_PREFIX }}
+          key: nevermore-bundle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-bundle-deps.sh') }}
+
+      - name: Build static bundle dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            autoconf automake libtool make pkg-config
-          # The backend each job is pinned to (never auto-detect's pick).
-          if [ "${{ matrix.backend }}" = "mbedtls" ]; then
-            sudo apt-get install -y libmbedtls-dev
-          else
-            sudo apt-get install -y libssl-dev
-          fi
+          scripts/build-bundle-deps.sh \
+            --prefix "$BUNDLE_PREFIX" \
+            --work "$RUNNER_TEMP/nevermore-bundle-work" \
+            --jobs "$(nproc)"
+
+      - name: Save static bundle dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.BUNDLE_PREFIX }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Build and install nacre
         # --enable-release: nacre is the DEPENDENCY, not the subject under
@@ -274,7 +282,7 @@ jobs:
           make -j"$(nproc)" && make install
 
       - name: Checkout coffer (the `coffer` E2E PTY inspector)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/coffer
           # Pinned: tests/e2e_portty drives the BUILT binary through
@@ -330,12 +338,12 @@ jobs:
           ../configure --prefix="$HOME/.local" --enable-release
           make -j"$(nproc)" && make install
 
-      - name: Build
+      - name: Build (mbedTLS TLS — static bundle deps)
         run: |
-          export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
           ./autogen.sh
           mkdir build && cd build
-          ../configure --prefix="$HOME/.local" --with-tls=${{ matrix.backend }}
+          ../configure --prefix="$HOME/.local" --with-tls=mbedtls
           make -j"$(nproc)"
 
       - name: Run tests
@@ -348,11 +356,15 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           make -C build check
 
+      - name: Show test logs
+        if: failure()
+        run: scripts/ci-show-test-logs.sh build/tests
+
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-logs-linux-${{ matrix.backend }}
+          name: test-logs-linux
           path: |
             build/tests/*.log
             build/tests/*/*.log
@@ -362,27 +374,66 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  dist:
-    name: Source tarball & Linux bundle
-    # ubuntu-24.04 (glibc 2.39) is the floor the Linux bundle is built
-    # against; README-PORTABLE.txt names it.
+      - name: Package source tarball
+        run: |
+          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          make -C build dist
+
+      - name: Build bundle
+        # Second out-of-tree build dir: --enable-release (the tested build
+        # is the sanitized one) and --enable-bundle (nacre + static mbedTLS;
+        # glibc is the only shared dependency). src only.
+        run: |
+          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          mkdir build-rel && cd build-rel
+          ../configure --enable-release --enable-bundle --with-tls=mbedtls
+          make -j"$(nproc)" -C src
+          make dist-portable
+
+      - name: Verify bundle
+        run: |
+          archive=$(ls nevermore-*-linux-*.tar.gz)
+          version=$(basename "$archive" | sed 's/^nevermore-//; s/-linux-.*$//')
+          expected_nacre=$(git -C nacre describe --tags --match 'v*' |
+            sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
+          scripts/ci-verify-linux-bundle.sh "$archive" "$version" "$expected_nacre"
+
+      - name: Test install script
+        run: scripts/ci-test-install.sh "$(ls nevermore-*-linux-*.tar.gz)"
+
+      - name: Upload source tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: nevermore-source-tarball
+          path: build/nevermore-*.tar.gz
+          if-no-files-found: error
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nevermore-linux-x86_64
+          path: nevermore-*-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 1 || 30 }}
+
+  openssl:
+    name: OpenSSL TLS tests
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout nevermore
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Checkout nacre (dependency)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: chestso/nacre
-          # The same pin as the linux job above (keep them together):
-          # configure resolves nacre through pkg-config, and a missing
-          # nacre.pc is a hard error, so a tarball job cannot skip the
-          # dependency it does not compile. The tag is the one the linux
-          # build job's note explains.
+          # The same pin as the build-and-test job above (keep them
+          # together): configure resolves nacre through pkg-config, and a
+          # missing nacre.pc is a hard error. The tag is the one the build
+          # job's note explains.
           # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
           # read requests, TuiClipboardMsg, the view field and the read
           # command) this tree now uses.
@@ -402,10 +453,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            autoconf automake libtool make pkg-config cmake bzip2
+        run: scripts/ci-install-linux-deps.sh
 
       - name: Build and install nacre
         # --enable-release: nacre is the DEPENDENCY, not the subject under
@@ -423,59 +471,95 @@ jobs:
           ../configure --prefix="$HOME/.local" --enable-release
           make -j"$(nproc)" && make install
 
-      - name: Create distribution tarball
+      - name: Checkout coffer (the `coffer` E2E PTY inspector)
+        uses: actions/checkout@v7
+        with:
+          repository: chestso/coffer
+          # Pinned: tests/e2e_portty drives the BUILT binary through
+          # coffer's `coffer` CLI, so a coffer change to the script
+          # vocabulary or the grid/scrollback queries can break this
+          # repo's e2e. v0.26.1 is the latest coffer release, and it
+          # carries the inspector as the `coffer` binary (it was
+          # `contrib/cfr-debug` before) with the vocabulary the harness
+          # needs: wait-for, await-exit/assert-exit, the unified-buffer
+          # search. The commands this harness uses are unchanged from the
+          # commit this pin replaced -- v0.12.0 added the Lottie
+          # sampling work and the CLI's --feed/kitty-keyboard
+          # introspection, v0.13.0 added DECSCUSR cursor styling and
+          # xterm OSC 10/11/12 dynamic colors, v0.14.0 through
+          # v0.17.0 are engine work behind the same commands (the
+          # unified row coordinate, the ConPTY bundle and byte-bounded
+          # scrollback, the OSC 4/104 palette, the DECRQM and
+          # tertiary-DA replies) plus new CLI options beside them, and
+          # v0.18.0/v0.19.0 continue that with the kitty graphics
+          # completion and the move to device pixels for every
+          # client-facing pixel quantity; v0.20.0 moves Lottie to a
+          # document handoff and out of the engine, and v0.21.0
+          # through v0.24.0 are engine work again -- image damage on
+          # a channel of its own, and the kitty keyboard protocol
+          # completed (event types, alternate keys, associated
+          # text) -- with the script command table never touched; and
+          # v0.25.0 is engine and CLI polish behind the same commands:
+          # the legacy key encoder folds Ctrl+Shift the way kitty's
+          # reference does, and --version/--help-spec complete. v0.26.0
+          # adds the OSC 5522 clipboard host and a `paste-event` command
+          # beside them, which the clip_term scenario drives; every
+          # command the harness already used stays.
+          # v0.26.1 corrects UTF-8 decoding so a malformed or aborted byte
+          # sequence becomes U+FFFD where it occurs instead of stitching
+          # across controls, escapes or line breaks.
+          # A TAG and not a SHA, so the
+          # pin reads as the release it is. The same tag lives in
+          # macos.yml; Windows does not build coffer yet (its e2e
+          # reports SKIP). The coffer release must be PUBLISHED before
+          # nevermore, or CI cannot fetch it.
+          ref: v0.26.1
+          path: coffer
+          fetch-depth: 0
+
+      - name: Build and install coffer (the `coffer` CLI)
+        run: |
+          cd coffer
+          ./autogen.sh
+          mkdir build && cd build
+          # --enable-release: coffer is the harness, not the subject
+          # under test; coffer's default ASan+UBSan build would only add
+          # startup cost and sanitizer noise to the e2e.
+          ../configure --prefix="$HOME/.local" --enable-release
+          make -j"$(nproc)" && make install
+
+      - name: Build (OpenSSL TLS)
         run: |
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
           ./autogen.sh
           mkdir build && cd build
-          ../configure
-          make dist
+          ../configure --prefix="$HOME/.local" --with-tls=openssl
+          make -j"$(nproc)"
 
-      - name: Build static bundle deps (mbedTLS)
-        # --enable-bundle links mbedTLS from static archives; the prefix is
-        # static-only so no .so can win over its .a at link time.
-        run: scripts/build-bundle-deps.sh --prefix "$RUNNER_TEMP/bundle-deps"
-
-      - name: Build portable tarball
-        # Second out-of-tree build dir: --enable-release (the tested build
-        # is the sanitized one) and --enable-bundle (nacre + static mbedTLS;
-        # glibc is the only shared dependency). src only.
+      - name: Run tests
+        # Backstop: the per-test watchdog fires first; this bounds
+        # the whole step so no hang can burn the job budget.
+        timeout-minutes: 20
         run: |
-          export PKG_CONFIG_PATH="$RUNNER_TEMP/bundle-deps/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
-          mkdir build-rel && cd build-rel
-          ../configure --enable-release --enable-bundle --with-tls=mbedtls
-          make -j"$(nproc)" -C src
-          make dist-portable
+          # coffer, installed above, is what tests/e2e_portty
+          # drives; without it on PATH that test SKIPs (77).
+          export PATH="$HOME/.local/bin:$PATH"
+          make -C build check
 
-      - name: Verify extracted portable tarball
-        run: |
-          set -eu
-          archives=(build-rel/nevermore-*-linux-*.tar.gz)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}" || {
-            echo "ERROR: expected exactly one Linux tarball, found: ${archives[*]}" >&2
-            exit 1
-          }
-          archive="${archives[0]}"
-          version=$(basename "$archive" | sed 's/^nevermore-//; s/-linux-.*$//')
-          expected_nacre=$(git -C nacre describe --tags --match 'v*' |
-            sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
-          scripts/ci-verify-linux-bundle.sh "$archive" "$version" "$expected_nacre"
+      - name: Show test logs
+        if: failure()
+        run: scripts/ci-show-test-logs.sh build/tests
 
-      - name: Test install script
-        run: scripts/ci-test-install.sh "$(ls build-rel/nevermore-*-linux-*.tar.gz)"
-
-      - name: Upload tarball artifact
+      - name: Upload test logs on failure
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: nevermore-source-tarball
-          path: build/nevermore-*.tar.gz
-          if-no-files-found: error
-          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 1 || 30 }}
-
-      - name: Upload Linux tarball
-        uses: actions/upload-artifact@v7
-        with:
-          name: nevermore-linux-x86_64
-          path: build-rel/nevermore-*-linux-*.tar.gz
-          if-no-files-found: error
-          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 1 || 30 }}
+          name: test-logs-linux-openssl
+          path: |
+            build/tests/*.log
+            build/tests/*/*.log
+            build/tests/test-progress.log
+            build/tests/core*
+            core*
+          retention-days: 7
+          if-no-files-found: warn

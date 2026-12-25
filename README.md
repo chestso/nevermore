@@ -44,7 +44,7 @@ under `%LOCALAPPDATA%\Programs\Nevermore`. Re-run the same line to upgrade;
 `--uninstall` (or `NEVERMORE_UNINSTALL=1` on Windows) removes the installed
 files and leaves your settings untouched.
 
-Portable bundles are also attached to the
+Bundles are also attached to the
 [releases](https://github.com/chestso/nevermore/releases) page: extract one
 anywhere and run it, with no installer and no MSYS2 or Homebrew. Each bundle
 carries a `README-PORTABLE.txt` that says where the two files nevermore writes
