@@ -171,6 +171,12 @@ tarball, the macOS ZIP, the Windows ZIP, the source tarball and `SHA256SUMS`,
 checking that every artifact is stamped with the tag's own version. The Linux
 bundle is built on `ubuntu-24.04`, which sets its glibc floor.
 
+The installers (`scripts/install.sh`, `scripts/install.ps1`) are served at
+`https://chest.so/nevermore/install.{sh,ps1}` by the chest.so site's worker,
+which proxies them from this repository's `master` branch. Each platform
+workflow tests its installer against the bundle it built with a `file://`
+download base (`scripts/ci-test-install.{sh,ps1}`).
+
 - Push master, see it green, THEN tag: a red required job skips the release.
 - Notes go on afterwards with `gh release edit`, one line per paragraph and per
   bullet (a release body renders newlines as hard breaks).

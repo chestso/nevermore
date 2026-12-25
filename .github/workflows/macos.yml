@@ -436,6 +436,9 @@ jobs:
             exit 1
           }
 
+      - name: Test install script
+        run: scripts/ci-test-install.sh "$(ls build-rel/nevermore-*-macos-*.zip)"
+
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
         with:

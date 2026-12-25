@@ -24,12 +24,31 @@ sixel image attach) and degrades gracefully elsewhere.
 
 ### Install
 
-Portable bundles are attached to the
-[releases](https://github.com/chestso/nevermore/releases) page for Linux x86_64
-(a `.tar.gz`), macOS arm64 (`Nevermore.app` in a ZIP) and Windows x86_64 (a
-ZIP). Extract one anywhere and run it, with no installer and no MSYS2 or
-Homebrew. Each bundle carries a `README-PORTABLE.txt` that says where the two
-files nevermore writes live.
+Install the latest release bundle for the current user (Linux x86_64, macOS
+arm64 or Windows x86_64):
+
+```sh
+# Linux and macOS
+curl -fsSL https://chest.so/nevermore/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://chest.so/nevermore/install.ps1 | iex
+```
+
+The installers download the latest bundle, check it against the release's
+`SHA256SUMS`, and put `nevermore` on your `PATH`: on Linux under
+`~/.local/opt/nevermore`, on macOS as `/Applications/Nevermore.app`, on Windows
+under `%LOCALAPPDATA%\Programs\Nevermore`. Re-run the same line to upgrade;
+`--uninstall` (or `NEVERMORE_UNINSTALL=1` on Windows) removes the installed
+files and leaves your settings untouched.
+
+Portable bundles are also attached to the
+[releases](https://github.com/chestso/nevermore/releases) page: extract one
+anywhere and run it, with no installer and no MSYS2 or Homebrew. Each bundle
+carries a `README-PORTABLE.txt` that says where the two files nevermore writes
+live.
 
 **GNU/Linux from source:** the source tarball is on the
 [releases](https://github.com/chestso/nevermore/releases) page as well (build

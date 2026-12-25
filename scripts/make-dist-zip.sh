@@ -360,6 +360,9 @@ a terminal:
   ./nevermore-<ver>-linux-x86_64/nevermore           interactive chat
   ./nevermore-<ver>-linux-x86_64/nevermore ask "explain this repo"
 
+To install the latest release for the current user instead:
+  curl -fsSL https://chest.so/nevermore/install.sh | sh
+
 Add the folder to PATH (or symlink nevermore somewhere on it) and `nevermore`
 works from anywhere.
 
@@ -389,6 +392,9 @@ configure. Extract this folder anywhere and run it from any terminal.
   nevermore.exe --version
   nevermore.exe                      interactive chat
   nevermore.exe ask "explain this repo"
+
+To install the latest release for the current user instead (PowerShell):
+  irm https://chest.so/nevermore/install.ps1 | iex
 
 Add the folder to PATH (or make a shortcut to nevermore.exe) and `nevermore`
 works from PowerShell, cmd, or Windows Terminal.
@@ -422,6 +428,9 @@ anywhere. nevermore is a terminal program, so run it from a terminal:
   /path/to/Nevermore.app/Contents/MacOS/nevermore --version
   /path/to/Nevermore.app/Contents/MacOS/nevermore           interactive chat
   /path/to/Nevermore.app/Contents/MacOS/nevermore ask "explain this repo"
+
+To install the latest release for the current user instead:
+  curl -fsSL https://chest.so/nevermore/install.sh | sh
 
 To put it on PATH:
 

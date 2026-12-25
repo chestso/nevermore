@@ -369,6 +369,10 @@ jobs:
             exit 1
           }
 
+      - name: Test install script
+        shell: pwsh
+        run: scripts/ci-test-install.ps1
+
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
         with:

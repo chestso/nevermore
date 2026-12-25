@@ -461,6 +461,9 @@ jobs:
             sed 's/^v//;s/-\([0-9]*\)-g/.\1-/')
           scripts/ci-verify-linux-bundle.sh "$archive" "$version" "$expected_nacre"
 
+      - name: Test install script
+        run: scripts/ci-test-install.sh "$(ls build-rel/nevermore-*-linux-*.tar.gz)"
+
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v7
         with:
