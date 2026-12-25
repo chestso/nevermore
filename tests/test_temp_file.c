@@ -1,4 +1,4 @@
-/* test_clip_temp.c - the clipboard temp file (src/clip_temp.c).
+/* test_temp_file.c - the shared temp file (src/temp_file.c).
  *
  * Pure C against the real filesystem: the temp root is pinned to a
  * scratch subdir so the created name, the 0600 mode, the bytes and
@@ -17,7 +17,7 @@ static void unpin_tmpdir(void);
         unpin_tmpdir();   \
     } while (0)
 
-#include "clip_temp.h"
+#include "temp_file.h"
 #include "test_helpers.h"
 #include "test_net_helpers.h"
 
@@ -132,8 +132,8 @@ static void test_create_empty_and_mode(void)
 {
     const char *dir = tmpdir_begin();
     char path[700];
-    ASSERT_EQ(nm_clip_temp_create(path, sizeof(path)), 0);
-    ASSERT_TRUE(strncmp(base_name(path), "nevermore-clip-", 15) == 0);
+    ASSERT_EQ(nm_temp_file_create(path, sizeof(path)), 0);
+    ASSERT_TRUE(strncmp(base_name(path), "nevermore-tmp-", 14) == 0);
     struct stat st;
     ASSERT_EQ(stat(path, &st), 0);
     ASSERT_EQ(st.st_size, 0);
@@ -141,7 +141,7 @@ static void test_create_empty_and_mode(void)
     ASSERT_EQ(st.st_mode & 0777, 0600);
 #endif
     ASSERT_EQ(tmp_files(dir), 1);
-    nm_clip_temp_remove(path);
+    nm_temp_file_remove(path);
     ASSERT_FALSE(file_exists(path));
     ASSERT_EQ(tmp_files(dir), 0);
 }
@@ -151,7 +151,7 @@ static void test_write_reads_back(void)
     const char *dir = tmpdir_begin();
     char path[700];
     static const char bytes[] = { 'a', '\0', 'b' };
-    ASSERT_EQ(nm_clip_temp_write(bytes, sizeof(bytes), path, sizeof(path)),
+    ASSERT_EQ(nm_temp_file_write(bytes, sizeof(bytes), path, sizeof(path)),
               0);
     FILE *f = fopen(path, "rb");
     ASSERT_NOT_NULL(f);
@@ -163,19 +163,34 @@ static void test_write_reads_back(void)
     ASSERT_EQ(memcmp(got, bytes, sizeof(bytes)), 0);
     ASSERT_TRUE(eof);
     ASSERT_EQ(tmp_files(dir), 1);
-    nm_clip_temp_remove(path);
+    nm_temp_file_remove(path);
+    ASSERT_EQ(tmp_files(dir), 0);
+}
+
+static void test_two_creates_are_distinct(void)
+{
+    const char *dir = tmpdir_begin();
+    char a[700], b[700];
+    ASSERT_EQ(nm_temp_file_create(a, sizeof(a)), 0);
+    ASSERT_EQ(nm_temp_file_create(b, sizeof(b)), 0);
+    ASSERT_TRUE(strcmp(a, b) != 0);
+    ASSERT_TRUE(file_exists(a));
+    ASSERT_TRUE(file_exists(b));
+    ASSERT_EQ(tmp_files(dir), 2);
+    nm_temp_file_remove(a);
+    nm_temp_file_remove(b);
     ASSERT_EQ(tmp_files(dir), 0);
 }
 
 static void test_remove(void)
 {
     tmpdir_begin();
-    nm_clip_temp_remove(NULL);
-    nm_clip_temp_remove("");
+    nm_temp_file_remove(NULL);
+    nm_temp_file_remove("");
     char path[700];
-    ASSERT_EQ(nm_clip_temp_create(path, sizeof(path)), 0);
+    ASSERT_EQ(nm_temp_file_create(path, sizeof(path)), 0);
     ASSERT_TRUE(file_exists(path));
-    nm_clip_temp_remove(path);
+    nm_temp_file_remove(path);
     ASSERT_FALSE(file_exists(path));
 }
 
@@ -183,10 +198,10 @@ static void test_small_cap_leaves_nothing(void)
 {
     const char *dir = tmpdir_begin();
     char path[4];
-    ASSERT_EQ(nm_clip_temp_create(path, sizeof(path)), -1);
+    ASSERT_EQ(nm_temp_file_create(path, sizeof(path)), -1);
     ASSERT_EQ(tmp_files(dir), 0);
-    ASSERT_EQ(nm_clip_temp_create(path, 0), -1);
-    ASSERT_EQ(nm_clip_temp_write("abc", 3, path, sizeof(path)), -1);
+    ASSERT_EQ(nm_temp_file_create(path, 0), -1);
+    ASSERT_EQ(nm_temp_file_write("abc", 3, path, sizeof(path)), -1);
     ASSERT_EQ(tmp_files(dir), 0);
 }
 
@@ -196,9 +211,10 @@ int main(void)
         fprintf(stderr, "cannot enter a scratch directory\n");
         return 1;
     }
-    printf("test_clip_temp:\n");
+    printf("test_temp_file:\n");
     RUN_TEST(test_create_empty_and_mode);
     RUN_TEST(test_write_reads_back);
+    RUN_TEST(test_two_creates_are_distinct);
     RUN_TEST(test_remove);
     RUN_TEST(test_small_cap_leaves_nothing);
     TEST_SUMMARY();

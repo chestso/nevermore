@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "clip_temp.h"
+#include "temp_file.h"
 #include "clock.h"
 #include "proc.h"
 
@@ -247,7 +247,7 @@ static void clip_complete(NmClipUi *c, int code)
         }
         }
     }
-    nm_clip_temp_remove(c->out_path);
+    nm_temp_file_remove(c->out_path);
     clip_clear_state(c);
 }
 
@@ -259,7 +259,7 @@ static void clip_discard(NmClipUi *c)
         if (p)
             nm_proc_close(p);
     }
-    nm_clip_temp_remove(c->out_path);
+    nm_temp_file_remove(c->out_path);
     clip_clear_state(c);
 }
 
@@ -287,7 +287,7 @@ void nm_clip_ui_free(NmClipUi *c)
     if (c->state != NM_CLIP_IDLE)
         clip_discard(c);
     else
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
     free(c);
 }
 
@@ -305,7 +305,7 @@ int nm_clip_ui_start(NmClipUi *c, NmClipMode mode)
                   "clipboard: a fetch is already running");
         return -1;
     }
-    if (nm_clip_temp_create(c->out_path, sizeof(c->out_path)) != 0) {
+    if (nm_temp_file_create(c->out_path, sizeof(c->out_path)) != 0) {
         clip_note(c, NM_CLIP_NOTE_ERROR,
                   "clipboard: failed: cannot create a temp file");
         clip_clear_state(c);
@@ -321,7 +321,7 @@ int nm_clip_ui_start(NmClipUi *c, NmClipMode mode)
     if (!cmd) {
         clip_note(c, NM_CLIP_NOTE_WARN, "%s",
                   why ? why : "clipboard: no clipboard helper");
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
         clip_clear_state(c);
         return -1;
     }
@@ -339,7 +339,7 @@ int nm_clip_ui_start(NmClipUi *c, NmClipMode mode)
     if (!p) {
         clip_note(c, NM_CLIP_NOTE_ERROR, "clipboard: failed: %s",
                   err[0] ? err : "could not start");
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
         clip_clear_state(c);
         return -1;
     }
@@ -381,7 +381,7 @@ void nm_clip_ui_ready(NmClipUi *c)
         return;
     NmProc *p = nm_proc_find(c->job_id);
     if (!p) {
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
         clip_clear_state(c);
         return;
     }
@@ -423,13 +423,13 @@ void nm_clip_ui_tick(NmClipUi *c)
         c->handle = -1;
         if (!stale)
             clip_note(c, NM_CLIP_NOTE_ERROR, "clipboard: timed out");
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
         clip_clear_state(c);
         return;
     }
     NmProc *p = nm_proc_find(c->job_id);
     if (!p) {
-        nm_clip_temp_remove(c->out_path);
+        nm_temp_file_remove(c->out_path);
         clip_clear_state(c);
         return;
     }

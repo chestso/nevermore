@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "clip_temp.h"
+#include "temp_file.h"
 #include "clip_ui.h"
 #include "clock.h"
 
@@ -282,7 +282,7 @@ static void handle_types(NmClipTerm *t, const TuiClipboardMsg *m)
 static void deliver_image(NmClipTerm *t, const TuiClipboardMsg *m)
 {
     char path[NM_CT_PATH_MAX];
-    if (nm_clip_temp_write(m->data ? m->data : "", m->len, path,
+    if (nm_temp_file_write(m->data ? m->data : "", m->len, path,
                            sizeof(path)) != 0) {
         ct_note(t, NM_CLIP_NOTE_ERROR,
                 "clipboard: failed: cannot create a temp file");
@@ -290,7 +290,7 @@ static void deliver_image(NmClipTerm *t, const TuiClipboardMsg *m)
     }
     if (t->host.image)
         t->host.image(t->host.ud, path);
-    nm_clip_temp_remove(path);
+    nm_temp_file_remove(path);
 }
 
 static void deliver_text(NmClipTerm *t, const TuiClipboardMsg *m,

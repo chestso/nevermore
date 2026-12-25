@@ -45,7 +45,7 @@ check_PROGRAMS = \
     test_mention \
     test_drop \
     test_clip_image \
-    test_clip_temp \
+    test_temp_file \
     test_clip_term \
     test_mention_source \
     test_sysout \
@@ -565,16 +565,16 @@ test_drop_CFLAGS = $(TEST_CFLAGS)
 test_clip_image_SOURCES = test_clip_image.c ../src/clip_image.c
 test_clip_image_CFLAGS = $(TEST_CFLAGS)
 
-# The clipboard temp file (src/clip_temp.c): created empty 0600, written
+# The shared temp file (src/temp_file.c): created empty 0600, written
 # whole, removed — pure C, the temp root pinned to a scratch dir.
-test_clip_temp_SOURCES = test_clip_temp.c ../src/clip_temp.c
-test_clip_temp_CFLAGS = $(TEST_CFLAGS)
+test_temp_file_SOURCES = test_temp_file.c ../src/temp_file.c
+test_temp_file_CFLAGS = $(TEST_CFLAGS)
 
 # Terminal clipboard paste-event state machine (src/clip_term.c): pure
 # MIME picking and the one-wait machine with a fake host. The clock is
 # the FAKE one (fake_clock.c INSTEAD of src/clock.c) so the 5 s timeout
 # is moved, never slept; image_bytes.c is linked to pin the image rows.
-test_clip_term_SOURCES = test_clip_term.c ../src/clip_term.c ../src/clip_temp.c \
+test_clip_term_SOURCES = test_clip_term.c ../src/clip_term.c ../src/temp_file.c \
     ../src/image_bytes.c ../src/size.c fake_clock.c
 test_clip_term_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS)
 
@@ -661,7 +661,7 @@ test_chat_app_SOURCES = test_chat_app.c net_server.c fake_clock.c ../src/chat_ap
     ../src/sysout.c ../src/history.c \
     ../src/mention.c ../src/mention_source.c $(MENTION_SOURCE_OS) \
     ../src/mention_ui.c ../src/drop.c \
-    ../src/clip_image.c ../src/clip_temp.c ../src/clip_term.c ../src/clip_ui.c \
+    ../src/clip_image.c ../src/temp_file.c ../src/clip_term.c ../src/clip_ui.c \
     ../src/shell_ui.c \
     $(TEST_PROVIDER_SOURCES) ../src/request.c
 test_chat_app_CFLAGS = $(TEST_CFLAGS) $(NACRE_CFLAGS) $(TEST_TLS_CFLAGS_EXTRA)

@@ -1,6 +1,6 @@
-/* clip_temp.c - the clipboard temp file (see clip_temp.h). */
+/* temp_file.c - the one temp-file primitive (see temp_file.h). */
 
-#include "clip_temp.h"
+#include "temp_file.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,7 @@
 #include <unistd.h>
 #endif
 
-int nm_clip_temp_create(char *out, size_t cap)
+int nm_temp_file_create(char *out, size_t cap)
 {
     if (!out || cap == 0)
         return -1;
@@ -26,7 +26,7 @@ int nm_clip_temp_create(char *out, size_t cap)
                      ((unsigned)GetCurrentProcessId() << 16) ^
                      (i * 2654435761u);
         wchar_t path[MAX_PATH + 2];
-        if (_snwprintf(path, MAX_PATH + 2, L"%snevermore-clip-%06x.tmp",
+        if (_snwprintf(path, MAX_PATH + 2, L"%snevermore-tmp-%06x.tmp",
                        dir, r & 0xffffffu) < 0)
             return -1;
         HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
@@ -49,7 +49,7 @@ int nm_clip_temp_create(char *out, size_t cap)
         tmp = "/tmp";
     size_t tl = strlen(tmp);
     int slash = !(tl > 0 && tmp[tl - 1] == '/');
-    static const char name[] = "nevermore-clip-XXXXXX";
+    static const char name[] = "nevermore-tmp-XXXXXX";
     if (tl + (size_t)slash + sizeof(name) > cap)
         return -1;
     snprintf(out, cap, "%s%s%s", tmp, slash ? "/" : "", name);
@@ -63,13 +63,13 @@ int nm_clip_temp_create(char *out, size_t cap)
 #endif
 }
 
-int nm_clip_temp_write(const void *bytes, size_t len, char *out, size_t cap)
+int nm_temp_file_write(const void *bytes, size_t len, char *out, size_t cap)
 {
-    if (nm_clip_temp_create(out, cap) != 0)
+    if (nm_temp_file_create(out, cap) != 0)
         return -1;
     FILE *f = fopen(out, "wb");
     if (!f) {
-        nm_clip_temp_remove(out);
+        nm_temp_file_remove(out);
         out[0] = '\0';
         return -1;
     }
@@ -77,14 +77,14 @@ int nm_clip_temp_write(const void *bytes, size_t len, char *out, size_t cap)
     if (fclose(f) != 0)
         ok = 0;
     if (!ok) {
-        nm_clip_temp_remove(out);
+        nm_temp_file_remove(out);
         out[0] = '\0';
         return -1;
     }
     return 0;
 }
 
-void nm_clip_temp_remove(const char *path)
+void nm_temp_file_remove(const char *path)
 {
     if (path && *path)
         remove(path);
