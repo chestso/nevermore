@@ -326,7 +326,7 @@ static void test_provider_api_key_env_then_authinfo(void)
 static void test_provider_authinfo_machines(void)
 {
     /* One machine name per keyed provider, and it matches the names
-     * the box's ~/.authinfo uses (README documents them). */
+     * the box's ~/.authinfo uses (docs/USAGE.md documents them). */
     ASSERT_STR_EQ(nm_provider_by_name("ollama:cloud")->authinfo_machine,
                   "ollama.com");
     ASSERT_STR_EQ(nm_provider_by_name("openrouter")->authinfo_machine,

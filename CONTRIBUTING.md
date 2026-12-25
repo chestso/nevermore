@@ -5,6 +5,9 @@ nevermore is plain C with no framework but
 and formatted.
 
 - Building and installing: [README.md](README.md#build).
+- Using nevermore: [docs/USAGE.md](docs/USAGE.md),
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md),
+  [docs/SKILLS.md](docs/SKILLS.md), [docs/IMAGES.md](docs/IMAGES.md).
 - Why the code is shaped this way: [ARCHITECTURE.md](ARCHITECTURE.md).
 - The wire behavior a provider document describes: `docs/*-API.md`.
 
@@ -32,15 +35,16 @@ Commits are `scope: lowercase summary`, one behavior each.
 - **Names.** A file is the module word, unprefixed (`conf.h`, `proc_w32.c`), and
   the Windows token is `w32`, never `win` (ARCHITECTURE.md, Naming).
 - **Milliseconds, everywhere.** A time-valued key is a positive decimal in ms,
-  its env spelling ends in `_MS`, and `off` disables where a key takes it; the
-  README's Configuration table owns the set.
+  its env spelling ends in `_MS`, and `off` disables where a key takes it;
+  `docs/CONFIGURATION.md` owns the set.
 - **Columns are DISPLAY columns, never bytes.** Pad through `columns.h`, clip
   with `tui_text_fit`: a printf field width counts bytes, so `%-16s` on a cell
   carrying `·` shifts every row that has a tag.
 - **Never name a file that does not ship.** A commit message, doc or comment
   pointing at an untracked path dangles for every other checkout.
 - **Docs move with behavior.** A changed key, protocol or rule updates the
-  README, ARCHITECTURE or `docs/*-API.md` that owns it, in the same commit.
+  document that owns it — `README.md`, `ARCHITECTURE.md`, `docs/*-API.md` or the
+  user guide under `docs/` — in the same commit.
 
 ## Writing a test
 

@@ -1656,7 +1656,8 @@ static void chat_failure(NmAgent *a, const NmChatResult *r, char *out,
 /* Open the next round's stream from the session.
  * Returns 0 on success. */
 /* The echo mode's compose rule, in two pure functions — the four-row
- * table (docs: README's Reasoning echo) in one unit-testable place.
+ * table (docs: docs/CONFIGURATION.md's Reasoning echo) in one unit-testable
+ * place.
  * Both take the mode, whether the message carries tool_calls and
  * whether the message is in the active turn (i >= turn_first), and
  * return what the wire gets: NULL leaves the field off, "" is the
