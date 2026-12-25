@@ -112,11 +112,13 @@ byte assertion needs a reason of that kind, not convenience.
 - `make dist-portable`: the self-contained Linux, macOS or Windows bundle, from
   a build dir configured `--enable-release --enable-bundle` against a
   **release** nacre (a sanitized binary is not a shippable bundle).
-  `--enable-bundle` links nacre (and mbedTLS on Linux) from static archives;
-  on Linux build the pinned static mbedTLS prefix first with
-  `scripts/build-bundle-deps.sh` and point `PKG_CONFIG_PATH` at it. The
-  archive lands in the source root. `DIST_TARGET=windows` packs the wine cross
-  tree.
+  `--enable-bundle` links nacre (and mbedTLS on Linux) from static archives.
+  On Linux the bundle is fully static (musl), so the build host's glibc sets no
+  floor: build mbedTLS, nacre and nevermore with
+  `CC="$PWD/scripts/zig-musl-cc.sh"` (Zig ships the musl libc) and configure
+  `--host="$(uname -m)-linux-musl"`; `scripts/build-bundle-deps.sh --prefix
+  DIR` builds the pinned mbedTLS archive into DIR. The archive lands in the
+  source root. `DIST_TARGET=windows` packs the wine cross tree.
 
 `make -j` does not rebuild test binaries: use `make -C build/tests test_x` or
 `make check`.
@@ -147,7 +149,7 @@ CI runs `linux.yml`, `macos.yml` and `windows.yml`, and a round trip costs
 minutes, so catch failures locally:
 
 - **Linux** is the dev box: `make check`, plus a build from scratch after
-  touching `configure` or `Makefile.am`.
+  touching `configure` or `Makefile.am`. The static bundle needs `zig`.
 - **macOS:** `scripts/zig-macos-check.sh` compiles the app and every test
   program for aarch64 (compile-only: a real link needs an SDK).
 - **Windows:** `scripts/w32-wine-check.sh` cross-builds for Windows and runs the
@@ -170,10 +172,12 @@ A pushed `v*` tag is the whole trigger: `release.yml` (the only workflow with a
 `tags:` trigger) calls the three platform workflows and publishes the Linux,
 macOS and Windows bundles, the source tarball and `SHA256SUMS`, checking that
 every artifact is stamped with the tag's own version
-(`scripts/ci-check-release-artifacts.sh`). The Linux bundle is built on
-`ubuntu-24.04`, which sets its glibc floor. Each platform workflow verifies
-its built bundle with `scripts/ci-verify-{linux,macos,windows}-bundle.sh` and
-tests its installer with `scripts/ci-test-install.{sh,ps1}`.
+(`scripts/ci-check-release-artifacts.sh`). The Linux bundle is built with
+zig cc for musl (`scripts/zig-musl-cc.sh`) and linked statically, so the
+runner's glibc sets no floor; CI also runs it inside Alpine to prove it needs
+no glibc. Each platform workflow verifies its built bundle with
+`scripts/ci-verify-{linux,macos,windows}-bundle.sh` and tests its installer
+with `scripts/ci-test-install.{sh,ps1}`.
 
 The installers (`scripts/install.sh`, `scripts/install.ps1`) are served at
 `https://chest.so/nevermore/install.{sh,ps1}` by the chest.so site's worker,

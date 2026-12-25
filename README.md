@@ -24,8 +24,8 @@ sixel image attach) and degrades gracefully elsewhere.
 
 ### Install
 
-Install the latest release bundle for the current user (Linux x86_64, macOS
-arm64 or Windows x86_64):
+Install the latest release bundle for the current user (Linux x86_64 static,
+macOS arm64 or Windows x86_64):
 
 ```sh
 # Linux and macOS

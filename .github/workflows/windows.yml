@@ -1,8 +1,6 @@
 name: Windows
 
-# Tag pushes do NOT trigger this file: release.yml owns the tag and calls
-# this workflow through `workflow_call`, so one tag means one run of every
-# job here rather than two.
+# No tags trigger: release.yml calls this workflow on a tag.
 on:
   push:
     branches: [master]
@@ -31,205 +29,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: chestso/nacre
-          # Pinned: bump alongside the nevermore commit that consumes a
-          # new nacre API or behavior (currently the transcript view's row return
-          # and the keyboard protocol:
-          # TuiKeyboardEnhancements carries the flag set, the inline
-          # render mode reconciles it, Ctrl+C/Ctrl+D keep their
-          # INTERRUPT/EOF verdicts under the protocol, the probe
-          # answers CSI ? u with TuiTerminalProfile::kbd_protocol — the
-          # `kbd` key's `auto` tier is that answer — and the parser
-          # decodes the associated text into TuiKeyMsg::text, without
-          # which the declared report-all flag would turn every capital
-          # into its unshifted key code — and the parser DROPS a
-          # functional key (the modifier keys themselves, which that
-          # flag reports, plus the lock, media, keypad and F13+ keys)
-          # instead of handing its Private-Use-Area codepoint to the
-          # input as a rune, which is what typed an invisible
-          # character every time the user pressed Shift — and decodes
-          # the modifier field as the BIT FIELD it is (the lock bits
-          # masked off, since the report-all flag puts them on every
-          # key: with Num Lock on, a table of exact values read
-          # Shift+Enter as a bare Enter); plus the
-          # textinput's own bracketed-paste insert — the app hands the
-          # input TUI_MSG_PASTE and no longer synthesizes a key per
-          # codepoint, so a pasted newline is one edit with one undo
-          # entry — plus the status line component —
-          # components/statusline.h's TuiStatusLine + TuiSegment, which
-          # the app DECLARES and nacre lays out, replacing the text
-          # input's status line: TuiSpan and
-          # tui_textinput_set_status_line are gone, and the input no
-          # longer counts a chrome row — plus the list popup's metadata
-          # column — tui_list_popup_set_items_meta / set_meta_color, the
-          # model picker's capability badges + context window — and the
-          # earlier APIs this repo already depends on: the image tier's
-          # kitty transport (a=T with s/v, without which an IMAGE unit
-          # reserves its rows and places nothing) and its sixel
-          # transport (TUI_IMAGE_SIXEL + TUI_IMAGE_INDEXED8, the spec's
-          # DCS framed from the app's quantized payload, whose row
-          # closes WITHOUT a terminator — the terminal lands the cursor
-          # below the picture, so a break would leave a blank line under
-          # it), the explicit image
-          # unit message
-          # (tui_msg_stream_image), the display-column metrics fix that
-          # lands the cursor on the right cell when a prompt is two
-          # cells wide, the inline-frame reflow-erase fix so a terminal
-          # resize no longer strands the frame's top rows, and the
-          # Windows stdin-reader teardown fix this repo's Windows loop
-          # inherits — plus the terminal profile's env-derived
-          # truecolor hint (TuiTerminalProfile::truecolor, readable
-          # before the probe resolves: COLORTERM and the
-          # direct-color TERM variants), which the spinner's color
-          # tier reads — and, at this pin, the container-boundary fix:
-          # a container's OPEN/CLOSE verdict finalizes a live
-          # block-granular block, so a table or an image followed by a
-          # fence line commits BEFORE the fence instead of after it and
-          # never takes the fence's bytes into its own cells, which is
-          # what lets nevermore keep the model's blank lines inside a
-          # block and still end the block where the next one starts).
-          # And, at this pin, the inline paint protocol: a paint is
-          # delivered in ONE write, and cursor visibility is
-          # edge-triggered — a change emits its one mode byte, a steady
-          # cursor emits none — so a frame no longer carries a
-          # hide/show-cursor pair. The chat-app tests replay the
-          # capture as a screen and read the committed rows above
-          # the live region.
-          # And, at this pin, the image row framing: a sixel or an
-          # iTerm2 image closes its row WITHOUT a terminator (the
-          # terminal lands the cursor below the picture, so a break
-          # would leave a blank line under it); kitty still reserves
-          # the image's rows.
-          # And, at this pin, the width model's resolution: TERM decides
-          # before the identity markers, so the INNERMOST terminal owns
-          # the grid (an xterm inside portty measures with the grid rule,
-          # not portty's) — the rule the startup banner names, and the
-          # one the status row's columns are measured with. v0.11.5's
-          # resolution is the same order with kitty's own rule at the
-          # end of it: TERM=xterm-kitty (else KITTY_WINDOW_ID, when the
-          # terminal names nothing else) selects KITTY, a multiplexer
-          # still wins over both.
-          # And, at this pin, the color tier: TuiAttr carries a TuiColor
-          # (so a row attribute can be an ANSI palette slot, not only a
-          # 24-bit triple) and the list popup can draw its selected row
-          # in reverse video — the two things a 16-color terminal needs
-          # from nacre, since the app owns the tier DECISION and nacre
-          # owns emitting it.
-          # And, at this pin, the textinput's geometry reset: the model is
-          # OPAQUE and sized through ONE TuiTextInputGeometry struct
-          # (sizing NATURAL/FIXED/FLOW, placement INLINE/AT_ROW, width,
-          # rows, min_rows, reserves) set by tui_textinput_set_geometry,
-          # with tui_textinput_geometry/_visible_rows/_total_rows to read
-          # it back — tui_textinput_set_terminal_width, _set_terminal_row,
-          # _get_height and _set_soft_wrap are gone. The prompt is a
-          # soft-wrapped NATURAL/INLINE input capped to the rows an inline
-          # frame may paint, so a paste taller than the terminal scrolls
-          # inside the prompt instead of stranding the frame's top rows;
-          # and with the ring opaque, prompt history persistence keeps the
-          # durable copy nevermore writes (history.c) because nacre's can
-          # no longer be read.
-          # And, at this pin, the history ring's READ access:
-          # tui_textinput_history_count and tui_textinput_history_entry
-          # hand the ring's lines back (index 0 = the most recent,
-          # borrowed until the next add). nevermore does not read them
-          # yet: the prompt's history is persisted from the app's own
-          # durable copy (history.c), and the file and the escaping stay
-          # the app's. The pin moves to a nacre that can answer.
-          # And, at this pin, the system stream's carriage return:
-          # TUI_STREAM_TERMINAL says a bare CR in a child process's output
-          # marks the open transcript row and the next glyph replaces it —
-          # a progress meter animates on ONE row, at the speed it writes,
-          # instead of printing one row per frame. `CR LF` stays a line
-          # break; TUI_STREAM_LINES keeps CR = row break, and the app
-          # posts its own prose that way. The app's shell mode is what
-          # wants the terminal reading.
-          # A floating master would let nacre churn break this repo's CI
-          # mid-work. v0.12.0 is the PIN, and it is the RENAME release:
-          # boba became nacre — pkg-config module `nacre`, headers under
-          # include/nacre/, NACRE_* macros — with the tui_* C API and
-          # every behavior named below unchanged. The v0.11.x tags still
-          # install boba.pc, which configure at this tree does not ask
-          # for, so the pin and configure's module name move together.
-          # v0.11.3 is the nacre release that carries all of the
-          # above, the byte path the shell stream relies on (a character
-          # cut across two messages is completed, not mangled, and the
-          # transcript closes every committed write at default, so a
-          # colour a command leaves open cannot bleed into the prompt),
-          # and the prompt's `@` mention picker API (style spans, the edit
-          # revision, the whole-token replace, the popup's
-          # empty/footer/preselected rows). It also folds the reading into
-          # the call itself: tui_msg_stream_text() takes the reading
-          # argument and the `_ex` twins are gone. v0.11.1 adds the input
-          # timeout: an ESC byte parked while the parser waits to see
-          # whether it opens a sequence is delivered as the Escape key once
-          # the terminal has been quiet for TUI_ESC_TIMEOUT_MS, so Esc
-          # stops a `!` run and cancels a round on a terminal that does not
-          # speak the kitty keyboard protocol (without it a lone Esc
-          # reached nothing and the next key read as Alt+key). It also
-          # makes the tick a deadline: get_tick_timeout_ms names the time
-          # to the next timed event (0 = due now, never a default
-          # interval), and on_tick fires when that time has passed — an
-          # early wake for a key, an fd or the Esc deadline can neither
-          # fire nor postpone it, which is what the spinner's frame clock
-          # and every app timer rest on. The Windows stdin reader thread
-          # is also stopped deterministically at teardown. configure
-          # PROBES for the API — a pin behind this fails every job there,
-          # with the fix named — and `TUI_STREAM_TERMINAL` and
-          # `tui_runtime_input_timeout_ms` are the names it asks for. A tag
-          # and not a SHA, so `git describe` reads the pinned tag off the
-          # checkout and the packaged binaries print exactly the version
-          # the mac/windows asserts compare against. v0.11.3 also inserts
-          # a bracketed paste in one edit instead of one per cluster, so a
-          # long multiline prompt paste lands without hanging the UI.
-          # v0.11.4 enters raw mode in tui_runtime_start() and restores it
-          # in stop(), so a capability probe's reply that arrives before
-          # the event loop runs is no longer translated into a typed
-          # backslash on a legacy Windows console or echoed onto the frame
-          # by a POSIX tty, and `ESC \` with no string open is dropped as
-          # the ST it is instead of read as Alt+\ and typed into the
-          # input. v0.11.5 adds TUI_WIDTH_MODEL_KITTY and selects it for
-          # TERM=xterm-kitty (or KITTY_WINDOW_ID when the terminal names
-          # nothing else), so the status row's columns there are measured
-          # with kitty's own rule; test_chat_app pins the identity and
-          # effort markers under it beside grid, wcwidth and uts51.
-          # v0.11.5's marker pin grows into the reconcile: v0.13.0 moves
-          # the minus key's undo onto its ctrl+shift chord and makes M-w
-          # save the region to the kill ring (a yank after it used to
-          # bring back whatever was there before), and v0.14.0 rebuilds
-          # the paint as begin → reconcile → plan → execute: the tracked
-          # terminal state is one struct, the frame's transitions are a
-          # pure function of it, and render_mode alone decides the screen
-          # buffer (`alt_screen` is DELETED — an inline frame exits the
-          # alternate buffer, and a frame that declares nothing gets it).
-          # v0.15.0's readable frame declaration and host-ended probe
-          # return in v0.16.0's loop: it paints what it dispatched — one
-          # gated flush at the bottom of the event's iteration, none for
-          # an idle one — and the self-wake machinery is deleted, so the
-          # app holds no wake and no trailing flush. An older nacre
-          # compiles the swept code and then freezes frames at an fd
-          # dispatch or a tick; the floor names the version that paints
-          # them, which is the intended signal.
-          # v0.16.1 is a warning fix, not an API move: the ANSI16 and
-          # ANSI256 SGR parameter buffers hold any int now, which GCC's
-          # -Wformat-truncation flagged on every build of the v0.16.0
-          # pin. No API or behaviour changes; all three pins carry it.
-          # v0.16.2-v0.16.4 are packaging moves with no API or behaviour
-          # change: the tarball ships the docs its README links to, nacre.pc
-          # carries the sanitizer flags of the build it was installed from,
-          # and the hand-kept NEWS changelog is gone. The pin follows.
-          # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
-          # read requests, TuiClipboardMsg, the view field and the read
-          # command) this tree now uses.
-          # v0.17.1 defers the live frame's row wrap: a row that fills
-          # exactly to the width stays open until tui_row_end, so a
-          # full-width app-rendered row is ONE row, not a row plus a
-          # phantom blank. A streaming wide table lands on that boundary
-          # on every row, so the floor moves with it.
-          # v0.17.2 brackets each paint in synchronized-output markers
-          # (DECSET 2026) on terminals that support the mode, so a wider
-          # table frame leaves as one unit instead of tearing mid-write.
-          # v0.18.0 returns the transcript view's row count from the same
-          # plan as its bytes (removing the app's count/view double layout)
-          # and clips inline components to the terminal width.
+          # Pinned with configure.ac's nacre floor; bump both together.
           ref: v0.18.0
           path: nacre
           fetch-depth: 0
@@ -252,20 +52,8 @@ jobs:
             unzip
 
       - name: Build and install nacre
-        # No cache: a restored nacre install is a compiled artifact whose
-        # version string was baked by ITS configure, from the tags visible
-        # then — so a hit could hand this job a nacre older than the pin
-        # names, silently (v0.2.0 shipped exactly that: a Windows .exe
-        # reading `nacre 0.3.0.5-7d0101b` beside a macOS ZIP from the same
-        # run reading `nacre 0.4.0`). The rebuild costs ~26 s of a ~6 min
-        # job; linux.yml and macos.yml have always paid it (6-15 s) and
-        # cannot drift for the same reason.
-        #
-        # --enable-release: nacre is the DEPENDENCY, not the subject under
-        # test here (MinGW has no sanitizer runtime, so its default build
-        # is already uninstrumented — but it is -O0 -g3). Its own CI owns
-        # its suite; nothing here runs nacre's `make check`, and nothing
-        # should.
+        # No cache: a cached nacre's version string is baked at its configure
+        # time. --enable-release: nacre is a dependency, not the subject under test.
         run: |
           cd nacre
           ./autogen.sh
@@ -275,29 +63,18 @@ jobs:
 
       - name: Build (Schannel TLS — native, no deps)
         run: |
-          # setup-msys2 does not pass PKG_CONFIG_PATH through to the
-          # MSYS2 environment (msys2/setup-msys2#98), and /etc/profile
-          # overwrites it on every login shell; export it here so
-          # pkgconf finds the nacre.pc built just above. $HOME/.local is a
-          # POSIX path (no drive letter) — a C:/... path here would split
-          # on the drive-letter colon and pkg-config would see two bogus
-          # dirs.
+          # setup-msys2 drops PKG_CONFIG_PATH, and a login shell resets it;
+          # $HOME/.local is a POSIX path (a C:/ colon would split pkgconf).
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
           ./autogen.sh
           mkdir build && cd build
           ../configure --prefix="$HOME/.local"
           make -j
-          # Pre-build the test binaries in parallel HERE, so `make check`
-          # below does not compile ~28 of them SERIALly inside the timed
-          # test step — the same lesson macos.yml already applies. The
-          # measured cost was ~3.5 min of serial CC passes; this folds
-          # them into the parallel build. (check_PROGRAMS is a tests/
-          # subdir target — the root `make -j` above does not descend.)
+          # Pre-build the test programs here, in parallel; make check compiles them serially.
           make -j"$(nproc)" -C tests check-programs
 
       - name: Run tests
-        # Backstop: the per-test watchdog fires first; this bounds
-        # the whole step so no hang can burn the job budget.
+        # Backstop for a hung test step; the per-test watchdog fires first.
         timeout-minutes: 20
         run: make -C build check
 
@@ -306,11 +83,7 @@ jobs:
         run: scripts/ci-show-test-logs.sh build/tests
 
       - name: Build bundle
-        # The shipped .exe is NOT the tested one, on purpose: --enable-release
-        # is the -O3 build with no sanitizer, and a .exe that needs a
-        # sanitizer runtime the user's machine does not have is not a
-        # bundle. Second out-of-tree build dir, src only — the bundle
-        # carries one exe plus whatever DLLs Windows does not ship.
+        # Release build for the bundle; the tested tree is sanitized.
         run: |
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
           mkdir build-rel && cd build-rel

@@ -1,14 +1,7 @@
 name: Release
 
-# The ONLY workflow that triggers on a tag. It runs the three platform
-# workflows as jobs, then publishes what they produced: the release bundles
-# (Linux, macOS, Windows) and the source tarball for everyone who compiles.
-# The platform workflows therefore carry no `tags:` trigger of their own -
-# one tag, one run of each build.
-#
-# Publishing is CI's, not a human's: a release is only ever cut from bytes
-# that passed every platform's test gate on the commit the tag names. If a
-# required job is red the release job is skipped and no release appears.
+# The only workflow with a tags trigger: runs the three platform workflows
+# and publishes their bundles, the source tarball and SHA256SUMS.
 on:
   push:
     tags: ["v*"]
@@ -84,10 +77,7 @@ jobs:
           generate_release_notes: false
           fail_on_unmatched_files: true
 
-  # The release asset is what users download, so test exactly those bytes:
-  # pull the published bundle back from the release and prove it on a real
-  # arm64 Mac — the bundle layout, the system-only link audit, the
-  # signature, and the version the binary reports.
+  # Prove the published macOS bundle on a clean arm64 Mac.
   verify-macos:
     name: Verify published macOS bundle
     needs: release
@@ -110,9 +100,7 @@ jobs:
           scripts/ci-verify-macos-bundle.sh "$(ls published/nevermore-*-macos-*.zip)" \
             "$(mktemp -d "$RUNNER_TEMP/nm-release.XXXXXX")" "${GITHUB_REF_NAME#v}"
 
-  # The Linux tarball is what `install.sh` downloads on Linux, so prove the
-  # published bytes on a clean runner: layout, the system-only NEEDED audit,
-  # and the version the binary reports.
+  # Prove the published Linux bundle on a clean runner.
   verify-linux:
     name: Verify published Linux bundle
     needs: release

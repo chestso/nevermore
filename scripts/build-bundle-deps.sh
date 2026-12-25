@@ -7,11 +7,17 @@
 # job builds a pinned release into one prefix. Only archives are installed: a
 # stray .so in the prefix would win over its .a at link time.
 #
+# The compiler is the environment's CC (CMake reads it): the Linux bundle
+# build sets CC=scripts/zig-musl-cc.sh, so these archives are musl objects
+# and the binary it links is fully static.
+#
 # Usage: scripts/build-bundle-deps.sh --prefix DIR [--work DIR] [--jobs N]
 #
 # After this, configure nevermore with:
 #   PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig" \
-#     ../configure --enable-release --enable-bundle --with-tls=mbedtls
+#   CC="$PWD/scripts/zig-musl-cc.sh" \
+#     ../configure --enable-release --enable-bundle --with-tls=mbedtls \
+#       --host="$(uname -m)-linux-musl"
 
 set -eu
 

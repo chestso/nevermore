@@ -143,15 +143,18 @@ charset-tables-check:
 
 # Release bundle — a self-contained folder for Linux, macOS or Windows: the
 # binary, the runtime libraries it needs that the OS does not ship (none on
-# Linux beyond glibc: --enable-bundle links nacre and mbedTLS statically),
-# the docs, the third-party notices and a README-PORTABLE.txt. Linux packs a
-# .tar.gz; macOS and Windows pack a .zip. The archive lands in the source
-# root. The source tarball (`make dist`) is separate.
+# Linux at all: --enable-bundle links nacre and mbedTLS statically, and the
+# bundle is built with scripts/zig-musl-cc.sh so the C runtime is static musl
+# too), the docs, the third-party notices and a README-PORTABLE.txt. Linux
+# packs a .tar.gz; macOS and Windows pack a .zip. The archive lands in the
+# source root. The source tarball (`make dist`) is separate.
 #
 # Run it from a build dir configured --enable-release --enable-bundle: the
 # default build is the sanitizer build, and a sanitizer binary is not a
-# shippable bundle. For Linux, build static mbedTLS first with
-# scripts/build-bundle-deps.sh and point PKG_CONFIG_PATH at its prefix.
+# shippable bundle. For Linux, build static mbedTLS and nacre with
+# CC=scripts/zig-musl-cc.sh into one prefix (scripts/build-bundle-deps.sh
+# builds mbedTLS), configure --host="$(uname -m)-linux-musl", and point
+# PKG_CONFIG_PATH at that prefix.
 # DIST_TARGET=windows|macos packs a cross-built tree from another host.
 .PHONY: dist-portable
 dist-portable:

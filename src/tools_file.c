@@ -680,8 +680,20 @@ static char *write_refusal_message(const char *path, WriteOutcome out,
                  path);
         break;
     default:
-        snprintf(msg, need, "cannot write %s: %s", path,
-                 err ? strerror(err) : "failed");
+#ifdef ELOOP
+        /* A symlink cycle is the seam's own refusal, not the kernel's:
+         * name it deterministically, because strerror(ELOOP) reads
+         * differently per libc ("Too many levels of symbolic links" in
+         * glibc, "Symbolic link loop" in musl). */
+        if (err == ELOOP)
+            snprintf(msg, need,
+                     "cannot write %s: too many levels of symbolic links "
+                     "(a symlink cycle)",
+                     path);
+        else
+#endif
+            snprintf(msg, need, "cannot write %s: %s", path,
+                     err ? strerror(err) : "failed");
         break;
     }
     return msg;

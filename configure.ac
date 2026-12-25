@@ -306,8 +306,10 @@ dnl nacre is always a static archive; on Linux the TLS backend must be
 dnl mbedTLS built with static archives (scripts/build-bundle-deps.sh builds
 dnl a pinned one). Each module's LIBS is rewritten to reference its .a by
 dnl absolute path so a shared library elsewhere in the search path cannot
-dnl win; system libraries such as -lm, -lpthread and -ldl stay dynamic
-dnl because glibc's static variants are not part of the contract.
+dnl win; system libraries such as -lm, -lpthread and -ldl are left to the
+dnl toolchain. With CC=scripts/zig-musl-cc.sh (target musl) the toolchain
+dnl links libc and those system libraries statically, and the binary has no
+dnl shared dependency at all.
 dnl ------------------------------------------------------------------
 if test "x$enable_bundle" = "xyes"; then
   if test "x$tls_backend" = "xmbedtls"; then

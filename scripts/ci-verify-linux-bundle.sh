@@ -33,25 +33,21 @@ if find "$stage" -name '*.so*' -print -quit | grep -q .; then
 	exit 1
 fi
 
-needed=$(readelf -d "$stage/nevermore" |
-	sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
-bad=""
-while IFS= read -r dep; do
-	[ -n "$dep" ] || continue
-	case "$dep" in
-	libc.so.6 | libm.so.6 | libgcc_s.so.1 | libpthread.so.0 | librt.so.1 | libdl.so.2) ;;
-	*) bad="$bad
-    $dep" ;;
-	esac
-done <<EOF
-$needed
-EOF
-if [ -n "$bad" ]; then
-	echo "ERROR: the Linux bundle links a library the bundle does not ship:$bad" >&2
+command -v readelf >/dev/null 2>&1 || {
+	echo "ERROR: readelf not found - cannot audit the binary's ELF headers." >&2
+	exit 1
+}
+if readelf -l "$stage/nevermore" | grep -q 'INTERP'; then
+	echo "ERROR: the Linux bundle is dynamically linked (it has a PT_INTERP)" >&2
 	exit 1
 fi
-echo "  links only the system C runtime:"
-printf '%s\n' "$needed" | sed 's/^/    /'
+if readelf -d "$stage/nevermore" | grep -q '(NEEDED)'; then
+	echo "ERROR: the Linux bundle depends on shared libraries:" >&2
+	readelf -d "$stage/nevermore" |
+		sed -n 's/.*(NEEDED).*\[\(.*\)\]/    \1/p' >&2
+	exit 1
+fi
+echo "  statically linked: no interpreter, no NEEDED entries"
 
 out=$("$stage/nevermore" --version)
 echo "  $out"

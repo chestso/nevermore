@@ -31,9 +31,10 @@
 # so loudly instead of shipping a ZIP that dies on someone else's
 # machine.
 #
-# GNU/Linux: static nacre and static mbedTLS (--enable-bundle), glibc the
-# only shared dependency - packed as a .tar.gz. The NEEDED audit below
-# refuses anything outside the system C runtime.
+# GNU/Linux: static nacre and static mbedTLS (--enable-bundle) linked with
+# musl (CC=scripts/zig-musl-cc.sh), so the binary has no shared dependency
+# at all - packed as a .tar.gz. The static audit below refuses a dynamic
+# binary.
 #
 # Usage (invoked from the top-level Makefile):
 #   make dist-portable                    # pack the host platform
@@ -315,35 +316,29 @@ EOF
 	echo "  system libraries only"
 fi
 
-# --- Linux: nacre and mbedTLS are static, glibc is the system contract -----
+# --- Linux: the binary is fully static (musl) -------------------------------
 if [ "$TARGET" = linux ]; then
-	echo "==> Checking the binary links only system libraries"
+	echo "==> Checking the binary is fully static"
 	command -v readelf >/dev/null 2>&1 || {
-		echo "ERROR: readelf not found - cannot audit the binary's NEEDED entries." >&2
+		echo "ERROR: readelf not found - cannot audit the binary's ELF headers." >&2
 		exit 1
 	}
-	needed="$(readelf -d "$STAGE_DIR/$NAME" |
-		sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
-	bad=""
-	while IFS= read -r dep; do
-		[ -n "$dep" ] || continue
-		case "$dep" in
-		libc.so.6 | libm.so.6 | libgcc_s.so.1 | libpthread.so.0 | librt.so.1 | libdl.so.2) ;;
-		*) bad="$bad
-    $dep" ;;
-		esac
-	done <<EOF
-$needed
-EOF
-	if [ -n "$bad" ]; then
-		echo "ERROR: the Linux binary links a library the bundle does not ship:$bad" >&2
-		echo "  nacre and mbedTLS are meant to be static here. Configure with" >&2
-		echo "  --enable-release --enable-bundle against static archives" >&2
-		echo "  (scripts/build-bundle-deps.sh builds mbedTLS)." >&2
+	if readelf -l "$STAGE_DIR/$NAME" | grep -q 'INTERP'; then
+		echo "ERROR: the Linux binary is dynamically linked (it has a PT_INTERP)." >&2
+		echo "  The portable Linux bundle is fully static (musl): build mbedTLS," >&2
+		echo "  nacre and nevermore with CC=scripts/zig-musl-cc.sh and configure" >&2
+		echo "  --enable-release --enable-bundle --with-tls=mbedtls" >&2
+		echo "  --host=\$(uname -m)-linux-musl." >&2
 		exit 1
 	fi
-	echo "  links only the system C runtime:"
-	printf '%s\n' "$needed" | sed 's/^/    /'
+	if readelf -d "$STAGE_DIR/$NAME" | grep -q '(NEEDED)'; then
+		echo "ERROR: the Linux binary depends on shared libraries:" >&2
+		readelf -d "$STAGE_DIR/$NAME" |
+			sed -n 's/.*(NEEDED).*\[\(.*\)\]/    \1/p' >&2
+		echo "  Build it with CC=scripts/zig-musl-cc.sh (static musl)." >&2
+		exit 1
+	fi
+	echo "  statically linked: no interpreter, no NEEDED entries"
 fi
 
 # --- README ----------------------------------------------------------------
@@ -353,9 +348,9 @@ if [ "$TARGET" = linux ]; then
 nevermore (Linux portable)
 ==========================
 
-A self-contained build of nevermore for glibc-based Linux (x86_64): no
-package manager, no build tools. Extract the tarball anywhere and run it from
-a terminal:
+A statically linked build of nevermore for Linux (x86_64): no package
+manager, no build tools, no glibc. Extract the tarball anywhere and run it
+from a terminal:
 
   ./nevermore-<ver>-linux-x86_64/nevermore --version
   ./nevermore-<ver>-linux-x86_64/nevermore           interactive chat
@@ -377,10 +372,10 @@ Files nevermore writes:
   ~/.local/state/nevermore/             the chat's own settings, history
 To uninstall: delete this folder and those two, if you want them gone.
 
-The binary needs only the system C runtime (libc, libm, libgcc_s): nacre
-and mbedTLS are linked statically, and TLS is mbedTLS. Built on Ubuntu
-24.04 (glibc 2.39) - a system with an older glibc will not run it; build
-from source there. Third-party notices are in licenses/.
+The binary is fully static (musl libc): it needs no system library at all,
+so it runs on glibc and musl distributions alike, with no glibc version
+floor - the kernel is the only requirement. nacre and mbedTLS are linked
+in, and TLS is mbedTLS. Third-party notices are in licenses/.
 README
 elif [ "$TARGET" = windows ]; then
 	cat >"$STAGE_DIR/README-PORTABLE.txt" <<'README'

@@ -1573,6 +1573,7 @@ static void test_web_fetch_offset_text_paging(void)
         ASSERT_TRUE(++pages < 40);
     }
     ASSERT_TRUE(pages > 1);
+    joined[jl] = '\0';
     ASSERT_EQ(jl, bl);
     ASSERT_TRUE(strcmp(joined, body) == 0);
     nm_ts_stop(s);
@@ -1725,6 +1726,7 @@ static void test_web_fetch_offset_landmark_paging(void)
         off = (size_t)next;
         ASSERT_TRUE(++pages < 40);
     }
+    joined[jl] = '\0';
     ASSERT_EQ(jl, el);
     ASSERT_TRUE(strcmp(joined, expected) == 0);
     free(expected);

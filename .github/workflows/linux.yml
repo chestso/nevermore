@@ -1,8 +1,6 @@
 name: GNU/Linux
 
-# Tag pushes do NOT trigger this file: release.yml owns the tag and calls
-# this workflow through `workflow_call`, so one tag means one run of every
-# job here rather than two.
+# No tags trigger: release.yml calls this workflow on a tag.
 on:
   push:
     branches: [master]
@@ -16,11 +14,11 @@ permissions:
 jobs:
   build-and-test:
     name: Bundle & Test
-    # ubuntu-24.04 (glibc 2.39) is the floor the Linux bundle is built
-    # against; README-PORTABLE.txt names it.
     runs-on: ubuntu-24.04
     env:
       BUNDLE_PREFIX: ${{ github.workspace }}/bundle-deps
+      TEST_PREFIX: ${{ github.workspace }}/test-deps
+      ZIG_VERSION: 0.16.0
 
     steps:
       - name: Checkout nevermore
@@ -32,210 +30,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: chestso/nacre
-          # Pinned: bump alongside the nevermore commit that consumes a
-          # new nacre API or behavior (currently the transcript view's row return
-          # and the keyboard protocol:
-          # TuiKeyboardEnhancements carries the flag set, the inline
-          # render mode reconciles it, Ctrl+C/Ctrl+D keep their
-          # INTERRUPT/EOF verdicts under the protocol, the probe
-          # answers CSI ? u with TuiTerminalProfile::kbd_protocol — the
-          # `kbd` key's `auto` tier is that answer — and the parser
-          # decodes the associated text into TuiKeyMsg::text, without
-          # which the declared report-all flag would turn every capital
-          # into its unshifted key code — and the parser DROPS a
-          # functional key (the modifier keys themselves, which that
-          # flag reports, plus the lock, media, keypad and F13+ keys)
-          # instead of handing its Private-Use-Area codepoint to the
-          # input as a rune, which is what typed an invisible
-          # character every time the user pressed Shift — and decodes
-          # the modifier field as the BIT FIELD it is (the lock bits
-          # masked off, since the report-all flag puts them on every
-          # key: with Num Lock on, a table of exact values read
-          # Shift+Enter as a bare Enter); plus the
-          # textinput's own bracketed-paste insert — the app hands the
-          # input TUI_MSG_PASTE and no longer synthesizes a key per
-          # codepoint, so a pasted newline is one edit with one undo
-          # entry — plus the status line component —
-          # components/statusline.h's TuiStatusLine + TuiSegment, which
-          # the app DECLARES and nacre lays out, replacing the text
-          # input's status line: TuiSpan and
-          # tui_textinput_set_status_line are gone, and the input no
-          # longer counts a chrome row — plus the list popup's metadata
-          # column — tui_list_popup_set_items_meta / set_meta_color, the
-          # model picker's capability badges + context window — and the
-          # earlier APIs this repo already depends on: the image tier's
-          # kitty transport (a=T with s/v, without which an IMAGE unit
-          # reserves its rows and places nothing) and its sixel
-          # transport (TUI_IMAGE_SIXEL + TUI_IMAGE_INDEXED8, the spec's
-          # DCS framed from the app's quantized payload, whose row
-          # closes WITHOUT a terminator — the terminal lands the cursor
-          # below the picture, so a break would leave a blank line under
-          # it), the explicit image
-          # unit message (tui_msg_stream_image), the display-column
-          # metrics fix that lands the cursor on the right cell when a
-          # prompt is two cells wide, the inline-frame reflow-erase fix
-          # so a terminal resize no longer strands the frame's top rows,
-          # and the Windows stdin-reader teardown fix this repo's
-          # Windows loop inherits — plus the terminal profile's
-          # env-derived truecolor hint
-          # (TuiTerminalProfile::truecolor, readable before the
-          # probe resolves: COLORTERM and the direct-color TERM
-          # variants), which the spinner's color tier reads — and, at
-          # this pin, the container-boundary fix: a container's
-          # OPEN/CLOSE verdict finalizes a live block-granular block, so
-          # a table or an image followed by a fence line commits BEFORE
-          # the fence instead of after it and never takes the fence's
-          # bytes into its own cells, which is what lets nevermore keep
-          # the model's blank lines inside a block and still end the
-          # block where the next one starts — and, at this pin, the
-          # verdict contract STATES what CONTINUES extends: a kind that
-          # owns one line (an ATX heading, a standalone image) has to be
-          # ended from the classifier side, which is nevermore's
-          # one-line rule, and the explicit image route gets the same
-          # boundary by resetting `prev`).
-          # And, at this pin, the inline paint protocol: a paint is
-          # delivered in ONE write, and cursor visibility is
-          # edge-triggered — a change emits its one mode byte, a steady
-          # cursor emits none — so a frame no longer carries a
-          # hide/show-cursor pair. The chat-app tests replay the
-          # capture as a screen and read the committed rows above
-          # the live region.
-          # And, at this pin, the image row framing: a sixel or an
-          # iTerm2 image closes its row WITHOUT a terminator (the
-          # terminal lands the cursor below the picture, so a break
-          # would leave a blank line under it); kitty still reserves
-          # the image's rows.
-          # And, at this pin, the width model's resolution: TERM decides
-          # before the identity markers, so the INNERMOST terminal owns
-          # the grid (an xterm inside portty measures with the grid rule,
-          # not portty's) — the rule the startup banner names, and the
-          # one the status row's columns are measured with. v0.11.5's
-          # resolution is the same order with kitty's own rule at the
-          # end of it: TERM=xterm-kitty (else KITTY_WINDOW_ID, when the
-          # terminal names nothing else) selects KITTY, a multiplexer
-          # still wins over both.
-          # And, at this pin, the color tier: TuiAttr carries a TuiColor
-          # (so a row attribute can be an ANSI palette slot, not only a
-          # 24-bit triple) and the list popup can draw its selected row
-          # in reverse video — the two things a 16-color terminal needs
-          # from nacre, since the app owns the tier DECISION and nacre
-          # owns emitting it.
-          # And, at this pin, the textinput's geometry reset: the model is
-          # OPAQUE and sized through ONE TuiTextInputGeometry struct
-          # (sizing NATURAL/FIXED/FLOW, placement INLINE/AT_ROW, width,
-          # rows, min_rows, reserves) set by tui_textinput_set_geometry,
-          # with tui_textinput_geometry/_visible_rows/_total_rows to read
-          # it back — tui_textinput_set_terminal_width, _set_terminal_row,
-          # _get_height and _set_soft_wrap are gone. The prompt is a
-          # soft-wrapped NATURAL/INLINE input capped to the rows an inline
-          # frame may paint, so a paste taller than the terminal scrolls
-          # inside the prompt instead of stranding the frame's top rows;
-          # and with the ring opaque, prompt history persistence keeps the
-          # durable copy nevermore writes (history.c) because nacre's can
-          # no longer be read.
-          # And, at this pin, the history ring's READ access:
-          # tui_textinput_history_count and tui_textinput_history_entry
-          # hand the ring's lines back (index 0 = the most recent,
-          # borrowed until the next add). nevermore does not read them
-          # yet: the prompt's history is persisted from the app's own
-          # durable copy (history.c), and the file and the escaping stay
-          # the app's. The pin moves to a nacre that can answer.
-          # And, at this pin, the system stream's carriage return:
-          # TUI_STREAM_TERMINAL says a bare CR in a child process's output
-          # marks the open transcript row and the next glyph replaces it —
-          # a progress meter animates on ONE row, at the speed it writes,
-          # instead of printing one row per frame. `CR LF` stays a line
-          # break; TUI_STREAM_LINES keeps CR = row break, and the app
-          # posts its own prose that way. The app's shell mode is what
-          # wants the terminal reading.
-          # A floating master would let nacre churn break this repo's CI
-          # mid-work. v0.12.0 is the PIN, and it is the RENAME release:
-          # boba became nacre — pkg-config module `nacre`, headers under
-          # include/nacre/, NACRE_* macros — with the tui_* C API and
-          # every behavior named below unchanged. The v0.11.x tags still
-          # install boba.pc, which configure at this tree does not ask
-          # for, so the pin and configure's module name move together.
-          # v0.11.3 is the nacre release that carries all of the
-          # above, the byte path the shell stream relies on (a character
-          # cut across two messages is completed, not mangled, and the
-          # transcript closes every committed write at default, so a
-          # colour a command leaves open cannot bleed into the prompt),
-          # and the prompt's `@` mention picker API (style spans, the edit
-          # revision, the whole-token replace, the popup's
-          # empty/footer/preselected rows). It also folds the reading into
-          # the call itself: tui_msg_stream_text() takes the reading
-          # argument and the `_ex` twins are gone. v0.11.1 adds the input
-          # timeout: an ESC byte parked while the parser waits to see
-          # whether it opens a sequence is delivered as the Escape key once
-          # the terminal has been quiet for TUI_ESC_TIMEOUT_MS, so Esc
-          # stops a `!` run and cancels a round on a terminal that does not
-          # speak the kitty keyboard protocol (without it a lone Esc
-          # reached nothing and the next key read as Alt+key). It also
-          # makes the tick a deadline: get_tick_timeout_ms names the time
-          # to the next timed event (0 = due now, never a default
-          # interval), and on_tick fires when that time has passed — an
-          # early wake for a key, an fd or the Esc deadline can neither
-          # fire nor postpone it, which is what the spinner's frame clock
-          # and every app timer rest on. The Windows stdin reader thread
-          # is also stopped deterministically at teardown. configure
-          # PROBES for the API — a pin behind this fails every job there,
-          # with the fix named — and `TUI_STREAM_TERMINAL` and
-          # `tui_runtime_input_timeout_ms` are the names it asks for. A tag
-          # and not a SHA, so `git describe` reads the pinned tag off the
-          # checkout and the packaged binaries print exactly the version
-          # the mac/windows asserts compare against. v0.11.3 also inserts
-          # a bracketed paste in one edit instead of one per cluster, so a
-          # long multiline prompt paste lands without hanging the UI.
-          # v0.11.4 enters raw mode in tui_runtime_start() and restores it
-          # in stop(), so a capability probe's reply that arrives before
-          # the event loop runs is no longer translated into a typed
-          # backslash on a legacy Windows console or echoed onto the frame
-          # by a POSIX tty, and `ESC \` with no string open is dropped as
-          # the ST it is instead of read as Alt+\ and typed into the
-          # input. v0.11.5 adds TUI_WIDTH_MODEL_KITTY and selects it for
-          # TERM=xterm-kitty (or KITTY_WINDOW_ID when the terminal names
-          # nothing else), so the status row's columns there are measured
-          # with kitty's own rule; test_chat_app pins the identity and
-          # effort markers under it beside grid, wcwidth and uts51.
-          # v0.11.5's marker pin grows into the reconcile: v0.13.0 moves
-          # the minus key's undo onto its ctrl+shift chord and makes M-w
-          # save the region to the kill ring (a yank after it used to
-          # bring back whatever was there before), and v0.14.0 rebuilds
-          # the paint as begin → reconcile → plan → execute: the tracked
-          # terminal state is one struct, the frame's transitions are a
-          # pure function of it, and render_mode alone decides the screen
-          # buffer (`alt_screen` is DELETED — an inline frame exits the
-          # alternate buffer, and a frame that declares nothing gets it).
-          # v0.15.0's readable frame declaration and host-ended probe
-          # return in v0.16.0's loop: it paints what it dispatched — one
-          # gated flush at the bottom of the event's iteration, none for
-          # an idle one — and the self-wake machinery is deleted, so the
-          # app holds no wake and no trailing flush. An older nacre
-          # compiles the swept code and then freezes frames at an fd
-          # dispatch or a tick; the floor names the version that paints
-          # them, which is the intended signal.
-          # v0.16.1 is a warning fix, not an API move: the ANSI16 and
-          # ANSI256 SGR parameter buffers hold any int now, which GCC's
-          # -Wformat-truncation flagged on every build of the v0.16.0
-          # pin. No API or behaviour changes; all three pins carry it.
-          # v0.16.2-v0.16.4 are packaging moves with no API or behaviour
-          # change: the tarball ships the docs its README links to, nacre.pc
-          # carries the sanitizer flags of the build it was installed from,
-          # and the hand-kept NEWS changelog is gone. The pin follows.
-          # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
-          # read requests, TuiClipboardMsg, the view field and the read
-          # command) this tree now uses.
-          # v0.17.1 defers the live frame's row wrap: a row that fills
-          # exactly to the width stays open until tui_row_end, so a
-          # full-width app-rendered row is ONE row, not a row plus a
-          # phantom blank. A streaming wide table lands on that boundary
-          # on every row, so the floor moves with it.
-          # v0.17.2 brackets each paint in synchronized-output markers
-          # (DECSET 2026) on terminals that support the mode, so a wider
-          # table frame leaves as one unit instead of tearing mid-write.
-          # v0.18.0 returns the transcript view's row count from the same
-          # plan as its bytes (removing the app's count/view double layout)
-          # and clips inline components to the terminal width.
+          # Pinned with configure.ac's nacre floor; bump both together.
           ref: v0.18.0
           path: nacre
           fetch-depth: 0
@@ -243,37 +38,56 @@ jobs:
       - name: Install dependencies
         run: scripts/ci-install-linux-deps.sh
 
+      - name: Install Zig
+        run: |
+          arch=$(uname -m)
+          case "$arch" in
+          x86_64) sha=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 ;;
+          aarch64) sha=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17 ;;
+          *)
+            echo "no pinned Zig checksum for $arch" >&2
+            exit 1
+            ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-$arch-linux-$ZIG_VERSION.tar.xz"
+          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME"
+          echo "$HOME/zig-$arch-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+
       - name: Restore static bundle dependencies
         id: deps-cache
         uses: actions/cache/restore@v6
         with:
-          path: ${{ env.BUNDLE_PREFIX }}
-          key: nevermore-bundle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-bundle-deps.sh') }}
+          path: |
+            ${{ env.BUNDLE_PREFIX }}
+            ${{ env.TEST_PREFIX }}
+          key: nevermore-bundle-deps-v2-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-${{ hashFiles('scripts/build-bundle-deps.sh', 'scripts/zig-musl-cc.sh') }}
 
       - name: Build static bundle dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           scripts/build-bundle-deps.sh \
-            --prefix "$BUNDLE_PREFIX" \
+            --prefix "$TEST_PREFIX" \
             --work "$RUNNER_TEMP/nevermore-bundle-work" \
             --jobs "$(nproc)"
+          CC="$GITHUB_WORKSPACE/scripts/zig-musl-cc.sh" \
+            scripts/build-bundle-deps.sh \
+              --prefix "$BUNDLE_PREFIX" \
+              --work "$RUNNER_TEMP/nevermore-bundle-work" \
+              --jobs "$(nproc)"
 
       - name: Save static bundle dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ env.BUNDLE_PREFIX }}
+          path: |
+            ${{ env.BUNDLE_PREFIX }}
+            ${{ env.TEST_PREFIX }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Build and install nacre
-        # --enable-release: nacre is the DEPENDENCY, not the subject under
-        # test here. Its default build is ASan+UBSan, which every one of
-        # this job's test binaries would then carry link-time and
-        # startup-time, and which buys no coverage this repo owns — nacre's
-        # own CI is where nacre's suite runs. Nothing here runs nacre's
-        # `make check` (make install does not), and nothing should: a
-        # second copy of that suite in this repo's CI is a duplicate gate
-        # that fails on nacre's schedule, not this repo's.
+        # --enable-release: nacre is a dependency, not the subject under test.
         run: |
           cd nacre
           ./autogen.sh
@@ -285,44 +99,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: chestso/coffer
-          # Pinned: tests/e2e_portty drives the BUILT binary through
-          # coffer's `coffer` CLI, so a coffer change to the script
-          # vocabulary or the grid/scrollback queries can break this
-          # repo's e2e. v0.26.1 is the latest coffer release, and it
-          # carries the inspector as the `coffer` binary (it was
-          # `contrib/cfr-debug` before) with the vocabulary the harness
-          # needs: wait-for, await-exit/assert-exit, the unified-buffer
-          # search. The commands this harness uses are unchanged from the
-          # commit this pin replaced -- v0.12.0 added the Lottie
-          # sampling work and the CLI's --feed/kitty-keyboard
-          # introspection, v0.13.0 added DECSCUSR cursor styling and
-          # xterm OSC 10/11/12 dynamic colors, v0.14.0 through
-          # v0.17.0 are engine work behind the same commands (the
-          # unified row coordinate, the ConPTY bundle and byte-bounded
-          # scrollback, the OSC 4/104 palette, the DECRQM and
-          # tertiary-DA replies) plus new CLI options beside them, and
-          # v0.18.0/v0.19.0 continue that with the kitty graphics
-          # completion and the move to device pixels for every
-          # client-facing pixel quantity; v0.20.0 moves Lottie to a
-          # document handoff and out of the engine, and v0.21.0
-          # through v0.24.0 are engine work again -- image damage on
-          # a channel of its own, and the kitty keyboard protocol
-          # completed (event types, alternate keys, associated
-          # text) -- with the script command table never touched; and
-          # v0.25.0 is engine and CLI polish behind the same commands:
-          # the legacy key encoder folds Ctrl+Shift the way kitty's
-          # reference does, and --version/--help-spec complete. v0.26.0
-          # adds the OSC 5522 clipboard host and a `paste-event` command
-          # beside them, which the clip_term scenario drives; every
-          # command the harness already used stays.
-          # v0.26.1 corrects UTF-8 decoding so a malformed or aborted byte
-          # sequence becomes U+FFFD where it occurs instead of stitching
-          # across controls, escapes or line breaks.
-          # A TAG and not a SHA, so the
-          # pin reads as the release it is. The same tag lives in
-          # macos.yml; Windows does not build coffer yet (its e2e
-          # reports SKIP). The coffer release must be PUBLISHED before
-          # nevermore, or CI cannot fetch it.
+          # Pin: tests/e2e_portty drives the coffer CLI; the release must be
+          # published before nevermore's CI can fetch it.
           ref: v0.26.1
           path: coffer
           fetch-depth: 0
@@ -332,27 +110,23 @@ jobs:
           cd coffer
           ./autogen.sh
           mkdir build && cd build
-          # --enable-release: coffer is the harness, not the subject
-          # under test; coffer's default ASan+UBSan build would only add
-          # startup cost and sanitizer noise to the e2e.
+          # --enable-release: coffer is the harness, not the subject under test.
           ../configure --prefix="$HOME/.local" --enable-release
           make -j"$(nproc)" && make install
 
-      - name: Build (mbedTLS TLS — static bundle deps)
+      - name: Build (mbedTLS TLS — static test deps)
         run: |
-          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          export PKG_CONFIG_PATH="$TEST_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
           ./autogen.sh
           mkdir build && cd build
           ../configure --prefix="$HOME/.local" --with-tls=mbedtls
           make -j"$(nproc)"
 
       - name: Run tests
-        # Backstop: the per-test watchdog fires first; this bounds
-        # the whole step so no hang can burn the job budget.
+        # Backstop for a hung test step; the per-test watchdog fires first.
         timeout-minutes: 20
         run: |
-          # coffer, installed above, is what tests/e2e_portty
-          # drives; without it on PATH that test SKIPs (77).
+          # coffer on PATH; without it tests/e2e_portty SKIPs (77).
           export PATH="$HOME/.local/bin:$PATH"
           make -C build check
 
@@ -376,17 +150,25 @@ jobs:
 
       - name: Package source tarball
         run: |
-          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          export PKG_CONFIG_PATH="$TEST_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
           make -C build dist
 
-      - name: Build bundle
-        # Second out-of-tree build dir: --enable-release (the tested build
-        # is the sanitized one) and --enable-bundle (nacre + static mbedTLS;
-        # glibc is the only shared dependency). src only.
+      - name: Build and install nacre (static bundle)
         run: |
-          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig:$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig"
+          cd nacre
+          mkdir build-musl && cd build-musl
+          CC="$GITHUB_WORKSPACE/scripts/zig-musl-cc.sh" \
+            ../configure --prefix="$BUNDLE_PREFIX" --enable-release \
+              --host="$(uname -m)-linux-musl"
+          make -j"$(nproc)" && make install
+
+      - name: Build bundle
+        run: |
+          export PKG_CONFIG_PATH="$BUNDLE_PREFIX/lib/pkgconfig"
           mkdir build-rel && cd build-rel
-          ../configure --enable-release --enable-bundle --with-tls=mbedtls
+          CC="$GITHUB_WORKSPACE/scripts/zig-musl-cc.sh" \
+            ../configure --enable-release --enable-bundle --with-tls=mbedtls \
+              --host="$(uname -m)-linux-musl"
           make -j"$(nproc)" -C src
           make dist-portable
 
@@ -400,6 +182,12 @@ jobs:
 
       - name: Test install script
         run: scripts/ci-test-install.sh "$(ls nevermore-*-linux-*.tar.gz)"
+
+      - name: Prove the bundle runs without glibc
+        run: |
+          archive=$(ls nevermore-*-linux-*.tar.gz)
+          docker run --rm -v "$PWD:/work:ro" -w /work alpine:3.22 \
+            sh -eu -c 'tar -xzf "$1" -C /tmp && /tmp/nevermore-*/nevermore --version' sh "$archive"
 
       - name: Upload source tarball
         uses: actions/upload-artifact@v7
@@ -430,24 +218,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: chestso/nacre
-          # The same pin as the build-and-test job above (keep them
-          # together): configure resolves nacre through pkg-config, and a
-          # missing nacre.pc is a hard error. The tag is the one the build
-          # job's note explains.
-          # v0.17.0 adds the OSC 5522 clipboard read API (paste events,
-          # read requests, TuiClipboardMsg, the view field and the read
-          # command) this tree now uses.
-          # v0.17.1 defers the live frame's row wrap: a row that fills
-          # exactly to the width stays open until tui_row_end, so a
-          # full-width app-rendered row is ONE row, not a row plus a
-          # phantom blank. A streaming wide table lands on that boundary
-          # on every row, so the floor moves with it.
-          # v0.17.2 brackets each paint in synchronized-output markers
-          # (DECSET 2026) on terminals that support the mode, so a wider
-          # table frame leaves as one unit instead of tearing mid-write.
-          # v0.18.0 returns the transcript view's row count from the same
-          # plan as its bytes (removing the app's count/view double layout)
-          # and clips inline components to the terminal width.
+          # Same pin as the build-and-test job.
           ref: v0.18.0
           path: nacre
           fetch-depth: 0
@@ -456,14 +227,7 @@ jobs:
         run: scripts/ci-install-linux-deps.sh
 
       - name: Build and install nacre
-        # --enable-release: nacre is the DEPENDENCY, not the subject under
-        # test here. Its default build is ASan+UBSan, which every one of
-        # this job's test binaries would then carry link-time and
-        # startup-time, and which buys no coverage this repo owns — nacre's
-        # own CI is where nacre's suite runs. Nothing here runs nacre's
-        # `make check` (make install does not), and nothing should: a
-        # second copy of that suite in this repo's CI is a duplicate gate
-        # that fails on nacre's schedule, not this repo's.
+        # --enable-release: nacre is a dependency, not the subject under test.
         run: |
           cd nacre
           ./autogen.sh
@@ -475,44 +239,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: chestso/coffer
-          # Pinned: tests/e2e_portty drives the BUILT binary through
-          # coffer's `coffer` CLI, so a coffer change to the script
-          # vocabulary or the grid/scrollback queries can break this
-          # repo's e2e. v0.26.1 is the latest coffer release, and it
-          # carries the inspector as the `coffer` binary (it was
-          # `contrib/cfr-debug` before) with the vocabulary the harness
-          # needs: wait-for, await-exit/assert-exit, the unified-buffer
-          # search. The commands this harness uses are unchanged from the
-          # commit this pin replaced -- v0.12.0 added the Lottie
-          # sampling work and the CLI's --feed/kitty-keyboard
-          # introspection, v0.13.0 added DECSCUSR cursor styling and
-          # xterm OSC 10/11/12 dynamic colors, v0.14.0 through
-          # v0.17.0 are engine work behind the same commands (the
-          # unified row coordinate, the ConPTY bundle and byte-bounded
-          # scrollback, the OSC 4/104 palette, the DECRQM and
-          # tertiary-DA replies) plus new CLI options beside them, and
-          # v0.18.0/v0.19.0 continue that with the kitty graphics
-          # completion and the move to device pixels for every
-          # client-facing pixel quantity; v0.20.0 moves Lottie to a
-          # document handoff and out of the engine, and v0.21.0
-          # through v0.24.0 are engine work again -- image damage on
-          # a channel of its own, and the kitty keyboard protocol
-          # completed (event types, alternate keys, associated
-          # text) -- with the script command table never touched; and
-          # v0.25.0 is engine and CLI polish behind the same commands:
-          # the legacy key encoder folds Ctrl+Shift the way kitty's
-          # reference does, and --version/--help-spec complete. v0.26.0
-          # adds the OSC 5522 clipboard host and a `paste-event` command
-          # beside them, which the clip_term scenario drives; every
-          # command the harness already used stays.
-          # v0.26.1 corrects UTF-8 decoding so a malformed or aborted byte
-          # sequence becomes U+FFFD where it occurs instead of stitching
-          # across controls, escapes or line breaks.
-          # A TAG and not a SHA, so the
-          # pin reads as the release it is. The same tag lives in
-          # macos.yml; Windows does not build coffer yet (its e2e
-          # reports SKIP). The coffer release must be PUBLISHED before
-          # nevermore, or CI cannot fetch it.
+          # Pin: tests/e2e_portty drives the coffer CLI; the release must be
+          # published before nevermore's CI can fetch it.
           ref: v0.26.1
           path: coffer
           fetch-depth: 0
@@ -522,9 +250,7 @@ jobs:
           cd coffer
           ./autogen.sh
           mkdir build && cd build
-          # --enable-release: coffer is the harness, not the subject
-          # under test; coffer's default ASan+UBSan build would only add
-          # startup cost and sanitizer noise to the e2e.
+          # --enable-release: coffer is the harness, not the subject under test.
           ../configure --prefix="$HOME/.local" --enable-release
           make -j"$(nproc)" && make install
 
@@ -537,12 +263,10 @@ jobs:
           make -j"$(nproc)"
 
       - name: Run tests
-        # Backstop: the per-test watchdog fires first; this bounds
-        # the whole step so no hang can burn the job budget.
+        # Backstop for a hung test step; the per-test watchdog fires first.
         timeout-minutes: 20
         run: |
-          # coffer, installed above, is what tests/e2e_portty
-          # drives; without it on PATH that test SKIPs (77).
+          # coffer on PATH; without it tests/e2e_portty SKIPs (77).
           export PATH="$HOME/.local/bin:$PATH"
           make -C build check
 
