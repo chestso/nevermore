@@ -172,6 +172,55 @@ static char *wf_page_part(const char *out)
     return s;
 }
 
+/* One canned HTML page fetched through the tool; the caller frees the
+ * result. A helper for the page-shape tests: the reply buffer is sized
+ * from the body so a big fixture still fits. */
+static NmToolResult wf_get_html(const char *body)
+{
+    NmToolResult out = { 0 };
+    size_t cap = strlen(body) + 512;
+    char *resp = malloc(cap);
+    if (!resp) {
+        out.status = NM_TOOL_ERR;
+        return out;
+    }
+    set_reply(resp, cap, 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 1);
+    if (!s) {
+        free(resp);
+        out.status = NM_TOOL_ERR;
+        return out;
+    }
+    char base[64], args[160];
+    base_for(nm_ts_port(s), base, sizeof(base));
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    out = wf_drive(s, ts, args);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
+    return out;
+}
+
+/* A GitHub-like file listing: every row repeats the same href in two
+ * cells (icon link + name link), with the commit/date prose beside it. */
+static size_t put_dup_table(char *buf, size_t cap, size_t off)
+{
+    off += (size_t)snprintf(buf + off, cap - off,
+                            "<table><tr><th>Name</th><th>Name</th>"
+                            "<th>Last commit message</th><th>Date</th></tr>");
+    for (int i = 0; i < 6; i++)
+        off += (size_t)snprintf(
+            buf + off, cap - off,
+            "<tr><td><a href=\"/f/file-%d.txt\">file-%d.txt</a></td>"
+            "<td><a href=\"/f/file-%d.txt\">file-%d.txt</a></td>"
+            "<td>initial commit</td><td>2026-12-25</td></tr>",
+            i, i, i, i);
+    off += (size_t)snprintf(buf + off, cap - off, "</table>");
+    return off;
+}
+
 /* ---------------------------------------------------------------- */
 /* Tests                                                             */
 /* ---------------------------------------------------------------- */
@@ -1148,6 +1197,95 @@ static void test_web_fetch_linkfarm_retry_stable_across_offsets(void)
     nm_tool_result_free(&b);
     nm_toolset_free(ts);
     nm_ts_stop(s);
+}
+
+/* Row-duplicate tables: repo-home chrome drops, a tree page (the table
+ * is the page's content) keeps it through the keep-tables fallback, and
+ * a link-heavy content table with distinct links is never dropped. */
+static void test_web_fetch_duplicate_table_fallback(void)
+{
+    static char body[8192];
+    size_t o = (size_t)snprintf(body, sizeof(body), "<main>");
+    o = put_dup_table(body, sizeof(body), o);
+    o += (size_t)snprintf(body + o, sizeof(body) - o, "<p>");
+    for (int i = 0; i < 40; i++)
+        o += (size_t)snprintf(body + o, sizeof(body) - o,
+                              "README prose that stays on the repo home. ");
+    snprintf(body + o, sizeof(body) - o, "</p></main>");
+
+    NmToolResult r = wf_get_html(body);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "README prose"));
+    ASSERT_NULL(strstr(r.output, "file-0.txt")); /* chrome dropped */
+    nm_tool_result_free(&r);
+
+    /* Tree page: the table is the content. */
+    o = (size_t)snprintf(body, sizeof(body), "<main><h1>src</h1>");
+    o = put_dup_table(body, sizeof(body), o);
+    snprintf(body + o, sizeof(body) - o, "</main>");
+    r = wf_get_html(body);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "file-0.txt"));
+    ASSERT_NOT_NULL(strstr(r.output, "file-5.txt"));
+    nm_tool_result_free(&r);
+
+    /* A link-only content table (distinct links) stays by the rule. */
+    o = (size_t)snprintf(body, sizeof(body), "<table>");
+    for (int i = 0; i < 8; i++)
+        o += (size_t)snprintf(
+            body + o, sizeof(body) - o,
+            "<tr><td><a href=\"/item/%d\">Item %d</a></td>"
+            "<td><a href=\"/other/%d\">Other %d</a></td></tr>",
+            i, i, i, i);
+    snprintf(body + o, sizeof(body) - o, "</table>");
+    r = wf_get_html(body);
+    ASSERT_EQ(r.status, NM_TOOL_OK);
+    ASSERT_NOT_NULL(strstr(r.output, "Item 0"));
+    ASSERT_NOT_NULL(strstr(r.output, "Other 7"));
+    nm_tool_result_free(&r);
+}
+
+/* The keep-tables decision is the same at every offset: a resumed repo
+ * home does not resurrect the file table. */
+static void test_web_fetch_duplicate_table_stable_across_offsets(void)
+{
+    static char body[8192];
+    size_t o = (size_t)snprintf(body, sizeof(body), "<main>");
+    o = put_dup_table(body, sizeof(body), o);
+    o += (size_t)snprintf(body + o, sizeof(body) - o, "<p>");
+    for (int i = 0; i < 40; i++)
+        o += (size_t)snprintf(body + o, sizeof(body) - o,
+                              "README prose that stays on the repo home. ");
+    snprintf(body + o, sizeof(body) - o, "</p></main>");
+
+    char *resp = malloc(strlen(body) + 512);
+    ASSERT_NOT_NULL(resp);
+    set_reply(resp, strlen(body) + 512, 200, "OK", "text/html", body);
+    const NmTsRound rs[] = { { .reply = resp, .close_after_reply = 1 },
+                             { .reply = resp, .close_after_reply = 1 } };
+    NmTsServer *s = wf_start(rs, 2);
+    ASSERT_NOT_NULL(s);
+    char base[64];
+    base_for(nm_ts_port(s), base, sizeof(base));
+
+    char args[192];
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\"}", base);
+    NmToolset *ts = nm_toolset_new_defaults();
+    NmToolResult a = wf_drive(s, ts, args);
+    ASSERT_EQ(a.status, NM_TOOL_OK);
+    nm_toolset_free(ts);
+
+    snprintf(args, sizeof(args), "{\"url\":\"%s/p\",\"offset\":0}", base);
+    ts = nm_toolset_new_defaults();
+    NmToolResult b = wf_drive(s, ts, args);
+    ASSERT_EQ(b.status, NM_TOOL_OK);
+    ASSERT_TRUE(strcmp(a.output, b.output) == 0);
+    ASSERT_NULL(strstr(a.output, "file-0.txt"));
+    nm_tool_result_free(&a);
+    nm_tool_result_free(&b);
+    nm_toolset_free(ts);
+    nm_ts_stop(s);
+    free(resp);
 }
 
 /* Missing Content-Type: a NUL in the head says binary, clean text is
@@ -2700,6 +2838,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_web_fetch_landmark_retry);
     RUN_TEST(test_web_fetch_linkfarm_retry);
     RUN_TEST(test_web_fetch_linkfarm_retry_stable_across_offsets);
+    RUN_TEST(test_web_fetch_duplicate_table_fallback);
+    RUN_TEST(test_web_fetch_duplicate_table_stable_across_offsets);
     RUN_TEST(test_web_fetch_missing_content_type);
     RUN_TEST(test_web_fetch_unsupported_content_type);
     RUN_TEST(test_web_fetch_follows_relative_redirect);
