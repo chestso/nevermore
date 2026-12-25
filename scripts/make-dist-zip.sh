@@ -1,7 +1,7 @@
 #!/bin/sh
-# make-dist-zip.sh - assemble a portable ZIP of nevermore.
+# make-dist-zip.sh - assemble a portable bundle of nevermore.
 #
-# A portable ZIP is a folder the user drops anywhere and runs with no
+# A portable bundle is a folder the user drops anywhere and runs with no
 # installer, no MSYS2, no Homebrew:
 #
 #   nevermore-<ver>-windows-<arch>/      nevermore-<ver>-macos-<arch>/
@@ -10,6 +10,14 @@
 #     README.md                            README.md
 #     COPYING                              COPYING
 #     README-PORTABLE.txt                  README-PORTABLE.txt
+#     licenses/                            licenses/
+#
+#   nevermore-<ver>-linux-<arch>/
+#     nevermore
+#     README.md
+#     COPYING
+#     README-PORTABLE.txt
+#     licenses/
 #
 # Windows: the .exe links nacre as a STATIC archive and uses the OS TLS
 # (Schannel), so the only DLLs it can need beyond Windows' own are the
@@ -23,8 +31,9 @@
 # so loudly instead of shipping a ZIP that dies on someone else's
 # machine.
 #
-# GNU/Linux is deliberately NOT packaged: `make dist` (the source tarball)
-# is the Linux artifact.
+# GNU/Linux: static nacre and static mbedTLS (--enable-bundle), glibc the
+# only shared dependency - packed as a .tar.gz. The NEEDED audit below
+# refuses anything outside the system C runtime.
 #
 # Usage (invoked from the top-level Makefile):
 #   make dist-portable                    # pack the host platform
@@ -34,7 +43,8 @@
 #   scripts/make-dist-zip.sh [BUILD_DIR] [OUTPUT_DIR] [TARGET]
 #
 # BUILD_DIR defaults to "build", OUTPUT_DIR to BUILD_DIR, TARGET to the
-# host platform. The result is nevermore-<version>-<target>-<arch>.zip.
+# host platform. The result is nevermore-<version>-<target>-<arch>.zip
+# (.tar.gz on GNU/Linux).
 
 set -eu
 
@@ -73,11 +83,11 @@ windows)
 	EXT=".exe"
 	;;
 linux)
-	echo "ERROR: GNU/Linux is not packaged - build from the source tarball (make dist)." >&2
-	exit 1
+	NAME=nevermore
+	EXT=""
 	;;
 *)
-	echo "ERROR: unknown target '$TARGET' (macos or windows)" >&2
+	echo "ERROR: unknown target '$TARGET' (linux, macos or windows)" >&2
 	exit 1
 	;;
 esac
@@ -117,7 +127,11 @@ ARCH="$(detect_arch)"
 
 PKG_NAME="nevermore-${VERSION}-${TARGET}-${ARCH}"
 STAGE_DIR="$OUTPUT_DIR/$PKG_NAME"
-ZIP_FILE="$OUTPUT_DIR/${PKG_NAME}.zip"
+if [ "$TARGET" = linux ]; then
+	ARCHIVE_FILE="$OUTPUT_DIR/${PKG_NAME}.tar.gz"
+else
+	ARCHIVE_FILE="$OUTPUT_DIR/${PKG_NAME}.zip"
+fi
 
 echo "==> Packaging nevermore $VERSION ($TARGET $ARCH)"
 
@@ -132,6 +146,9 @@ for doc in README.md COPYING; do
 		cp "$SRC_DIR/$doc" "$STAGE_DIR/$doc"
 	fi
 done
+if [ -d "$SRC_DIR/licenses" ]; then
+	cp -R "$SRC_DIR/licenses" "$STAGE_DIR/licenses"
+fi
 
 # --- Windows: bundle the runtime DLLs the .exe actually imports ------------
 # The import table is read with objdump (any binutils reads a PE, native or
@@ -297,9 +314,71 @@ EOF
 	echo "  system libraries only"
 fi
 
+# --- Linux: nacre and mbedTLS are static, glibc is the system contract -----
+if [ "$TARGET" = linux ]; then
+	echo "==> Checking the binary links only system libraries"
+	command -v readelf >/dev/null 2>&1 || {
+		echo "ERROR: readelf not found - cannot audit the binary's NEEDED entries." >&2
+		exit 1
+	}
+	needed="$(readelf -d "$STAGE_DIR/$NAME" |
+		sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+	bad=""
+	while IFS= read -r dep; do
+		[ -n "$dep" ] || continue
+		case "$dep" in
+		libc.so.6 | libm.so.6 | libgcc_s.so.1 | libpthread.so.0 | librt.so.1 | libdl.so.2) ;;
+		*) bad="$bad
+    $dep" ;;
+		esac
+	done <<EOF
+$needed
+EOF
+	if [ -n "$bad" ]; then
+		echo "ERROR: the Linux binary links a library the bundle does not ship:$bad" >&2
+		echo "  nacre and mbedTLS are meant to be static here. Configure with" >&2
+		echo "  --enable-release --enable-bundle against static archives" >&2
+		echo "  (scripts/build-bundle-deps.sh builds mbedTLS)." >&2
+		exit 1
+	fi
+	echo "  links only the system C runtime:"
+	printf '%s\n' "$needed" | sed 's/^/    /'
+fi
+
 # --- README ----------------------------------------------------------------
 echo "==> Writing README-PORTABLE.txt"
-if [ "$TARGET" = windows ]; then
+if [ "$TARGET" = linux ]; then
+	cat >"$STAGE_DIR/README-PORTABLE.txt" <<'README'
+nevermore (Linux portable)
+==========================
+
+A self-contained build of nevermore for glibc-based Linux (x86_64): no
+package manager, no build tools. Extract the tarball anywhere and run it from
+a terminal:
+
+  ./nevermore-<ver>-linux-x86_64/nevermore --version
+  ./nevermore-<ver>-linux-x86_64/nevermore           interactive chat
+  ./nevermore-<ver>-linux-x86_64/nevermore ask "explain this repo"
+
+Add the folder to PATH (or symlink nevermore somewhere on it) and `nevermore`
+works from anywhere.
+
+Keys: set OLLAMA_API_KEY / OPENAI_API_KEY /
+OPENROUTER_API_KEY / OPENCODE_API_KEY, or put one
+`machine <name> password <secret>` line per provider in ~/.authinfo.
+`ollama:local` - the default - needs no key at all.
+
+Files nevermore writes:
+  ~/.config/nevermore/config            your settings, if you make any
+  ~/.local/state/nevermore/             the chat's own settings, history
+To uninstall: delete this folder and those two, if you want them gone.
+
+The binary needs only the system C runtime (libc, libm, libgcc_s): nacre
+and mbedTLS are linked statically, and TLS is mbedTLS. Built on Ubuntu
+24.04 (glibc 2.39) - a system with an older glibc will not run it; build
+from source there. Third-party notices are in licenses/.
+README
+elif [ "$TARGET" = windows ]; then
 	cat >"$STAGE_DIR/README-PORTABLE.txt" <<'README'
 nevermore (Windows portable)
 ============================
@@ -329,7 +408,8 @@ socket stack (Winsock), the UCRT and the Win32 files it calls. If a MinGW
 runtime DLL sits beside it (libwinpthread-1.dll), that is the one library the
 build could not resolve from Windows - Windows looks in the executable's own
 folder before anywhere else, so leave it where it is. A build whose toolchain
-links that runtime in statically ships without it.
+links that runtime in statically ships without it. Third-party notices are in
+licenses/.
 README
 else
 	cat >"$STAGE_DIR/README-PORTABLE.txt" <<'README'
@@ -365,29 +445,36 @@ Files nevermore writes:
 To uninstall: delete Nevermore.app and those two, if you want them gone.
 
 The binary links nothing outside /usr/lib and /System/Library: nacre is
-statically linked and TLS is the OS's Secure Transport.
+statically linked and TLS is the OS's Secure Transport. Third-party notices
+are in licenses/.
 README
 fi
 
-# --- ZIP -------------------------------------------------------------------
-echo "==> Creating ZIP: $(basename "$ZIP_FILE")"
-rm -f "$ZIP_FILE"
-if command -v zip >/dev/null 2>&1; then
-	(cd "$OUTPUT_DIR" && zip -q -r -9 "$(basename "$ZIP_FILE")" "$PKG_NAME")
-elif command -v 7z >/dev/null 2>&1 && 7z >/dev/null 2>&1; then
-	# MSYS2's /usr/bin/7z is a wrapper script; use it only when it runs.
-	(cd "$OUTPUT_DIR" && 7z a -tzip -mx=9 "$(basename "$ZIP_FILE")" "$PKG_NAME" >/dev/null)
-elif [ -x /usr/lib/p7zip/7z ] || [ -x /usr/lib/p7zip/7z.exe ]; then
-	p7z=/usr/lib/p7zip/7z
-	[ -x "$p7z" ] || p7z=/usr/lib/p7zip/7z.exe
-	(cd "$OUTPUT_DIR" && "$p7z" a -tzip -mx=9 "$(cygpath -w "$(basename "$ZIP_FILE")" 2>/dev/null || echo "$(basename "$ZIP_FILE")")" "$PKG_NAME" >/dev/null)
+# --- Archive ---------------------------------------------------------------
+if [ "$TARGET" = linux ]; then
+	echo "==> Creating tarball: $(basename "$ARCHIVE_FILE")"
+	rm -f "$ARCHIVE_FILE"
+	tar -czf "$ARCHIVE_FILE" -C "$OUTPUT_DIR" "$PKG_NAME"
 else
-	echo "ERROR: neither zip nor 7z found - cannot create the ZIP" >&2
-	echo "  (the staged folder is left at $STAGE_DIR)" >&2
-	exit 1
+	echo "==> Creating ZIP: $(basename "$ARCHIVE_FILE")"
+	rm -f "$ARCHIVE_FILE"
+	if command -v zip >/dev/null 2>&1; then
+		(cd "$OUTPUT_DIR" && zip -q -r -9 "$(basename "$ARCHIVE_FILE")" "$PKG_NAME")
+	elif command -v 7z >/dev/null 2>&1 && 7z >/dev/null 2>&1; then
+		# MSYS2's /usr/bin/7z is a wrapper script; use it only when it runs.
+		(cd "$OUTPUT_DIR" && 7z a -tzip -mx=9 "$(basename "$ARCHIVE_FILE")" "$PKG_NAME" >/dev/null)
+	elif [ -x /usr/lib/p7zip/7z ] || [ -x /usr/lib/p7zip/7z.exe ]; then
+		p7z=/usr/lib/p7zip/7z
+		[ -x "$p7z" ] || p7z=/usr/lib/p7zip/7z.exe
+		(cd "$OUTPUT_DIR" && "$p7z" a -tzip -mx=9 "$(cygpath -w "$(basename "$ARCHIVE_FILE")" 2>/dev/null || echo "$(basename "$ARCHIVE_FILE")")" "$PKG_NAME" >/dev/null)
+	else
+		echo "ERROR: neither zip nor 7z found - cannot create the ZIP" >&2
+		echo "  (the staged folder is left at $STAGE_DIR)" >&2
+		exit 1
+	fi
 fi
 
 rm -rf "$STAGE_DIR"
 
-echo "==> Done: $ZIP_FILE"
-echo "    Size: $(du -h "$ZIP_FILE" | cut -f1)"
+echo "==> Done: $ARCHIVE_FILE"
+echo "    Size: $(du -h "$ARCHIVE_FILE" | cut -f1)"

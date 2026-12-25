@@ -99,6 +99,16 @@ AC_ARG_ENABLE([release],
   [enable_release=$enableval],
   [enable_release=no])
 
+dnl Bundle mode is for the distributed bundles: nacre and the Linux TLS
+dnl backend (mbedTLS) link from their static archives, leaving the system C
+dnl runtime as the only shared dependency. Windows and macOS already use the
+dnl OS TLS; on Linux the bundle requires mbedTLS and refuses a shared one.
+AC_ARG_ENABLE([bundle],
+  [AS_HELP_STRING([--enable-bundle],
+    [statically link nacre, and mbedTLS on Linux, for a self-contained bundle])],
+  [enable_bundle=$enableval],
+  [enable_bundle=no])
+
 if test "x$enable_release" = "xyes"; then
   CFLAGS="-O3 -DNDEBUG"
   AC_MSG_NOTICE([Release mode: CFLAGS set to -O3 -DNDEBUG])
@@ -288,6 +298,79 @@ AM_CONDITIONAL([TLS_SECTRANSPORT], [test "x$tls_backend" = "xsectransport"])
 AM_CONDITIONAL([TLS_MBEDTLS], [test "x$tls_backend" = "xmbedtls"])
 AM_CONDITIONAL([TLS_OPENSSL], [test "x$tls_backend" = "xopenssl"])
 AM_CONDITIONAL([TLS_NONE], [test "x$tls_backend" = "xnone"])
+
+dnl ------------------------------------------------------------------
+dnl Bundle mode (--enable-bundle).
+dnl
+dnl nacre is always a static archive; on Linux the TLS backend must be
+dnl mbedTLS built with static archives (scripts/build-bundle-deps.sh builds
+dnl a pinned one). Each module's LIBS is rewritten to reference its .a by
+dnl absolute path so a shared library elsewhere in the search path cannot
+dnl win; system libraries such as -lm, -lpthread and -ldl stay dynamic
+dnl because glibc's static variants are not part of the contract.
+dnl ------------------------------------------------------------------
+if test "x$enable_bundle" = "xyes"; then
+  if test "x$tls_backend" = "xmbedtls"; then
+    AC_MSG_NOTICE([Bundle mode: static linking for nacre and mbedTLS])
+  else
+    AC_MSG_NOTICE([Bundle mode: static linking for nacre])
+  fi
+
+  nevermore_bundle_pkg() {
+    nevermore_pkg="$1"
+    nevermore_module="$2"
+    nevermore_search=""
+    nevermore_libdir=`$PKG_CONFIG --variable=libdir "$nevermore_pkg" 2>/dev/null || true`
+    nevermore_prefix=`$PKG_CONFIG --variable=prefix "$nevermore_pkg" 2>/dev/null || true`
+    test -n "$nevermore_libdir" && nevermore_search="$nevermore_search $nevermore_libdir"
+    test -n "$nevermore_prefix" && nevermore_search="$nevermore_search $nevermore_prefix/lib $nevermore_prefix/lib64"
+    nmflag_l=`$PKG_CONFIG --libs-only-L "$nevermore_pkg" 2>/dev/null || true`
+    for nmtoken in $nmflag_l; do
+      case "$nmtoken" in
+        -L*) nevermore_search="$nevermore_search ${nmtoken#-L}" ;;
+      esac
+    done
+    nevermore_libs=`$PKG_CONFIG --static --libs "$nevermore_pkg" 2>/dev/null` || \
+      AC_MSG_ERROR([--enable-bundle: pkg-config cannot report static libraries for $nevermore_pkg])
+    nevermore_out=""
+    nevermore_static_found=0
+    for nmtoken in $nevermore_libs; do
+      case "$nmtoken" in
+        -l*)
+          nevermore_name=${nmtoken#-l}
+          nevermore_archive=""
+          for nevermore_dir in $nevermore_search; do
+            if test -f "$nevermore_dir/lib$nevermore_name.a"; then
+              nevermore_archive="$nevermore_dir/lib$nevermore_name.a"
+              break
+            fi
+          done
+          if test -n "$nevermore_archive"; then
+            nevermore_out="$nevermore_out $nevermore_archive"
+            nevermore_static_found=1
+          else
+            nevermore_out="$nevermore_out $nmtoken"
+          fi
+          ;;
+        *)
+          nevermore_out="$nevermore_out $nmtoken"
+          ;;
+      esac
+    done
+    if test "$nevermore_static_found" = 0; then
+      AC_MSG_ERROR([--enable-bundle: no static archive found for $nevermore_pkg (build it with static support and point PKG_CONFIG_PATH at that prefix)])
+    fi
+    AC_MSG_NOTICE([bundle: $nevermore_pkg ->$nevermore_out])
+    eval "${nevermore_module}_LIBS=\"\$nevermore_out\""
+  }
+
+  nevermore_bundle_pkg nacre NACRE
+  if test "x$tls_backend" = "xmbedtls"; then
+    nevermore_bundle_pkg mbedtls MBEDTLS
+  elif test "x$tls_backend" = "xopenssl" || test "x$tls_backend" = "xnone"; then
+    AC_MSG_ERROR([--enable-bundle: the Linux bundle links mbedTLS statically; configure with --with-tls=mbedtls against a static mbedTLS prefix (scripts/build-bundle-deps.sh builds one)])
+  fi
+fi
 
 # Check for Windows resource compiler (windres) — embeds icon/version metadata
 # into the .exe on MinGW/MSYS2 builds.

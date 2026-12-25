@@ -109,9 +109,13 @@ byte assertion needs a reason of that kind, not convenience.
 - `make bear`: `compile_commands.json` for clangd.
 - `make regen-icon`: re-render `icons/nevermore.ico` from the SVG; commit it.
 - `make dist` / `make distcheck`: the Linux artifact and its self-test.
-- `make dist-portable`: the self-contained macOS/Windows ZIP, from a build dir
-  configured `--enable-release` against a **release** nacre (a sanitized binary
-  is not portable). `DIST_TARGET=windows` packs the wine cross tree.
+- `make dist-portable`: the self-contained Linux tarball or macOS/Windows ZIP,
+  from a build dir configured `--enable-release --enable-bundle` against a
+  **release** nacre (a sanitized binary is not portable). `--enable-bundle`
+  links nacre (and mbedTLS on Linux) from static archives; on Linux build the
+  pinned static mbedTLS prefix first with `scripts/build-bundle-deps.sh` and
+  point `PKG_CONFIG_PATH` at it. `DIST_TARGET=windows` packs the wine cross
+  tree.
 
 `make -j` does not rebuild test binaries: use `make -C build/tests test_x` or
 `make check`.
@@ -162,9 +166,10 @@ When CI is red anyway, every workflow uploads its test logs on failure
 ## Releasing
 
 A pushed `v*` tag is the whole trigger: `release.yml` (the only workflow with a
-`tags:` trigger) calls the three platform workflows and publishes the macOS ZIP,
-the Windows ZIP and the source tarball, checking that every artifact is stamped
-with the tag's own version.
+`tags:` trigger) calls the three platform workflows and publishes the Linux
+tarball, the macOS ZIP, the Windows ZIP, the source tarball and `SHA256SUMS`,
+checking that every artifact is stamped with the tag's own version. The Linux
+bundle is built on `ubuntu-24.04`, which sets its glibc floor.
 
 - Push master, see it green, THEN tag: a red required job skips the release.
 - Notes go on afterwards with `gh release edit`, one line per paragraph and per

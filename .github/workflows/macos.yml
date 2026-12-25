@@ -362,7 +362,7 @@ jobs:
         run: |
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:/opt/homebrew/lib/pkgconfig"
           mkdir build-rel && cd build-rel
-          ../configure --enable-release
+          ../configure --enable-release --enable-bundle
           make -j"$(sysctl -n hw.ncpu)" -C src
           make dist-portable
 

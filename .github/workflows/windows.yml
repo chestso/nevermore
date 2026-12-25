@@ -309,7 +309,7 @@ jobs:
         run: |
           export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
           mkdir build-rel && cd build-rel
-          ../configure --enable-release
+          ../configure --enable-release --enable-bundle
           make -j"$(nproc)" -C src
           make dist-portable
 

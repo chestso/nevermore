@@ -22,8 +22,9 @@
 # test binary links nacre, exactly as on CI.
 #
 # The portable-ZIP half (--no-zip skips it) is the Windows end of the
-# release recipe, run the same way: a second, --enable-release cross
-# tree, `make dist-portable DIST_TARGET=windows`, then the EXTRACTED
+# release recipe, run the same way: a second, --enable-release
+# --enable-bundle cross tree, `make dist-portable DIST_TARGET=windows`,
+# then the EXTRACTED
 # .exe under wine with the MinGW bin dirs OFF the path — the
 # self-containment proof AGENTS.md otherwise asks for by hand.
 #
@@ -274,7 +275,8 @@ if [ "$DO_ZIP" = 1 ]; then
 	mkdir -p "$relbuild"
 	(cd "$relbuild" && env -u PKG_CONFIG_PATH PKG_CONFIG=pkg-config \
 		PKG_CONFIG_LIBDIR="$pkg_libdir" \
-		"$srcdir/configure" --host=x86_64-w64-mingw32 --enable-release) \
+		"$srcdir/configure" --host=x86_64-w64-mingw32 \
+		--enable-release --enable-bundle) \
 		>"$relbuild/configure.log" 2>&1 || {
 			echo "FAIL: release configure (see $relbuild/configure.log)"
 			tail -20 "$relbuild/configure.log"

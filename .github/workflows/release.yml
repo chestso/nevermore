@@ -34,6 +34,12 @@ jobs:
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - name: Download Linux portable tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: nevermore-linux-x86_64
+          path: artifacts/linux-x86_64
+
       - name: Download macOS portable ZIP
         uses: actions/download-artifact@v8
         with:
@@ -60,9 +66,14 @@ jobs:
           set -eu
           v=${GITHUB_REF_NAME#v}
           echo "tag $GITHUB_REF_NAME -> version $v"
-          ls -l artifacts/macos-arm64 artifacts/windows-x86_64 artifacts/tarball
+          ls -l artifacts/linux-x86_64 artifacts/macos-arm64 \
+            artifacts/windows-x86_64 artifacts/tarball
           test -f "artifacts/tarball/nevermore-$v.tar.gz" || {
             echo "ERROR: no nevermore-$v.tar.gz in the tarball artifact" >&2
+            exit 1
+          }
+          test -n "$(ls artifacts/linux-x86_64/nevermore-"$v"-linux-*.tar.gz 2>/dev/null)" || {
+            echo "ERROR: the Linux tarball is not stamped $v" >&2
             exit 1
           }
           test -n "$(ls artifacts/macos-arm64/nevermore-"$v"-macos-*.zip 2>/dev/null)" || {
@@ -82,15 +93,54 @@ jobs:
           }
           echo "  every artifact is stamped $v"
 
+      - name: Write SHA256SUMS
+        # The installers verify the asset against this file. Names only (no
+        # directory), sorted, in the `hash  name` sha256sum -c format.
+        run: |
+          cd artifacts
+          sha256sum linux-x86_64/nevermore-* macos-arm64/nevermore-* \
+            windows-x86_64/nevermore-* tarball/nevermore-* |
+            awk '{ n = split($2, p, "/"); print $1 "  " p[n] }' | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
           files: |
+            artifacts/SHA256SUMS
+            artifacts/linux-x86_64/nevermore-*-linux-*.tar.gz
             artifacts/macos-arm64/nevermore-*-macos-*.zip
             artifacts/windows-x86_64/nevermore-*-windows-*.zip
             artifacts/tarball/nevermore-*.tar.gz
           generate_release_notes: false
           fail_on_unmatched_files: true
+
+  # The Linux tarball is what `install.sh` downloads on Linux, so prove the
+  # published bytes on a clean runner: layout, the system-only NEEDED audit,
+  # and the version the binary reports.
+  verify-linux:
+    name: Verify published Linux asset
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout nevermore
+        uses: actions/checkout@v5
+
+      - name: Download the published Linux asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nevermore-*-linux-*.tar.gz' --dir published
+          archives=(published/nevermore-*-linux-*.tar.gz)
+          test "${#archives[@]}" -eq 1
+
+      - name: Verify the published bundle
+        run: |
+          set -eu
+          version=${GITHUB_REF_NAME#v}
+          archive=$(ls published/nevermore-*-linux-*.tar.gz)
+          scripts/ci-verify-linux-bundle.sh "$archive" "$version"
 
   # The release asset is what users download, so test exactly those bytes:
   # pull the published ZIP back from the release and prove it on a real

@@ -17,6 +17,7 @@ EXTRA_DIST = \
     tools \
     docs \
     icons \
+    licenses \
     third_party/stb/stb_image.h \
     third_party/stb/stb_image_write.h
 
@@ -140,14 +141,17 @@ charset-tables:
 charset-tables-check:
 	@python3 "$(top_srcdir)/tools/generate-charset-tables.py" --out "$(top_srcdir)" --check
 
-# Portable ZIP — a self-contained folder for macOS or Windows: the binary,
-# the runtime libraries it needs that the OS does not ship, the docs, and a
-# README-PORTABLE.txt. GNU/Linux is deliberately not packaged: the source
-# tarball (`make dist`) is the Linux artifact, and CI builds it in a job of
-# its own.
+# Portable bundle — a self-contained folder for Linux, macOS or Windows: the
+# binary, the runtime libraries it needs that the OS does not ship (none on
+# Linux beyond glibc: --enable-bundle links nacre and mbedTLS statically),
+# the docs, the third-party notices and a README-PORTABLE.txt. Linux packs a
+# .tar.gz; macOS and Windows pack a .zip. The source tarball (`make dist`) is
+# separate.
 #
-# Run it from a build dir configured --enable-release: the default build is
-# the sanitizer build, and a sanitizer binary is not a portable binary.
+# Run it from a build dir configured --enable-release --enable-bundle: the
+# default build is the sanitizer build, and a sanitizer binary is not a
+# portable binary. For Linux, build static mbedTLS first with
+# scripts/build-bundle-deps.sh and point PKG_CONFIG_PATH at its prefix.
 # DIST_TARGET=windows|macos packs a cross-built tree from another host.
 .PHONY: dist-portable
 dist-portable:
