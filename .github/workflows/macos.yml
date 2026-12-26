@@ -51,7 +51,7 @@ jobs:
           repository: chestso/coffer
           # Pin: tests/e2e_portty drives the coffer CLI; the release must be
           # published before nevermore's CI can fetch it.
-          ref: v0.26.1
+          ref: v0.26.2
           path: coffer
           fetch-depth: 0
 
