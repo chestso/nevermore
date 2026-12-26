@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 396 models.
+/* openrouter: 399 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -179,6 +179,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3.1-pro:tee", "MoonshotAI: Kimi K3.1 Pro (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
+    { "moonshotai/kimi-k3.2-flash", "MoonshotAI: Kimi K3.2 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3:tee", "MoonshotAI: Kimi K3 (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "morph/morph-v3-fast", "Morph: Morph V3 Fast", 0, 0, 262144, -1, NULL, NULL },
     { "morph/morph-v3-large", "Morph: Morph V3 Large", 0, 0, 262144, -1, NULL, NULL },
@@ -278,11 +279,13 @@ static const NmModel nm_catalog_openrouter[] = {
     { "qwen/qwen3-235b-a22b-2507", "Qwen: Qwen3 235B A22B Instruct 2507", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-30b-a3b", "Qwen: Qwen3 30B A3B", 0, 0, 40960, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3-30b-a3b-instruct-2507", "Qwen: Qwen3 30B A3B Instruct 2507", 0, 0, 262144, 1, NULL, NULL },
+    { "qwen/qwen3-30b-a3b-instruct-2507:tee", "Qwen: Qwen3 30B A3B Instruct 2507 (TEE)", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-32b", "Qwen: Qwen3 32B", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3-coder", "Qwen: Qwen3 Coder 480B A35B", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-coder-30b-a3b-instruct", "Qwen: Qwen3 Coder 30B A3B Instruct", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-coder-flash", "Qwen: Qwen3 Coder Flash", 0, 0, 1000000, 1, NULL, NULL },
     { "qwen/qwen3-coder-next", "Qwen: Qwen3 Coder Next", 0, 0, 262144, 1, NULL, NULL },
+    { "qwen/qwen3-coder-next:tee", "Qwen: Qwen3 Coder Next (TEE)", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-next-80b-a3b-instruct", "Qwen: Qwen3 Next 80B A3B Instruct", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-vl-235b-a22b-instruct", "Qwen: Qwen3 VL 235B A22B Instruct", 1, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-vl-30b-a3b-instruct", "Qwen: Qwen3 VL 30B A3B Instruct", 1, 0, 262144, 1, NULL, NULL },
@@ -340,6 +343,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "tencent/hy4", "Tencent: Hy4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "tencent/hy4-flash", "Tencent: Hy4 flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "tencent/hy4.1-flash", "Tencent: Hy4.1 flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
+    { "tencent/hy4.1-flash:tee", "Tencent: Hy4.1 flash (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "thedrummer/cydonia-24b-v4.1", "TheDrummer: Cydonia 24B V4.1", 0, 0, 131072, -1, NULL, NULL },
     { "thedrummer/skyfall-36b-v2", "TheDrummer: Skyfall 36B V2", 0, 0, 32768, -1, NULL, NULL },
     { "thedrummer/unslopnemo-12b", "TheDrummer: UnslopNemo 12B", 0, 0, 1024000, -1, NULL, NULL },
@@ -348,7 +352,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "thinkingmachines/inkling-2-mini:tee", "Thinking Machines: Inkling 2 Mini (TEE)", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "thinkingmachines/inkling-2-small", "Thinking Machines: Inkling 2 Small", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "thinkingmachines/inkling-2-small:tee", "Thinking Machines: Inkling 2 Small (TEE)", 1, 0, 524288, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
-    { "thinkingmachines/inkling-small", "Thinking Machines: Inkling Small", 1, 0, 524288, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "tngtech/deepseek-r1t2-chimera", "TNG: DeepSeek R1T2 Chimera", 0, 0, 131072, -1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "typesafe/jev-router", "TypeSafe: Jev Router", 1, 0, 1000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "upstage/solar-mini-4-5", "Upstage: Solar Mini 4.5", 0, 0, 524288, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -586,7 +589,7 @@ static const NmModel nm_catalog_opencode_zen[] = {
     { "muse-wonder-1.0", "Muse Wonder", 1, 0, 1048576, 1, "minimal|low|medium|high|xhigh|max", NULL },
     { "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", 0, 0, 262144, 1, NULL, NULL },
     { "nemotron-3.5-super-vl", "Nemotron 3.5 Super VL", 1, 0, 262144, 1, NULL, NULL },
-    { "nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh", NULL },
+    { "nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh", NULL },
     { "qwen3.5-plus", "Qwen3.5 Plus", 1, 0, 262144, 1, NULL, NULL },
     { "qwen3.6-plus", "Qwen3.6 Plus", 1, 0, 262144, 1, NULL, NULL },
     { "qwen3.8-flash", "Qwen3.8 Flash", 1, 0, 1000000, 1, "low|medium|xhigh", NULL },
