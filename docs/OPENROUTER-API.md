@@ -243,9 +243,9 @@ KEPT, and can be REPLAYED.
   presence as the trigger, non-object elements skipped — and at stream
   completion builds ONE echo object, delivered once on
   `NM_STREAM_REASONING_ECHO`. Zero allocation per SSE event.
-- _Keep_: the echo object and the model the round was requested with
-  are stored on the round's assistant message in the session
-  (`echo_json`, `echo_model`), frozen once written like
+- _Keep_: the echo object and the provider and model the round was
+  requested with are stored on the round's assistant message in the session
+  (`echo_json`, `echo_provider`, `echo_model`), frozen once written like
   `tool_calls_json`, and saved on one
   `<!-- reasoning_echo: … -->` comment line (format 4).
 - _Display_: nothing. The signature is an opaque encrypted carrier, not
@@ -275,7 +275,8 @@ hundreds, replayable from outside nevermore). nevermore therefore
 echoes an array only when it carries a real carrier — any element that
 is not a plain, signature-less `reasoning.text` fragment (a signature,
 an encrypted or summary element, a non-`unknown` format). Plain text
-wrappers stay in the session and off the wire.
+wrappers are dropped at stream completion: they reach neither the session
+nor the wire.
 
 **Which form benefits — recall probe (2026-12-28).** A two-turn memory test:
 turn 1 notes a random 16-character token as `MARKER=<token>` only in its

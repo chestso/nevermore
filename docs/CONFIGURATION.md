@@ -186,13 +186,14 @@ and `signature_echo` keys are now unknown and ignored.
 - Plain-text `reasoning.text` wrappers (e.g. DeepSeek via Fireworks) are
   dropped; a model that has never streamed reasoning receives no placeholder.
 - `opencode:go` keeps its endpoint-level `"reasoning_content":""` placeholder
-  on traceless tool-call messages.
+  on tool-call messages that echo no `reasoning_content`.
 
 The model rule is why switching model mid-chat is safe: the new model never
 receives the old model's reasoning, and switching back restores the old
-model's original bytes. A message's reasoning bytes depend only on that
-message, the current model and the endpoint, so the provider's prefix cache
-is preserved within a model.
+model's original bytes. The same model id on another provider counts as another
+model, so a session saved on one and loaded on the other sends no old reasoning.
+A message's reasoning bytes depend only on that message and the current
+provider and model, so the provider's prefix cache is preserved within a model.
 
 ## Prompt cache and usage
 

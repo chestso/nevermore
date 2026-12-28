@@ -123,11 +123,14 @@ typedef struct NmSessionMessage
     /* NM_ROLE_ASSISTANT: the reasoning echo built at the wire (see
      * provider.h's NmMessage.echo_json) — one opaque object holding the
      * message-level members to send back, frozen at append. Replayed
-     * only when `echo_model` equals the current model (the one rule,
-     * agent.c). NULL when the round streamed no reasoning. */
+     * only when `echo_provider` and `echo_model` are the
+     * current ones (the one rule, agent.c). NULL when the
+     * round streamed no reasoning. */
     char *echo_json;
-    /* The model the round was REQUESTED with (captured in begin_round),
-     * compared against the current model at compose time. */
+    /* The provider name and the model the round was REQUESTED with,
+     * compared against the current pair at compose time: one model id
+     * on two providers is two models. */
+    char *echo_provider;
     char *echo_model;
 } NmSessionMessage;
 
@@ -150,16 +153,17 @@ const NmSessionMessage *nm_session_append(NmSession *s, NmRole role,
                                           const char *content);
 /* Append an assistant message carrying a reasoning trace (content
  * may be NULL for a tool-call-only turn) and, when the round streamed
- * reasoning, the wire-built echo object and the model the round was
- * requested with. */
+ * reasoning, the wire-built echo object and the provider and model the
+ * round was requested with. */
 const NmSessionMessage *nm_session_append_reasoning(
     NmSession *s, const char *reasoning, const char *echo_json,
-    const char *echo_model, const char *content);
+    const char *echo_provider, const char *echo_model, const char *content);
 /* Append an assistant message carrying a tool_calls array, with the
- * round's reasoning trace, wire-built echo object and requested model. */
+ * round's reasoning trace, wire-built echo object and requested
+ * provider and model. */
 const NmSessionMessage *nm_session_append_tool_call(
     NmSession *s, const char *tool_calls_json, const char *reasoning,
-    const char *echo_json, const char *echo_model);
+    const char *echo_json, const char *echo_provider, const char *echo_model);
 const NmSessionMessage *nm_session_append_tool_result(NmSession *s,
                                                       const char *tool_call_id,
                                                       const char *tool_name,
@@ -287,8 +291,8 @@ const NmSessionMessage *nm_session_append_user_images(NmSession *s,
  * NULL without appending when any id is out of range. */
 const NmSessionMessage *nm_session_append_assistant_images(
     NmSession *s, const char *reasoning, const char *echo_json,
-    const char *echo_model, const char *content, const char *tool_calls_json,
-    const size_t *image_ids, size_t n_images);
+    const char *echo_provider, const char *echo_model, const char *content,
+    const char *tool_calls_json, const size_t *image_ids, size_t n_images);
 
 /* The session, as the agent sends it: message 0 is the system
  * prompt when the session has one, and EVERY stored message rides the

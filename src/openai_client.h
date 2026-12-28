@@ -141,9 +141,9 @@ typedef struct NmOpenaiEndpoint
      * chat-endpoint builder; the zero value refuses nothing. */
     size_t max_request_body;
     /* Send `"reasoning_content":""` on an assistant tool-call message
-     * that carries no reasoning echo. OpenCode Go's DeepSeek endpoint
-     * returns an intermittent 400 on a tool round missing the field
-     * (docs/OPENCODE-API.md §3); the placeholder is tiny and that
+     * whose reasoning echo supplies no `reasoning_content`. OpenCode
+     * Go's DeepSeek endpoint returns an intermittent 400 on a tool
+     * round missing the field (docs/OPENCODE-API.md §3); the placeholder is tiny and that
      * failure kills the turn. A wire quirk belongs on the endpoint, not
      * in the agent: set by the provider's chat-endpoint builder for
      * opencode:go only (the zero value sends nothing). Another tail

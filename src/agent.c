@@ -1789,10 +1789,12 @@ static int begin_round(NmAgent *a)
         }
         /* THE RULE: send each message's reasoning back only to the
          * model that produced it, unchanged and in the field it
-         * arrived in. The echo object and the requested model were
-         * frozen at the round's append; here the current model
-         * decides whether the message's echo rides at all. */
-        if (sm->echo_json && sm->echo_model && a->model &&
+         * arrived in. A model is its provider AND its id: two providers
+         * serve the same id with different fields and signatures, and
+         * a loaded session may come from either. Both were frozen at
+         * the round's append. */
+        if (sm->echo_json && sm->echo_provider && sm->echo_model &&
+            a->model && strcmp(sm->echo_provider, a->provider->name) == 0 &&
             strcmp(sm->echo_model, a->model) == 0)
             msgs[i].echo_json = sm->echo_json;
     }
@@ -2137,14 +2139,17 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
             /* The round generated images: content (possibly ""), trace,
              * echo and image ids are ONE append. */
             nm_session_append_assistant_images(
-                a->session, a->reasoning, round_echo, a->round_model,
-                a->text, NULL, a->round_images, a->n_round_images);
+                a->session, a->reasoning, round_echo, a->provider->name,
+                a->round_model, a->text, NULL, a->round_images,
+                a->n_round_images);
         else if (a->text && *a->text)
             nm_session_append_reasoning(a->session, a->reasoning, round_echo,
-                                        a->round_model, a->text);
+                                        a->provider->name, a->round_model,
+                                        a->text);
         else if (a->reasoning && *a->reasoning)
             nm_session_append_reasoning(a->session, a->reasoning, round_echo,
-                                        a->round_model, NULL);
+                                        a->provider->name, a->round_model,
+                                        NULL);
         /* Plain answer: turn complete. */
         set_state(a, NM_AGENT_DONE);
         return 1;
@@ -2165,12 +2170,13 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
          * and if an upstream rejects the shape the next round errors
          * loudly (never a silent strip). */
         nm_session_append_assistant_images(a->session, a->reasoning,
-                                           round_echo, a->round_model, NULL,
-                                           calls_json, a->round_images,
-                                           a->n_round_images);
+                                           round_echo, a->provider->name,
+                                           a->round_model, NULL, calls_json,
+                                           a->round_images, a->n_round_images);
     else
         nm_session_append_tool_call(a->session, calls_json, a->reasoning,
-                                    round_echo, a->round_model);
+                                    round_echo, a->provider->name,
+                                    a->round_model);
     free(calls_json);
 
     set_state(a, NM_AGENT_RUNNING_TOOL);

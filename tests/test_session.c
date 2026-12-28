@@ -50,7 +50,7 @@ static void test_session_tool_roundtrip(void)
     const char *calls = "[{\"id\":\"call_1\",\"type\":\"function\","
                         "\"function\":{\"name\":\"edit_file\","
                         "\"arguments\":\"{}\"}}]";
-    nm_session_append_tool_call(s, calls, NULL, NULL, NULL);
+    nm_session_append_tool_call(s, calls, NULL, NULL, NULL, NULL);
     nm_session_append_tool_result(s, "call_1", "edit_file", "Edited x");
     ASSERT_EQ(nm_session_len(s), 4);
     const NmSessionMessage *m = nm_session_get(s, 2);
@@ -72,11 +72,11 @@ static void test_session_reasoning_roundtrip(void)
 {
     NmSession *s = nm_session_new("sys");
     nm_session_append(s, NM_ROLE_USER, "q");
-    nm_session_append_reasoning(s, "step one", NULL, NULL, "the answer");
+    nm_session_append_reasoning(s, "step one", NULL, NULL, NULL, "the answer");
     const char *calls = "[{\"id\":\"c\",\"type\":\"function\","
                         "\"function\":{\"name\":\"read_file\","
                         "\"arguments\":\"{}\"}}]";
-    nm_session_append_tool_call(s, calls, "thinking hard", NULL, NULL);
+    nm_session_append_tool_call(s, calls, "thinking hard", NULL, NULL, NULL);
     nm_session_append_tool_result(s, "c", "read_file", "contents");
 
     const NmSessionMessage *m = nm_session_get(s, 2);
@@ -104,9 +104,11 @@ static void test_session_reasoning_echo_stored_and_saved(void)
         "\"signature\":\"a-->b\",\"format\":\"google-gemini-v1\"}]}";
     const char *calls = "[{\"id\":\"c1\"}]";
     const NmSessionMessage *m =
-        nm_session_append_tool_call(s, calls, "a trace", echo, "model-a");
+        nm_session_append_tool_call(s, calls, "a trace", echo,
+                                    "ollama:cloud", "model-a");
     ASSERT_NOT_NULL(m);
     ASSERT_STR_EQ(m->echo_json, echo);
+    ASSERT_STR_EQ(m->echo_provider, "ollama:cloud");
     ASSERT_STR_EQ(m->echo_model, "model-a");
     /* Copied, not borrowed: mutating the source changes nothing. */
     echo[0] = 'X';
@@ -132,6 +134,7 @@ static void test_session_reasoning_echo_stored_and_saved(void)
     /* The line is the sibling of tool_calls, carrying model + echo. */
     const char *line = strstr(buf, "\n<!-- reasoning_echo: ");
     ASSERT_NOT_NULL(line);
+    ASSERT_NOT_NULL(strstr(line, "\"provider\":\"ollama:cloud\""));
     ASSERT_NOT_NULL(strstr(line, "\"model\":\"model-a\""));
     ASSERT_NOT_NULL(strstr(line, "reasoning.text"));
     ASSERT_NOT_NULL(strstr(line, " -->\n"));
@@ -146,7 +149,7 @@ static void test_session_reasoning_echo_stored_and_saved(void)
 
     /* A message without an array writes no line at all. */
     NmSession *plain = nm_session_new(NULL);
-    nm_session_append_reasoning(plain, "trace", NULL, NULL, "answer");
+    nm_session_append_reasoning(plain, "trace", NULL, NULL, NULL, "answer");
 #ifdef _WIN32
     const char *p2 = "C:\\Users\\Public\\nevermore-test-details2.md";
 #else
@@ -173,7 +176,7 @@ static void test_session_save(void)
 {
     NmSession *s = nm_session_new("sysprompt");
     nm_session_append(s, NM_ROLE_USER, "hello there");
-    nm_session_append_tool_call(s, "[{\"id\":\"c1\"}]", NULL, NULL, NULL);
+    nm_session_append_tool_call(s, "[{\"id\":\"c1\"}]", NULL, NULL, NULL, NULL);
     nm_session_append_tool_result(s, "c1", "read_file", "content here");
 
 #ifdef _WIN32
@@ -250,7 +253,7 @@ static void test_session_save_fences_relayed_bodies(void)
     NmSession *s = nm_session_new("<env>\n## env\n</env>");
     nm_session_append(s, NM_ROLE_USER, "## my own heading\n- a bullet");
     nm_session_append_tool_call(s, "{\"id\":\"c9\",\"args\":\"-->\"}", NULL,
-                                NULL, NULL);
+                                NULL, NULL, NULL);
     nm_session_append_tool_result(s, "c9", "edit_file", body);
 
 #ifdef _WIN32
@@ -325,15 +328,15 @@ static void test_session_save_fences_relayed_bodies(void)
 static void test_session_save_reasoning(void)
 {
     NmSession *s = nm_session_new(NULL);
-    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL,
+    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL, NULL,
                                 "the answer");
-    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL);
+    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL, NULL);
     nm_session_append_tool_call(s, "[{\"id\":\"c2\"}]", "trace for the call",
-                                NULL, NULL);
+                                NULL, NULL, NULL);
     nm_session_append(s, NM_ROLE_ASSISTANT, "no trace here");
-    nm_session_append_reasoning(s, "", NULL, NULL,
+    nm_session_append_reasoning(s, "", NULL, NULL, NULL,
                                 "empty trace is not a trace");
-    nm_session_append_tool_call(s, "[{\"id\":\"c3\"}]", "", NULL, NULL);
+    nm_session_append_tool_call(s, "[{\"id\":\"c3\"}]", "", NULL, NULL, NULL);
 
 #ifdef _WIN32
     const char *path = "C:\\Users\\Public\\nm-session-reasoning.md";
@@ -422,7 +425,7 @@ static void test_session_save_structure_is_the_count(void)
                        "````\n"
                        "--> done";
     NmSession *s = nm_session_new(NULL);
-    nm_session_append_reasoning(s, evil, NULL, NULL, "the real answer");
+    nm_session_append_reasoning(s, evil, NULL, NULL, NULL, "the real answer");
     nm_session_append_tool_result(s, "c9", "run", "--> not a comment");
 
 #ifdef _WIN32
@@ -541,20 +544,20 @@ static void test_session_load_round_trip(void)
 {
     NmSession *s = nm_session_new("be brief.");
     nm_session_append(s, NM_ROLE_USER, "## a heading\nthe question");
-    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL,
+    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL, NULL,
                                 "the answer");
     nm_session_append_tool_call(
         s, "[{\"id\":\"c1\",\"x\":\"-->\"}]", "trace for the call",
         "{\"reasoning_details\":[{\"type\":\"reasoning.text\","
         "\"signature\":\"sig-->1\",\"format\":\"google-gemini-v1\"}]}",
-        "model-x");
+        "openrouter", "model-x");
     nm_session_append_tool_result(s, "c1", "read_file", "no newline");
     nm_session_append_tool_result(s, "c1", "read_file", "trailing\n");
     nm_session_append_tool_result(
         s,
         "call_2\n<!-- meta: {\"role\":\"user\",\"parts\":[[\"content\",3]]} -->",
         "read\tfile", "the bytes\n");
-    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL);
+    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL, NULL);
     nm_session_append(s, NM_ROLE_ASSISTANT, "no trace");
 
     char path[128], path2[128];
@@ -580,6 +583,7 @@ static void test_session_load_round_trip(void)
         ASSERT_STR_EQ(b->tool_call_id, a->tool_call_id);
         ASSERT_STR_EQ(b->tool_name, a->tool_name);
         ASSERT_STR_EQ(b->echo_json, a->echo_json);
+        ASSERT_STR_EQ(b->echo_provider, a->echo_provider);
         ASSERT_STR_EQ(b->echo_model, a->echo_model);
     }
 
@@ -1368,7 +1372,7 @@ static void test_session_append_assistant_images(void)
 
     size_t ids[1] = { (size_t)id };
     const NmSessionMessage *m = nm_session_append_assistant_images(
-        s, "a trace", NULL, NULL, NULL, NULL, ids, 1);
+        s, "a trace", NULL, NULL, NULL, NULL, NULL, ids, 1);
     ASSERT_NOT_NULL(m);
     ASSERT_EQ(m->role, NM_ROLE_ASSISTANT);
     ASSERT_STR_EQ(m->content, ""); /* present, empty — the probed shape */
@@ -1380,7 +1384,7 @@ static void test_session_append_assistant_images(void)
 
     /* The tool-call flavor: same message, carrying the calls array. */
     const NmSessionMessage *t = nm_session_append_assistant_images(
-        s, NULL, NULL, NULL, NULL, "[{\"id\":\"c1\"}]", ids, 0);
+        s, NULL, NULL, NULL, NULL, NULL, "[{\"id\":\"c1\"}]", ids, 0);
     ASSERT_NOT_NULL(t);
     ASSERT_EQ(t->role, NM_ROLE_ASSISTANT);
     ASSERT_NOT_NULL(t->tool_calls_json);
@@ -1389,7 +1393,7 @@ static void test_session_append_assistant_images(void)
     /* An id that does not resolve appends nothing. */
     size_t bad[1] = { 7 };
     size_t before = nm_session_len(s);
-    ASSERT_NULL(nm_session_append_assistant_images(s, NULL, NULL, NULL, "x",
+    ASSERT_NULL(nm_session_append_assistant_images(s, NULL, NULL, NULL, NULL, "x",
                                                    NULL, bad, 1));
     ASSERT_EQ(nm_session_len(s), before);
 

@@ -392,7 +392,8 @@ it on minimax-m4/glm-5.3, so `reasoning_content` is the field this wire
 reads. DeepSeek v4.1-flash did not restore it under either field, on a
 plain answer replay or a tool-call replay. Nevermore sends the trace as
 `reasoning_content` for trace-form messages; a message carrying a
-`reasoning_details` carrier never also carries `reasoning_content`.
+`reasoning_details` carrier never also carries the trace (on `opencode:go`
+a tool-call message still gets the empty placeholder).
 
 ### Endpoint variants (Zen, per the docs' endpoint table)
 

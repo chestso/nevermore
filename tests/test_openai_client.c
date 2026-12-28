@@ -2551,6 +2551,20 @@ static void test_reasoning_content_placeholder_is_endpoint_fact(void)
     r = oc_canned_const(CANNED_CHAT_SSE, &ep, &req, wire, sizeof(wire));
     ASSERT_EQ(r.status, NM_CHAT_OK);
     ASSERT_TRUE(strstr(wire, "\"reasoning_content\":\"\"") != NULL);
+
+    /* An echo in another field does not satisfy the presence check. */
+    msg.echo_json = "{\"reasoning\":\"a trace\"}";
+    r = oc_canned_const(CANNED_CHAT_SSE, &ep, &req, wire, sizeof(wire));
+    ASSERT_EQ(r.status, NM_CHAT_OK);
+    ASSERT_TRUE(strstr(wire, "\"reasoning\":\"a trace\"") != NULL);
+    ASSERT_TRUE(strstr(wire, "\"reasoning_content\":\"\"") != NULL);
+
+    /* One that supplies it is left alone. */
+    msg.echo_json = "{\"reasoning_content\":\"a trace\"}";
+    r = oc_canned_const(CANNED_CHAT_SSE, &ep, &req, wire, sizeof(wire));
+    ASSERT_EQ(r.status, NM_CHAT_OK);
+    ASSERT_TRUE(strstr(wire, "\"reasoning_content\":\"a trace\"") != NULL);
+    ASSERT_TRUE(strstr(wire, "\"reasoning_content\":\"\"") == NULL);
 }
 
 /* A malformed echo object is OMITTED, never a failed turn. */

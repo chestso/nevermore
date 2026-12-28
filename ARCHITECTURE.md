@@ -663,26 +663,28 @@ no latch and no turn scope decides it.
   - Nothing when the round streamed no reasoning. Plain-text wrappers
     (`reasoning.text` / `format: "unknown"` with no real signature or data)
     are dropped here and never reach the session.
-    It is delivered once at stream completion on `NM_STREAM_REASONING_ECHO`.
-    Trace deltas still stream on `NM_STREAM_REASONING` for display; the carrier
-    is never displayed. At compose time the client splices the echo object's
-    members back into the message.
-- **Session** (`session.{h,c}`): each assistant message carries `echo_json`
-  and `echo_model` (the model the round was requested with); the existing
+- **Echo delivery**: the object is delivered once at stream completion on
+  `NM_STREAM_REASONING_ECHO`. Trace deltas still stream on
+  `NM_STREAM_REASONING` for display; the carrier is never displayed. At compose
+  time the client splices the echo object's members back into the message.
+- **Session** (`session.{h,c}`): each assistant message carries `echo_json`,
+  `echo_provider` and `echo_model` (what the round was requested with); the
   `reasoning` text is display-only. Save format 4 writes one
-  `<!-- reasoning_echo: {"model":…,"echo":…} -->` comment line per echoed
-  message; older formats are refused on load.
+  `<!-- reasoning_echo: {"provider":…,"model":…,"echo":…} -->` comment line per
+  echoed message; older formats are refused on load.
 - **Agent** (`agent.c`): the one decision. `begin_round` captures the
-  requested model; at compose
-  `sm->echo_json && sm->echo_model && a->model && strcmp(...) == 0` attaches
-  the echo to the outgoing message, otherwise it stays off. A model switch
-  therefore sends nothing of the old model's echo, and switching back restores
-  its original bytes.
+  requested model; at compose the echo is attached only when both the message's
+  provider and its model are the current ones. The provider counts because two
+  providers serve one model id with different fields and signatures, and a
+  saved session can be loaded under either. A model switch therefore
+  sends nothing of the old model's echo, and switching back restores its
+  original bytes.
 - **Endpoint quirk**: `NmOpenaiEndpoint.tool_reasoning_placeholder` (set for
   `opencode:go` only) makes the client emit `"reasoning_content":""` on an
-  assistant tool-call message with no echo; another provider sends nothing.
+  assistant tool-call message whose echo supplies no
+  `reasoning_content`; another provider sends nothing.
 - **Prefix cache**: a message's reasoning bytes depend only on that message,
-  the current model and the endpoint. Within one model every request extends
+  the current provider and model. Within one model every request extends
   the previous one; a model switch costs nothing (the new model's cache is
   cold); switching back restores the original bytes. `NEVERMORE_DEBUG_WIRE=1`
   is the human's window on the echo bytes the transcript never shows.
@@ -775,7 +777,7 @@ is the visibility.
   heading.
 - Relayed wire JSON rides optional comment lines beside the body, never in meta
   and never counted: `<!-- tool_calls: … -->` and
-  `<!-- reasoning_details: … -->`. The same writer escapes `-->` as `--\u003e`
+  `<!-- reasoning_echo: … -->`. The same writer escapes `-->` as `--\u003e`
   (the same JSON value), and the format version does not move for an optional
   line.
 - Images are declared in meta but not written (a data URL is megabytes), so the

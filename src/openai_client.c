@@ -178,7 +178,6 @@ static char *compose_body(const NmOpenaiEndpoint *ep,
          * WHICH message echoes; the client splices the object's
          * members into the message unchanged. Malformed echo omitted
          * rather than failing the turn. */
-        int echoed = 0;
         if (req->messages[i].echo_json && *req->messages[i].echo_json) {
             const char *jerr = NULL;
             NmJson *e = nm_json_parse(req->messages[i].echo_json,
@@ -189,19 +188,19 @@ static char *compose_body(const NmOpenaiEndpoint *ep,
                 for (size_t k = 0; k < n; k++) {
                     const char *key = nm_json_key(e, k);
                     NmJson *val = key ? nm_json_get(e, key) : NULL;
-                    if (key && val) {
+                    if (key && val)
                         nm_json_set(m, key, val);
-                        echoed = 1;
-                    }
                 }
             }
             nm_json_free(e);
         }
-        /* The endpoint's presence placeholder: a tool-call message with
-         * no echo still carries the field ("" satisfies DeepSeek's
+        /* The endpoint's presence placeholder: a tool-call message
+         * whose echo did not supply reasoning_content (none, or one in
+         * another field) still carries it ("" satisfies DeepSeek's
          * thinking-mode replay check, docs/OPENCODE-API.md §3).
          * Another provider never sees it. */
-        if (!echoed && ep->tool_reasoning_placeholder &&
+        if (!nm_json_get(m, "reasoning_content") &&
+            ep->tool_reasoning_placeholder &&
             req->messages[i].tool_calls_json &&
             *req->messages[i].tool_calls_json)
             nm_json_set(m, "reasoning_content", nm_json_new_string(""));
@@ -409,6 +408,8 @@ struct NmChatStream
     size_t rtrace_len;
     size_t rtrace_cap;
     const char *rtrace_key; /* "reasoning_content" | "reasoning" | NULL */
+    int rtrace_poisoned;    /* an append failed: echo no trace, rather
+                             * than one with a hole in it */
 };
 
 void nm_tool_calls_free(NmToolCall *calls, size_t n)
@@ -650,12 +651,12 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
                     (rnc && *rnc) ? "reasoning_content" : "reasoning";
                 if (!st->rtrace_key)
                     st->rtrace_key = key;
-                if (!buf_put(&st->rtrace, &st->rtrace_len, &st->rtrace_cap,
-                             reasoning)) {
-                    /* OOM: drop the echo text rather than the round. */
-                    st->rtrace_len = 0;
-                    st->rtrace_key = NULL;
-                }
+                /* OOM: drop the echo text rather than the round, and for
+                 * the whole round: later deltas alone are not the trace. */
+                if (!st->rtrace_poisoned &&
+                    !buf_put(&st->rtrace, &st->rtrace_len, &st->rtrace_cap,
+                             reasoning))
+                    st->rtrace_poisoned = 1;
                 if (st->on_delta)
                     st->on_delta(NM_STREAM_REASONING, reasoning, NULL, 0,
                                  st->userdata);
@@ -680,8 +681,10 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
                 /* first element opens the array */
                 if (!st->rdetails_len &&
                     !buf_put(&st->rdetails, &st->rdetails_len,
-                             &st->rdetails_cap, "["))
-                    continue;
+                             &st->rdetails_cap, "[")) {
+                    st->rdetails_poisoned = 1;
+                    break;
+                }
                 if (!rd_element_is_plain_text(el))
                     st->rdetails_carrier = 1;
                 if (!nm_json_dump_append(el, &st->rdetails,
@@ -831,19 +834,19 @@ static void stream_finish(NmChatStream *st)
      * message-level members to send back — the carrier array when the
      * round delivered a real one (the whole array, unmodified and in
      * order), else the trace under the key it arrived in, else
-     * nothing. Plain-text wrappers are dropped here and never reach
-     * the session. Borrowed for the call (agent.c copies). */
-    if (st->on_delta) {
+     * nothing. A poisoned array echoes nothing at all: the trace is no
+     * substitute for a carrier. Plain-text wrappers are dropped here
+     * and never reach the session. Borrowed for the call (agent.c copies). */
+    if (st->on_delta && !st->rdetails_poisoned) {
         NmJson *echo = NULL;
-        if (st->rdetails_len > 1 && st->rdetails_carrier &&
-            !st->rdetails_poisoned) {
+        if (st->rdetails_len > 1 && st->rdetails_carrier) {
             if (st->rdetails[st->rdetails_len - 1] == ',')
                 st->rdetails[st->rdetails_len - 1] = ']'; /* close in place */
             echo = nm_json_new_object();
             if (echo)
                 nm_json_set(echo, "reasoning_details",
                             nm_json_new_raw(st->rdetails, st->rdetails_len));
-        } else if (st->rtrace_len > 0 && st->rtrace_key) {
+        } else if (st->rtrace_len > 0 && !st->rtrace_poisoned) {
             echo = nm_json_new_object();
             if (echo)
                 nm_json_set(echo, st->rtrace_key,

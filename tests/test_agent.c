@@ -2419,7 +2419,7 @@ static void test_agent_echo_save_load_and_model_rule(void)
 
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
+    sc.n_rounds = 4;
     sc.sse[0] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"saved answer\","
         "\"reasoning_content\":\"saved echo\"}}]}\n\n"
@@ -2429,6 +2429,9 @@ static void test_agent_echo_save_load_and_model_rule(void)
         "data: [DONE]\n\n";
     sc.sse[2] =
         "data: {\"choices\":[{\"delta\":{\"content\":\"other model\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[3] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"other host\"}}]}\n\n"
         "data: [DONE]\n\n";
     NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
     ASSERT_NOT_NULL(s);
@@ -2463,6 +2466,8 @@ static void test_agent_echo_save_load_and_model_rule(void)
     ASSERT_STR_EQ(reason, "");
     NmSession *loaded2 = nm_session_load(path, reason, sizeof(reason));
     ASSERT_NOT_NULL(loaded2);
+    NmSession *loaded3 = nm_session_load(path, reason, sizeof(reason));
+    ASSERT_NOT_NULL(loaded3);
     ASSERT_EQ(nm_session_save(loaded, path2), 0);
 
     static char b1[8192], b2[8192];
@@ -2504,9 +2509,25 @@ static void test_agent_echo_save_load_and_model_rule(void)
     ag_take(s);
     ASSERT_TRUE(strstr(g_requests[2], "saved echo") == NULL);
 
+    /* The same model id on another provider is another model. */
+    const NmProvider *go = nm_provider_by_name("opencode:go");
+    ASSERT_NOT_NULL(go);
+    NmAgent *a4 = nm_agent_new(go, "model-a", tools, NULL);
+    ASSERT_EQ(nm_agent_adopt_session(a4, loaded3), 0);
+    nm_agent_set_endpoint(a4, base, NULL);
+    nm_agent_on_delta(a4, cap_delta);
+    nm_agent_on_state(a4, cap_state);
+    ASSERT_EQ(nm_agent_start(a4, "elsewhere", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, a4, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(g_n_requests, 4);
+    ASSERT_TRUE(strstr(g_requests[3], "saved answer") != NULL);
+    ASSERT_TRUE(strstr(g_requests[3], "saved echo") == NULL);
+
     nm_agent_free(agent);
     nm_agent_free(a2);
     nm_agent_free(a3);
+    nm_agent_free(a4);
     nm_toolset_free(tools);
     ag_stop(s, sc.n_rounds);
 }
