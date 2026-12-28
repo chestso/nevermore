@@ -31,7 +31,6 @@
  *   provider  = ollama:cloud
  *   model     = glm-5.3
  *   rounds    = 40
- *   reasoning_echo = tools
  *
  * The value is the rest of the line, trimmed, taken verbatim. Unknown
  * keys warn once and are ignored; an invalid value warns and falls
@@ -94,73 +93,6 @@ extern "C" {
  * key's env name — the key is `model.<provider>` — so it is declared
  * here rather than read from the key table (see the `model` comment). */
 #define NM_ENV_MODEL "NEVERMORE_MODEL"
-/* Reasoning echo-back: which assistant messages re-send their thinking
- * trace to the provider as `reasoning_content`. Three modes:
- *
- *   `off`   — none. The trace is still received, displayed and kept in
- *              the session; it just never rides back.
- *   `tools` — every assistant message carrying `tool_calls`: the
- *             round's trace, or an empty string when the round streamed
- *             none. This is the mode DeepSeek's thinking-mode replay
- *             check demands (docs/OPENCODE-API.md §3): the upstream
- *             400s a tool-call turn replayed without the FIELD, and
- *             `""` satisfies it as well as a real trace.
- *   `all`   (default) — that, plus every other assistant message that
- *                       has a trace.
- *
- * The old bool spelling still parses: `on`/`true`/`1`/`yes` mean `all`,
- * `off`/`false`/`0`/`no` mean `off`. A mode is normalized on write, so
- * the file, the shadow, the env layer and /config all read the same.
- * Env spelling: NEVERMORE_REASONING_ECHO.
- *
- * THE KEY IS THE WHOLE CONTROL: the built-in default above applies
- * unless a layer sets the key (the file, the shadow, the environment
- * or the command line — any of them wins), and there is no provider
- * layer: every wire is served by the mode the key names. Resolution:
- * nm_agent_reasoning_echo.
- *
- * Once a request has actually carried a trace, the mode is FROZEN for
- * that conversation (the agent latches it — see
- * nm_agent_reasoning_echo_frozen): a request prefix that gains or loses
- * a `reasoning_content` field is a different prefix, so changing the
- * mode mid-conversation would throw the provider's prompt cache away
- * and can re-trip the replay check the echo exists for. A change
- * applies to the next chat. */
-#define NM_CFG_KEY_REASONING_ECHO "reasoning_echo"
-/* Signature echo-back: which assistant messages re-send their round's
- * `reasoning_details` array to the provider — the structured reasoning
- * carrier (Gemini's thought signature, OpenAI's encrypted blob). Same
- * three modes, same spellings, same canon (nm_config_reasoning_echo_canon),
- * one vocabulary:
- *
- *   `off`   — none. Nevermore still RECEIVES the array and keeps it on
- *              the session message; it just never rides back.
- *   `tools` — every assistant message carrying `tool_calls` that HAS an
- *             array.
- *   `all`   (default) — that, plus every other assistant message that
- *                       has one.
- *
- * STRICT ECHO-BACK: the field only ever carries elements the model
- * itself sent in this conversation — never synthesized, never an empty
- * placeholder (contrast the trace echo's `""`, which DeepSeek's replay
- * check demands). So a model that never speaks `reasoning_details`
- * never receives the field, whatever this says. And only a CARRIER
- * array rides: one with at least one element beyond a plain
- * reasoning.text fragment (a signature, an encrypted payload, a summary,
- * a non-"unknown" format). Plain text wrappers (DeepSeek via Fireworks:
- * {"type":"reasoning.text","text":…,"format":"unknown"}) stay in the
- * session and off the wire — the model does not need them, and replaying
- * them on older assistant messages trips an upstream newline artifact.
- *
- * THE KEY IS THE WHOLE CONTROL — exactly the trace echo's rule: the
- * built-in default above applies unless a layer sets the key, and
- * there is no provider layer.
- *
- * Like the trace echo, the mode FREEZES once a request has actually
- * carried the field (its own latch: a prefix that gains or loses either
- * field is a different prefix, and the two knobs must not yank each
- * other). Env spelling: NEVERMORE_SIGNATURE_ECHO. */
-#define NM_CFG_KEY_SIGNATURE_ECHO "signature_echo"
 /* Stream-inactivity timeout for a chat round, in ms. While a round
  * streams, no wire byte for this long fails the turn ("timed out")
  * instead of hanging — a model that connects but never answers, or
@@ -387,10 +319,10 @@ extern "C" {
  * per-round line would be noise that trains people to ignore it — and the
  * valuable "the upstream changed" case is what that noise buries.
  *
- * A mode/tier change is NOT frozen like `reasoning_echo`: the served
- * fields ride the response and the knobs ride the model id / top-level
- * body members, so nothing here is part of the request prefix and no
- * cache is thrown away. Env spelling: NEVERMORE_SERVED_NOTICE. */
+ * A mode/tier change is NOT frozen: the served fields ride the response
+ * and the knobs ride the model id / top-level body members, so nothing
+ * here is part of the request prefix and no cache is thrown away. Env
+ * spelling: NEVERMORE_SERVED_NOTICE. */
 #define NM_CFG_KEY_SERVED_NOTICE "served_notice"
 
 /* Whether Agent Skills discovery may run: a bool, default ON. Skills are
@@ -506,20 +438,6 @@ typedef enum
     NM_CFG_RUNTIME      /* transient machinery value (never persisted) */
 } NmCfgSource;
 
-/* The `reasoning_echo` key's value space: which assistant messages re-send
- * their trace (the key comment above says what each mode is for). */
-typedef enum
-{
-    NM_REASONING_ECHO_OFF = 0, /* never attach a trace */
-    NM_REASONING_ECHO_TOOLS,   /* only on messages carrying tool_calls */
-    NM_REASONING_ECHO_ALL,     /* every assistant message with a trace */
-    NM_REASONING_ECHO_TURN     /* the active turn only: a tool-call message
-                                * on an older turn carries "" (the
-                                * presence placeholder), everything older
-                                * is stripped; appended after ALL —
-                                * nothing orders the enum */
-} NmReasoningEcho;
-
 /* The `kbd` key's value space: when the terminal's keyboard protocol may
  * be requested (the key comment above says what each mode is for). */
 typedef enum
@@ -551,8 +469,7 @@ NmCfgSource nm_config_source(const NmConfig *c, const char *key);
 /* Truthiness for a bool key (`family_skip`, `searxng_enabled`):
  * 1/true/on/yes, case-insensitive. Unset or
  * unparseable yields `fallback` (set_env already dropped garbage). NOT
- * the reader for `reasoning_echo`, whose value space is the three modes —
- * use nm_config_reasoning_echo_mode. */
+ * the reader for an enumerated key. */
 int nm_config_get_bool(const NmConfig *c, const char *key, int fallback);
 
 /* Positive decimal, clamped to 100000; `fallback` when unset. */
@@ -679,9 +596,8 @@ const char *nm_config_key_values(const char *key);
 const char *nm_config_key_at(size_t i);
 
 /* Apply the environment layer (validated: a non-positive/garbage
- * rounds value and an unparseable reasoning_echo value are ignored, so a
- * typo can never silently flip provider-facing behavior). Called by
- * main.c after load. */
+ * rounds value is ignored, so a typo can never silently flip
+ * provider-facing behavior). Called by main.c after load. */
 void nm_config_set_env(NmConfig *c);
 
 /* Apply the explicit-flag layer. Trusted (no validation): an unknown
@@ -732,7 +648,7 @@ NmConfig *nm_config_store(void);
  * file atomically (tmp + rename), so the file always holds exactly the
  * keys the user changed at the prompt. `value` NULL or "" removes the
  * key (same as nm_config_shadow_reset). Values are validated and
- * normalized here (reasoning_echo -> "off"/"tools"/"all").
+ * normalized here (an enumerated key to its canonical spelling).
  *
  * Returns 0 on success, -1 when the key is unknown, the value is
  * invalid, or the file could not be written (the in-memory layer still
@@ -869,30 +785,6 @@ int nm_config_valid_duration(const char *value);
  * or the canonical `off`). Returns 1 on success, 0 when `value` is not
  * valid. */
 int nm_config_duration_canon(const char *value, char *out, size_t cap);
-/* Is `value` a reasoning echo mode — `off`, `tools` or `all`
- * (case-insensitive), plus the bool spellings the key comment lists? */
-int nm_config_valid_reasoning_echo(const char *value);
-/* Canonicalize a validated reasoning mode into `out` ("off" / "tools" /
- * "all"): the ONE place the vocabulary lives, so every layer and the
- * /config view agree. Returns 1 on success, 0 when `value` is not a
- * mode. */
-int nm_config_reasoning_echo_canon(const char *value, char *out, size_t cap);
-/* A mode's canonical spelling, for messages and /config. */
-const char *nm_config_reasoning_echo_name(NmReasoningEcho mode);
-/* The `reasoning_echo` key resolved and parsed: the winning layer's value as
- * a mode. NM_REASONING_ECHO_ALL when no layer sets the key (the
- * built-in default) and for a NULL config. This is what the agent reads
- * at the point of use (before its own freeze latches — see agent.h). */
-NmReasoningEcho nm_config_reasoning_echo_mode(const NmConfig *c);
-
-/* The `signature_echo` key resolved and parsed: the same value space as
- * `reasoning_echo` (one vocabulary), applied to the round's
- * reasoning_details array. NM_REASONING_ECHO_ALL when no layer sets the
- * key (the built-in default) and for a NULL config. This function
- * answers only "what does the store say" — the agent reads it at the
- * point of use, before its own freeze latch. */
-NmReasoningEcho nm_config_signature_echo_mode(const NmConfig *c);
-
 /* Is `value` a `kbd` mode: `auto` / `on` / `off` (case-insensitive, with
  * the bool spellings and `kitty` / `legacy` accepted as synonyms)? */
 int nm_config_valid_kbd(const char *value);

@@ -224,111 +224,12 @@ unsigned long nm_agent_image_live(const NmAgent *a);
  * single nearest deadline, not a fixed tick. */
 int nm_agent_wait_ms(const NmAgent *a);
 
-/* Reasoning echo-back: which assistant messages riding a later request
- * carry their trace as "reasoning_content" — the store's
- * `reasoning_echo` key, one of NM_REASONING_ECHO_OFF / TOOLS / TURN /
- * ALL (see conf.h for what each mode means). The agent
- * keeps no copy: it resolves at the point of use. The trace is
- * received, displayed and kept in the session in every mode — the mode
- * decides only what goes back on the wire. `tools`/`turn`/`all` attach
- * the field to EVERY tool-call message of the active turn, the round's
- * trace or "" when the round streamed none: the replay check tests the
- * field's presence, so a trace-less tool round must still ride back an
- * empty `reasoning_content` (docs/OPENCODE-API.md §3). `turn`'s strip
- * is older turns: an OLD tool-call message keeps the field as ""
- * (presence without the bytes) and an old plain answer loses its trace
- * entirely — decided per message by `i >= turn_first`, the REAL user
- * message that started the active turn (agent.c's NmAgent.turn_first;
- * never a role scan: mention notes and tool-image fan-outs are user-role
- * messages that live inside a turn).
- *
- * THE KNOB IS THE WHOLE CONTROL. There is no provider layer: a
- * provider's wire is served by the mode the key names, and the key's
- * built-in default is `all` — the copies ride back unless the user
- * says otherwise. A user who wants the wire quiet sets `off` (or
- * `tools`) at any layer; the store's `reasoning_echo` key is the only
- * thing that decides.
- *
- * FROZEN ONCE SENT. The mode may change freely while no request has
- * carried a trace yet (there is nothing on the wire to invalidate).
- * The first request that actually carries one latches the mode for the
- * rest of the conversation: a request prefix that gains or loses a
- * `reasoning_content` field is a different prefix, so a mid-
- * conversation change would throw the provider's prefix cache away and
- * can re-trip DeepSeek's thinking-mode replay check — the very failure
- * the echo exists to avoid (docs/OPENCODE-API.md §3). A change after
- * the latch applies to the next chat (a fresh agent).
- * nm_agent_reasoning_echo reports the mode in force (the store, or the
- * latch); nm_agent_reasoning_echo_frozen says which it was.
- *
- * NOTE (why the mode exists at all): some upstreams 400 a `tool_calls`
- * message that omits `reasoning_content` (`""` is enough; plain
- * answers are exempt). `opencode:go` load-balances one model id across
- * several endpoints and one of them (`x-opencode-endpoint-id:
- * deepseek`) does this — the "flaky 400" shape it shows in practice —
- * which is what `tools` exists for (docs/OPENCODE-API.md §3). */
-NmReasoningEcho nm_agent_reasoning_echo(const NmAgent *a);
-
-/* The mode the NEXT chat would use — nm_agent_reasoning_echo's
- * resolution (the store's key, freeze ignored) with the freeze
- * ignored. What a UI needs to say what a
- * change WOULD do: before the latch it equals nm_agent_reasoning_echo;
- * after it, comparing this to the frozen mode tells whether a change is
- * being overridden (see chat_app.c's note_frozen_echo). */
-NmReasoningEcho nm_agent_reasoning_echo_next(const NmAgent *a);
-
-/* Is the echo mode frozen for this conversation (has a request already
- * carried a trace)? A UI that shows or changes the setting needs this
- * to say "the change applies to the next chat". */
-int nm_agent_reasoning_echo_frozen(const NmAgent *a);
-
-/* Signature echo-back: which assistant messages riding a later request
- * carry their round's `reasoning_details` array — the structured
- * reasoning carrier (Gemini's thought signature, OpenAI's encrypted
- * blob) — as a message-level field. The store's `signature_echo` key,
- * one of NM_REASONING_ECHO_OFF / TOOLS / TURN / ALL (the SAME value
- * space as `reasoning_echo`, see conf.h). The array is received and
- * kept on the session message in every mode; the mode decides only what
- * goes back on the wire. Under `turn` an older message loses its array
- * at the same boundary the trace echo strips by (the REAL user message
- * that started the active turn, `i >= turn_first`).
- *
- * THE KNOB IS THE WHOLE CONTROL — the same rule as the trace echo: no
- * provider layer, the built-in default is `all`, and an explicit
- * setting at any layer wins.
- *
- * STRICT ECHO-BACK. Unlike the trace echo, the field is attached ONLY
- * to a message that actually has an array — the round's own elements,
- * never a synthesized or empty placeholder. A model that never speaks
- * reasoning_details therefore never receives the field, whatever this
- * says, and whatever the provider declared: a declaration is a mode, not
- * a licence to fabricate the bytes. And only a CARRIER array rides:
- * at least one element must be more than a plain reasoning.text fragment
- * (a signature, an encrypted payload, a summary, a non-"unknown"
- * format). Plain text wrappers (DeepSeek via Fireworks) stay in the
- * session and off the wire — the model does not need them, and replaying
- * them trips an upstream newline artifact.
- *
- * FROZEN ONCE SENT, with its OWN latch: the first request that actually
- * carries a `reasoning_details` field latches the mode for the rest of
- * the conversation (a prefix that gains or loses the field is a
- * different prefix, so the provider's cache would be thrown away). The
- * two latches are independent — the trace echo can be off while the
- * signature echo is on, which is the shape of the observed dumps.
- * A change after the latch applies to the next chat.
- * nm_agent_signature_echo reports the mode in force;
- * nm_agent_signature_echo_frozen says which it was. */
-NmReasoningEcho nm_agent_signature_echo(const NmAgent *a);
-
-/* The mode the NEXT chat would use — the freeze ignored. Before the
- * latch it equals nm_agent_signature_echo; after it, comparing the two
- * tells whether a change is being overridden (chat_app.c's
- * note_frozen_echo). */
-NmReasoningEcho nm_agent_signature_echo_next(const NmAgent *a);
-
-/* Is the signature echo mode frozen for this conversation (has a request
- * already carried a reasoning_details field)? */
-int nm_agent_signature_echo_frozen(const NmAgent *a);
+/* Reasoning echo: one rule, no modes. Each assistant message carries
+ * the opaque echo object built at the wire (provider.h's
+ * NmMessage.echo_json) together with the model its round was requested
+ * with; compose sends the echo back only when that model equals the
+ * agent's current model. Nothing else decides — there are no config
+ * keys, no latches and no turn scope. */
 
 /* Register UI callbacks. */
 void nm_agent_on_delta(NmAgent *a, NmStreamCallback cb); /* text chunks */

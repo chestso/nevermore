@@ -109,7 +109,8 @@ void nm_session_free(NmSession *s)
         free(s->msgs[i].tool_call_id);
         free(s->msgs[i].tool_name);
         free(s->msgs[i].reasoning);
-        free(s->msgs[i].reasoning_details_json);
+        free(s->msgs[i].echo_json);
+        free(s->msgs[i].echo_model);
         free(s->msgs[i].images);
     }
     for (size_t i = 0; i < s->n_images; i++) {
@@ -138,9 +139,16 @@ const NmSessionMessage *nm_session_append(NmSession *s, NmRole role,
     return m;
 }
 
-const NmSessionMessage *nm_session_append_reasoning(
-    NmSession *s, const char *reasoning, const char *reasoning_details_json,
-    const char *content)
+/* One assistant slot: every assistant append door differs only in
+ * which optional members it supplies. Slot fields are zeroed by
+ * push_slot, so NULL arguments leave their fields unset. */
+static NmSessionMessage *append_assistant(NmSession *s,
+                                          const char *reasoning,
+                                          const char *echo_json,
+                                          const char *echo_model,
+                                          const char *content,
+                                          const char *tool_calls_json,
+                                          size_t *ids, size_t n_images)
 {
     if (!s)
         return NULL;
@@ -150,24 +158,28 @@ const NmSessionMessage *nm_session_append_reasoning(
     m->role = NM_ROLE_ASSISTANT;
     m->content = dup_or_null(content);
     m->reasoning = dup_or_null(reasoning);
-    m->reasoning_details_json = dup_or_null(reasoning_details_json);
+    m->echo_json = dup_or_null(echo_json);
+    m->echo_model = dup_or_null(echo_model);
+    m->tool_calls_json = dup_or_null(tool_calls_json);
+    m->images = ids;
+    m->n_images = n_images;
     return m;
+}
+
+const NmSessionMessage *nm_session_append_reasoning(
+    NmSession *s, const char *reasoning, const char *echo_json,
+    const char *echo_model, const char *content)
+{
+    return append_assistant(s, reasoning, echo_json, echo_model, content, NULL,
+                            NULL, 0);
 }
 
 const NmSessionMessage *nm_session_append_tool_call(
     NmSession *s, const char *tool_calls_json, const char *reasoning,
-    const char *reasoning_details_json)
+    const char *echo_json, const char *echo_model)
 {
-    if (!s)
-        return NULL;
-    NmSessionMessage *m = push_slot(s);
-    if (!m)
-        return NULL;
-    m->role = NM_ROLE_ASSISTANT;
-    m->tool_calls_json = dup_or_null(tool_calls_json);
-    m->reasoning = dup_or_null(reasoning);
-    m->reasoning_details_json = dup_or_null(reasoning_details_json);
-    return m;
+    return append_assistant(s, reasoning, echo_json, echo_model, NULL,
+                            tool_calls_json, NULL, 0);
 }
 
 const NmSessionMessage *nm_session_append_tool_result(NmSession *s,
@@ -763,9 +775,9 @@ const NmSessionMessage *nm_session_append_user_images(NmSession *s,
 }
 
 const NmSessionMessage *nm_session_append_assistant_images(
-    NmSession *s, const char *reasoning, const char *reasoning_details_json,
-    const char *content, const char *tool_calls_json, const size_t *image_ids,
-    size_t n_images)
+    NmSession *s, const char *reasoning, const char *echo_json,
+    const char *echo_model, const char *content, const char *tool_calls_json,
+    const size_t *image_ids, size_t n_images)
 {
     if (!s)
         return NULL;
@@ -780,22 +792,15 @@ const NmSessionMessage *nm_session_append_assistant_images(
             return NULL;
         memcpy(ids, image_ids, n_images * sizeof(*ids));
     }
-    NmSessionMessage *m = push_slot(s);
-    if (!m) {
-        free(ids);
-        return NULL;
-    }
-    m->role = NM_ROLE_ASSISTANT;
     /* The wire shape is frozen at append: content stays a plain string
      * ("" when the round streamed no text — the probed replay shape,
      * OPENROUTER-API.md §5.1) and the images ride the message-level
      * array the composer emits for an assistant message. */
-    m->content = dup_or_null(content ? content : "");
-    m->reasoning = dup_or_null(reasoning);
-    m->reasoning_details_json = dup_or_null(reasoning_details_json);
-    m->tool_calls_json = dup_or_null(tool_calls_json);
-    m->images = ids;
-    m->n_images = n_images;
+    NmSessionMessage *m = append_assistant(s, reasoning, echo_json,
+                                           echo_model, content ? content : "",
+                                           tool_calls_json, ids, n_images);
+    if (!m)
+        free(ids);
     return m;
 }
 
@@ -924,6 +929,23 @@ static void comment_write(FILE *f, const char *json)
             fputc(*p, f);
         }
     }
+}
+
+/* The reasoning echo's save line payload: {"model":"…","echo":{…}}.
+ * One comment line per message holding both facts, in place of the old
+ * reasoning_details line. Returns a malloc'd JSON string, NULL on OOM. */
+static char *echo_comment_json(const NmSessionMessage *m)
+{
+    NmJson *o = nm_json_new_object();
+    if (!o)
+        return NULL;
+    nm_json_set(o, "model",
+                nm_json_new_string(m->echo_model ? m->echo_model : ""));
+    nm_json_set(o, "echo",
+                nm_json_new_raw(m->echo_json, strlen(m->echo_json)));
+    char *js = nm_json_dump(o);
+    nm_json_free(o);
+    return js;
 }
 
 /* The parts a message writes, in SPEECH order: the round's trace, then
@@ -1059,11 +1081,12 @@ int nm_session_save(const NmSession *s, const char *path)
         return -1;
     fprintf(f, "<!-- nevermore session: %zu messages -->\n", s->n);
     /* The body rule above is format 2 (format 1 emitted every body raw);
-     * 3 adds the per-message meta line and the trace's labelled passage.
-     * `nm_session_load` is the half that is still missing; this is the
-     * comment it will read, and every body's bytes are counted in meta
-     * so that reading it back needs no delimiter at all. */
-    fputs("<!-- nevermore session-format: 3 -->\n", f);
+     * 3 added the per-message meta line and the trace's labelled
+     * passage; 4 replaces the reasoning_details comment with the
+     * reasoning_echo comment (model and wire-built echo). Every body's
+     * bytes are counted in meta so that reading it back needs no
+     * delimiter at all. */
+    fputs("<!-- nevermore session-format: 4 -->\n", f);
     for (size_t i = 0; i < s->n; i++) {
         const NmSessionMessage *m = &s->msgs[i];
         fprintf(f, "\n## %s", role_tag(m->role));
@@ -1106,14 +1129,21 @@ int nm_session_save(const NmSession *s, const char *path)
             comment_write(f, m->tool_calls_json);
             fputs(" -->\n", f);
         }
-        /* The round's reasoning_details array, the sibling of
-         * tool_calls: relayed wire bytes on a message, so it rides a
-         * comment line (no meta change, no body count — the format's
-         * optional lines stay optional). */
-        if (m->reasoning_details_json && *m->reasoning_details_json) {
-            fputs("\n<!-- reasoning_details: ", f);
-            comment_write(f, m->reasoning_details_json);
+        /* The reasoning echo: one comment line holding the model the
+         * round was requested with and the wire-built echo object, the
+         * sibling of tool_calls. Relayed wire bytes ride a comment
+         * (no meta change, no body count). */
+        if (m->echo_json && *m->echo_json) {
+            char *wrap = echo_comment_json(m);
+            if (!wrap) {
+                fclose(f);
+                remove(path);
+                return -1;
+            }
+            fputs("\n<!-- reasoning_echo: ", f);
+            comment_write(f, wrap);
             fputs(" -->\n", f);
+            free(wrap);
         }
     }
     fclose(f);
@@ -1194,7 +1224,8 @@ typedef struct
     char *reasoning;
     char *content;
     char *tool_calls;
-    char *reasoning_details;
+    char *echo_json;
+    char *echo_model;
 } RdMsg;
 
 static void rd_msg_free(RdMsg *m)
@@ -1204,7 +1235,8 @@ static void rd_msg_free(RdMsg *m)
     free(m->reasoning);
     free(m->content);
     free(m->tool_calls);
-    free(m->reasoning_details);
+    free(m->echo_json);
+    free(m->echo_model);
     memset(m, 0, sizeof(*m));
 }
 
@@ -1548,20 +1580,30 @@ static int rd_message(Rd *r, size_t idx, RdMsg *m)
             goto fail;
         }
     }
-    if (rd_at(r, "\n<!-- reasoning_details: ")) {
+    if (rd_at(r, "\n<!-- reasoning_echo: ")) {
         if (rrole != NM_ROLE_ASSISTANT) {
             rd_refuse(r, "malformed structure");
             goto fail;
         }
-        if (rd_lit(r, "\n<!-- reasoning_details: ",
-                   "malformed structure") != 0)
+        if (rd_lit(r, "\n<!-- reasoning_echo: ", "malformed structure") !=
+            0)
             goto fail;
-        NmJson *rd = rd_comment(r);
-        if (!rd)
+        NmJson *re = rd_comment(r);
+        if (!re)
             goto fail;
-        m->reasoning_details = nm_json_dump(rd);
-        nm_json_free(rd);
-        if (!m->reasoning_details) {
+        NmJson *jmodel = nm_json_get(re, "model");
+        NmJson *jecho = nm_json_get(re, "echo");
+        const char *model = nm_json_str(jmodel);
+        if (!model || !jecho ||
+            nm_json_type(jecho) != NM_JSON_OBJECT) {
+            nm_json_free(re);
+            rd_refuse(r, "malformed structure");
+            goto fail;
+        }
+        m->echo_model = strdup(model);
+        m->echo_json = nm_json_dump(jecho);
+        nm_json_free(re);
+        if (!m->echo_model || !m->echo_json) {
             rd_refuse(r, "no memory");
             goto fail;
         }
@@ -1688,7 +1730,7 @@ NmSession *nm_session_load(const char *path, char *reason, size_t reason_cap)
         char *fend = NULL;
         long fmt = strtol(r.p, &fend, 10);
         r.p = fend;
-        if (fmt != 3) {
+        if (fmt != 4) {
             rd_refuse(&r, "unknown format");
             goto fail;
         }
@@ -1724,12 +1766,11 @@ NmSession *nm_session_load(const char *path, char *reason, size_t reason_cap)
                                                    m.content) != NULL;
             else if (m.role == NM_ROLE_ASSISTANT && m.tool_calls)
                 ok = nm_session_append_tool_call(s, m.tool_calls,
-                                                 m.reasoning,
-                                                 m.reasoning_details) !=
-                     NULL;
+                                                 m.reasoning, m.echo_json,
+                                                 m.echo_model) != NULL;
             else if (m.role == NM_ROLE_ASSISTANT)
-                ok = nm_session_append_reasoning(s, m.reasoning,
-                                                 m.reasoning_details,
+                ok = nm_session_append_reasoning(s, m.reasoning, m.echo_json,
+                                                 m.echo_model,
                                                  m.content) != NULL;
             else
                 ok = nm_session_append(s, NM_ROLE_USER, m.content) !=

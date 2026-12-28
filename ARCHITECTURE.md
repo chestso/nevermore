@@ -347,14 +347,10 @@ only the shadow, never the user file.
 - `provider` has a built-in default (`ollama:local`); the model has none. With
   every layer empty, ask mode exits 1 before any traffic and the TUI refuses the
   send until `/model` sets one (one hint spelling, `nm_config_no_model_hint`).
-- **The echo knobs are modes, not bools** (`off` / `tools` / `turn` / `all`, one
-  vocabulary and canon, with the old bool spellings and the vendors' history
-  names folded in). `reasoning_echo`
-  (trace text) and `signature_echo` (`reasoning_details`) are each decided by
-  their store key alone, with no provider layer and a built-in default of `all`.
-  Each has its own freeze latch in the agent (see [Agent loop](#agent-loop)). A
-  `/config` row shows what the **next request will send** (the frozen mode, else
-  the store's value), not what the file says.
+- **Reasoning echo has no config key.** It follows the one rule in
+  [Agent loop](#agent-loop): each message's reasoning returns only to the model
+  that produced it, unchanged and in the field it arrived in. The old
+  `reasoning_echo` / `signature_echo` keys are unknown and ignored.
 - Values are resolved at the point of use, so `/config set temperature 0`
   applies to the next round. A request field with no default (`temperature`,
   `max_tokens`) is not sent when unset.
@@ -651,79 +647,45 @@ a live-but-eventless stream is never cut while real silence still times out.
 
 ### Reasoning echo
 
-Received reasoning is always displayed and stored; only what rides back is a
-choice. There are two carriers and two independent knobs:
+One rule, no modes: **send each message's reasoning back only to the model
+that produced it, unchanged and in the field it arrived in.** No config key,
+no latch and no turn scope decides it.
 
-- **Trace text** (`reasoning_content` / `reasoning`): `NM_STREAM_REASONING`, the
-  session's `reasoning` field, sent back as `reasoning_content` per
-  `reasoning_echo`.
-- **Structured carrier** (`delta.reasoning_details[]`, e.g. Gemini's encrypted
-  thought signature, which the model must see again with the tool result):
-  accumulated on a per-round reused buffer (elements in arrival order) and
-  delivered **once** at stream completion on `NM_STREAM_REASONING_DETAILS`, the
-  same whole-object delivery the assembled tool calls use. The session dups it
-  onto the round's assistant message (`reasoning_details_json`, frozen once
-  written, saved on its own `<!-- reasoning_details: … -->` line). It is sent as
-  a message-level `reasoning_details` field per `signature_echo`. It is never
-  displayed, and a void round's partial array dies with the round.
-
-Rules:
-
-- `begin_round` attaches a field to an outgoing message only when the mode and
-  the turn scope say so (`echo_trace` / `echo_details` in `agent.c`, the whole
-  table in one place), so the wire client stays a dumb serializer. The modes:
-  `off` = nothing; `tools` = only assistant messages carrying `tool_calls`;
-  `turn` = the active turn's messages, decided by `i >= turn_first` — the
-  REAL user message that started the turn, recorded in `nm_agent_start`
-  before it is appended (never a role scan: mention notes and the tool-image
-  fan-out are user-role messages inside a turn);
-  `all` = every assistant message with one, every turn. At the boundary
-  `turn` strips once and never re-attaches: an old tool-call message keeps
-  `"reasoning_content":""` (presence without the bytes), an old plain answer
-  loses its field, so between boundaries every request still extends the
-  previous one byte-for-byte and across a boundary only the older messages'
-  echo fields differ.
-- **Strict echo-back for the signature:** only elements the model itself sent,
-  never a synthesized placeholder, so a model that never speaks
-  `reasoning_details` never receives the field. And only a CARRIER array
-  rides: at least one element must be more than a plain `reasoning.text`
-  fragment (a signature, an encrypted payload, a summary, a non-`unknown`
-  format). Plain text wrappers (DeepSeek via Fireworks:
-  `{"type":"reasoning.text","text":…,"format":"unknown"}`) are kept in the
-  session but never sent — the model does not need them, and replaying them on
-  older assistant messages trips an upstream token-boundary newline artifact
-  (2026-12-21 wire, `deepseek/deepseek-v4.1-flash-1214` on Fireworks).
-  The trace-less presence placeholder is an ENDPOINT fact, not a composer
-  decision: `NmOpenaiEndpoint.tool_reasoning_placeholder` (set for
+- **Wire client** (`openai_client.c`): at stream completion the client builds
+  one opaque echo JSON object holding exactly the message-level members to
+  send back:
+  - `{"reasoning_details":[…]}` when the round delivered a real carrier — any
+    element with a non-null `signature` or `data`, a type other than
+    `reasoning.text`, or a `format` other than `unknown`. The whole array
+    rides, unmodified and in arrival order.
+  - Otherwise `{"reasoning_content":"…"}` or `{"reasoning":"…"}`, using the
+    key the trace arrived under (recorded from the stream, not configured).
+  - Nothing when the round streamed no reasoning. Plain-text wrappers
+    (`reasoning.text` / `format: "unknown"` with no real signature or data)
+    are dropped here and never reach the session.
+    It is delivered once at stream completion on `NM_STREAM_REASONING_ECHO`.
+    Trace deltas still stream on `NM_STREAM_REASONING` for display; the carrier
+    is never displayed. At compose time the client splices the echo object's
+    members back into the message.
+- **Session** (`session.{h,c}`): each assistant message carries `echo_json`
+  and `echo_model` (the model the round was requested with); the existing
+  `reasoning` text is display-only. Save format 4 writes one
+  `<!-- reasoning_echo: {"model":…,"echo":…} -->` comment line per echoed
+  message; older formats are refused on load.
+- **Agent** (`agent.c`): the one decision. `begin_round` captures the
+  requested model; at compose
+  `sm->echo_json && sm->echo_model && a->model && strcmp(...) == 0` attaches
+  the echo to the outgoing message, otherwise it stays off. A model switch
+  therefore sends nothing of the old model's echo, and switching back restores
+  its original bytes.
+- **Endpoint quirk**: `NmOpenaiEndpoint.tool_reasoning_placeholder` (set for
   `opencode:go` only) makes the client emit `"reasoning_content":""` on an
   assistant tool-call message with no echo; another provider sends nothing.
-- **Each knob freezes separately** once a request has actually carried its field
-  (`nm_agent_reasoning_echo_frozen`). A prefix that gains or loses either field
-  is a different prefix, so a mid-chat change would throw the prompt cache away
-  and could re-trip the replay check. The change lands in the next chat, and
-  `/config` says so.
-- **The default is `all` because it is the newest models' contract, and the
-  models use what the host renders.** The newest generation (DeepSeek V4, Kimi
-  K3, GLM 5.x, Claude ≥ 4.6, Gemini, GPT-5.6) is preserved-by-default or
-  preserved-by-contract; live probes found the echoed old reasoning reaches
-  the model on ten of thirteen routes (a fact only the hidden reasoning held
-  recalled 39/45 with the echo, 0/45 without) and is billed as input where it
-  does. The former wire-only reason stands as a wire fact but no longer
-  carries the decision: `opencode:go`'s deepseek endpoint 400s a tool-call
-  message missing `reasoning_content` (2026-09-22 record) and Google's thought
-  signature is required with the tool result (OpenRouter's Gemini models 400
-  on `missing thought_signature`) — but the 400's strict endpoint is no longer
-  distinguishable and 130 re-probes with real-shaped ids all passed (see
-  `docs/OPENCODE-API.md` §3), so the default rests on the vendors' contract,
-  not on that wire alone. `turn` (opt-in) costs 0-20% of billed input less on
-  honoring hosts and is free on interleaved-native ones (gpt-oss, Nemotron 3,
-  Kimi K2.6 on Ollama Cloud drop the echo server-side); the echo is also
-  cache-safe, but it costs: `reasoning_details` was 8-11% of the request body
-  at peak on a long tool session, mostly billed as cache reads, with a
-  one-time tail re-bill at the freeze. `off` is the cheap answer when nothing
-  fails.
-- `NEVERMORE_DEBUG_WIRE=1` is the human's window on the carrier the transcript
-  never shows.
+- **Prefix cache**: a message's reasoning bytes depend only on that message,
+  the current model and the endpoint. Within one model every request extends
+  the previous one; a model switch costs nothing (the new model's cache is
+  cold); switching back restores the original bytes. `NEVERMORE_DEBUG_WIRE=1`
+  is the human's window on the echo bytes the transcript never shows.
 
 ### Void rounds
 

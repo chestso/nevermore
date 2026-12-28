@@ -50,7 +50,7 @@ static void test_session_tool_roundtrip(void)
     const char *calls = "[{\"id\":\"call_1\",\"type\":\"function\","
                         "\"function\":{\"name\":\"edit_file\","
                         "\"arguments\":\"{}\"}}]";
-    nm_session_append_tool_call(s, calls, NULL, NULL);
+    nm_session_append_tool_call(s, calls, NULL, NULL, NULL);
     nm_session_append_tool_result(s, "call_1", "edit_file", "Edited x");
     ASSERT_EQ(nm_session_len(s), 4);
     const NmSessionMessage *m = nm_session_get(s, 2);
@@ -72,11 +72,11 @@ static void test_session_reasoning_roundtrip(void)
 {
     NmSession *s = nm_session_new("sys");
     nm_session_append(s, NM_ROLE_USER, "q");
-    nm_session_append_reasoning(s, "step one", NULL, "the answer");
+    nm_session_append_reasoning(s, "step one", NULL, NULL, "the answer");
     const char *calls = "[{\"id\":\"c\",\"type\":\"function\","
                         "\"function\":{\"name\":\"read_file\","
                         "\"arguments\":\"{}\"}}]";
-    nm_session_append_tool_call(s, calls, "thinking hard", NULL);
+    nm_session_append_tool_call(s, calls, "thinking hard", NULL, NULL);
     nm_session_append_tool_result(s, "c", "read_file", "contents");
 
     const NmSessionMessage *m = nm_session_get(s, 2);
@@ -90,28 +90,30 @@ static void test_session_reasoning_roundtrip(void)
     nm_session_free(s);
 }
 
-/* The round's reasoning_details array rides the assistant message and
- * the save, exactly like tool_calls: copied at append (frozen bytes),
- * and written on its own comment line. A `-->` inside the payload is
- * escaped the same way the tool_calls line escapes it — the comment
- * cannot end early. */
-static void test_session_reasoning_details_stored_and_saved(void)
+/* The reasoning echo (object + requested model) rides the assistant
+ * message and the save, exactly like tool_calls: copied at append
+ * (frozen bytes), and written on its own comment line. A `-->` inside
+ * the payload is escaped the same way the tool_calls line escapes it —
+ * the comment cannot end early. */
+static void test_session_reasoning_echo_stored_and_saved(void)
 {
     NmSession *s = nm_session_new("sys");
     nm_session_append(s, NM_ROLE_USER, "call the tool");
-    char details[] =
-        "[{\"type\":\"reasoning.text\",\"signature\":\"a-->b\","
-        "\"format\":\"google-gemini-v1\"}]";
+    char echo[] =
+        "{\"reasoning_details\":[{\"type\":\"reasoning.text\","
+        "\"signature\":\"a-->b\",\"format\":\"google-gemini-v1\"}]}";
     const char *calls = "[{\"id\":\"c1\"}]";
     const NmSessionMessage *m =
-        nm_session_append_tool_call(s, calls, "a trace", details);
+        nm_session_append_tool_call(s, calls, "a trace", echo, "model-a");
     ASSERT_NOT_NULL(m);
-    ASSERT_STR_EQ(m->reasoning_details_json, details);
+    ASSERT_STR_EQ(m->echo_json, echo);
+    ASSERT_STR_EQ(m->echo_model, "model-a");
     /* Copied, not borrowed: mutating the source changes nothing. */
-    details[0] = 'X';
-    ASSERT_STR_EQ(nm_session_get(s, 2)->reasoning_details_json,
-                  "[{\"type\":\"reasoning.text\",\"signature\":\"a-->b\","
-                  "\"format\":\"google-gemini-v1\"}]");
+    echo[0] = 'X';
+    ASSERT_STR_EQ(nm_session_get(s, 2)->echo_json,
+                  "{\"reasoning_details\":[{\"type\":\"reasoning.text\","
+                  "\"signature\":\"a-->b\",\"format\":\"google-gemini-v1\"}]}");
+    ASSERT_STR_EQ(nm_session_get(s, 2)->echo_model, "model-a");
 
 #ifdef _WIN32
     const char *path = "C:\\Users\\Public\\nevermore-test-details.md";
@@ -127,9 +129,10 @@ static void test_session_reasoning_details_stored_and_saved(void)
     fclose(f);
     remove(path);
 
-    /* The line is the sibling of tool_calls, carrying the array. */
-    const char *line = strstr(buf, "\n<!-- reasoning_details: ");
+    /* The line is the sibling of tool_calls, carrying model + echo. */
+    const char *line = strstr(buf, "\n<!-- reasoning_echo: ");
     ASSERT_NOT_NULL(line);
+    ASSERT_NOT_NULL(strstr(line, "\"model\":\"model-a\""));
     ASSERT_NOT_NULL(strstr(line, "reasoning.text"));
     ASSERT_NOT_NULL(strstr(line, " -->\n"));
     /* A payload's `-->` never ends the comment: the writer escaped it to
@@ -138,12 +141,12 @@ static void test_session_reasoning_details_stored_and_saved(void)
     ASSERT_NULL(strstr(buf, "a-->b"));
     ASSERT_NOT_NULL(strstr(buf, "a--\\u003eb"));
     /* The format is unchanged: no new meta, no new count. */
-    ASSERT_NOT_NULL(strstr(buf, "<!-- nevermore session-format: 3 -->"));
+    ASSERT_NOT_NULL(strstr(buf, "<!-- nevermore session-format: 4 -->"));
     ASSERT_NOT_NULL(strstr(buf, "<!-- nevermore session: 3 messages -->"));
 
     /* A message without an array writes no line at all. */
     NmSession *plain = nm_session_new(NULL);
-    nm_session_append_reasoning(plain, "trace", NULL, "answer");
+    nm_session_append_reasoning(plain, "trace", NULL, NULL, "answer");
 #ifdef _WIN32
     const char *p2 = "C:\\Users\\Public\\nevermore-test-details2.md";
 #else
@@ -156,7 +159,7 @@ static void test_session_reasoning_details_stored_and_saved(void)
     buf[n2] = '\0';
     fclose(g);
     remove(p2);
-    ASSERT_NULL(strstr(buf, "reasoning_details"));
+    ASSERT_NULL(strstr(buf, "reasoning_echo"));
     nm_session_free(plain);
     nm_session_free(s);
 }
@@ -170,7 +173,7 @@ static void test_session_save(void)
 {
     NmSession *s = nm_session_new("sysprompt");
     nm_session_append(s, NM_ROLE_USER, "hello there");
-    nm_session_append_tool_call(s, "[{\"id\":\"c1\"}]", NULL, NULL);
+    nm_session_append_tool_call(s, "[{\"id\":\"c1\"}]", NULL, NULL, NULL);
     nm_session_append_tool_result(s, "c1", "read_file", "content here");
 
 #ifdef _WIN32
@@ -192,7 +195,7 @@ static void test_session_save(void)
      * message with no trace keeps that shape — no label lines. */
     static const char want[] =
         "<!-- nevermore session: 4 messages -->\n"
-        "<!-- nevermore session-format: 3 -->\n"
+        "<!-- nevermore session-format: 4 -->\n"
         "\n"
         "## system\n"
         "<!-- meta: {\"role\":\"system\",\"parts\":[[\"content\",9]]} -->\n"
@@ -246,7 +249,8 @@ static void test_session_save_fences_relayed_bodies(void)
      * one, so it must be escaped or the arguments spill into the file. */
     NmSession *s = nm_session_new("<env>\n## env\n</env>");
     nm_session_append(s, NM_ROLE_USER, "## my own heading\n- a bullet");
-    nm_session_append_tool_call(s, "{\"id\":\"c9\",\"args\":\"-->\"}", NULL, NULL);
+    nm_session_append_tool_call(s, "{\"id\":\"c9\",\"args\":\"-->\"}", NULL,
+                                NULL, NULL);
     nm_session_append_tool_result(s, "c9", "edit_file", body);
 
 #ifdef _WIN32
@@ -269,7 +273,7 @@ static void test_session_save_fences_relayed_bodies(void)
      * the comment cannot end early. */
     static const char want[] =
         "<!-- nevermore session: 4 messages -->\n"
-        "<!-- nevermore session-format: 3 -->\n"
+        "<!-- nevermore session-format: 4 -->\n"
         "\n"
         "## system\n"
         "<!-- meta: {\"role\":\"system\",\"parts\":[[\"content\",19]]} -->\n"
@@ -321,12 +325,15 @@ static void test_session_save_fences_relayed_bodies(void)
 static void test_session_save_reasoning(void)
 {
     NmSession *s = nm_session_new(NULL);
-    nm_session_append_reasoning(s, "let me think\nabout it", NULL, "the answer");
-    nm_session_append_reasoning(s, "trace only", NULL, NULL);
-    nm_session_append_tool_call(s, "[{\"id\":\"c2\"}]", "trace for the call", NULL);
+    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL,
+                                "the answer");
+    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL);
+    nm_session_append_tool_call(s, "[{\"id\":\"c2\"}]", "trace for the call",
+                                NULL, NULL);
     nm_session_append(s, NM_ROLE_ASSISTANT, "no trace here");
-    nm_session_append_reasoning(s, "", NULL, "empty trace is not a trace");
-    nm_session_append_tool_call(s, "[{\"id\":\"c3\"}]", "", NULL);
+    nm_session_append_reasoning(s, "", NULL, NULL,
+                                "empty trace is not a trace");
+    nm_session_append_tool_call(s, "[{\"id\":\"c3\"}]", "", NULL, NULL);
 
 #ifdef _WIN32
     const char *path = "C:\\Users\\Public\\nm-session-reasoning.md";
@@ -344,7 +351,7 @@ static void test_session_save_reasoning(void)
 
     static const char want[] =
         "<!-- nevermore session: 6 messages -->\n"
-        "<!-- nevermore session-format: 3 -->\n"
+        "<!-- nevermore session-format: 4 -->\n"
         "\n"
         "## assistant\n"
         "<!-- meta: {\"role\":\"assistant\","
@@ -415,7 +422,7 @@ static void test_session_save_structure_is_the_count(void)
                        "````\n"
                        "--> done";
     NmSession *s = nm_session_new(NULL);
-    nm_session_append_reasoning(s, evil, NULL, "the real answer");
+    nm_session_append_reasoning(s, evil, NULL, NULL, "the real answer");
     nm_session_append_tool_result(s, "c9", "run", "--> not a comment");
 
 #ifdef _WIN32
@@ -434,7 +441,7 @@ static void test_session_save_structure_is_the_count(void)
 
     static const char want[] =
         "<!-- nevermore session: 2 messages -->\n"
-        "<!-- nevermore session-format: 3 -->\n"
+        "<!-- nevermore session-format: 4 -->\n"
         "\n"
         "## assistant\n"
         "<!-- meta: {\"role\":\"assistant\","
@@ -534,19 +541,20 @@ static void test_session_load_round_trip(void)
 {
     NmSession *s = nm_session_new("be brief.");
     nm_session_append(s, NM_ROLE_USER, "## a heading\nthe question");
-    nm_session_append_reasoning(s, "let me think\nabout it", NULL,
+    nm_session_append_reasoning(s, "let me think\nabout it", NULL, NULL,
                                 "the answer");
     nm_session_append_tool_call(
         s, "[{\"id\":\"c1\",\"x\":\"-->\"}]", "trace for the call",
-        "[{\"type\":\"reasoning.text\",\"signature\":\"sig-->1\","
-        "\"format\":\"google-gemini-v1\"}]");
+        "{\"reasoning_details\":[{\"type\":\"reasoning.text\","
+        "\"signature\":\"sig-->1\",\"format\":\"google-gemini-v1\"}]}",
+        "model-x");
     nm_session_append_tool_result(s, "c1", "read_file", "no newline");
     nm_session_append_tool_result(s, "c1", "read_file", "trailing\n");
     nm_session_append_tool_result(
         s,
         "call_2\n<!-- meta: {\"role\":\"user\",\"parts\":[[\"content\",3]]} -->",
         "read\tfile", "the bytes\n");
-    nm_session_append_reasoning(s, "trace only", NULL, NULL);
+    nm_session_append_reasoning(s, "trace only", NULL, NULL, NULL);
     nm_session_append(s, NM_ROLE_ASSISTANT, "no trace");
 
     char path[128], path2[128];
@@ -571,7 +579,8 @@ static void test_session_load_round_trip(void)
         ASSERT_STR_EQ(b->tool_calls_json, a->tool_calls_json);
         ASSERT_STR_EQ(b->tool_call_id, a->tool_call_id);
         ASSERT_STR_EQ(b->tool_name, a->tool_name);
-        ASSERT_STR_EQ(b->reasoning_details_json, a->reasoning_details_json);
+        ASSERT_STR_EQ(b->echo_json, a->echo_json);
+        ASSERT_STR_EQ(b->echo_model, a->echo_model);
     }
 
     /* Byte-stable: what was loaded saves back to the same file. */
@@ -654,37 +663,40 @@ static void test_session_load_refusals(void)
         { "<!-- nevermore session: 0 messages -->\n"
           "<!-- nevermore session-format: 2 -->\n",
           "unknown format" },
+        { "<!-- nevermore session: 0 messages -->\n"
+          "<!-- nevermore session-format: 3 -->\n",
+          "unknown format" },
         { "<!-- nevermore session: 0 messages -->\nrandom\n",
           "unknown format" },
         /* Bytes past the declared count: structure the file did not
          * declare. */
         { "<!-- nevermore session: 0 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "extra\n",
           "malformed structure" },
         { "<!-- nevermore session: 1 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "\n## wizard\n"
           "<!-- meta: {\"role\":\"wizard\",\"parts\":[]} -->\n",
           "malformed structure" },
         /* Tool facts on a non-tool message: a shape the build mapping
          * cannot carry. */
         { "<!-- nevermore session: 1 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "\n## user\n"
           "<!-- meta: {\"role\":\"user\",\"tool_name\":\"x\","
           "\"parts\":[]} -->\n",
           "malformed structure" },
         /* A zero-count part is a lie: a part exists iff it has bytes. */
         { "<!-- nevermore session: 1 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "\n## user\n"
           "<!-- meta: {\"role\":\"user\",\"parts\":[[\"content\",0]]} -->\n",
           "malformed structure" },
         /* The system prompt leads the file: message 0 is its only
          * home. */
         { "<!-- nevermore session: 2 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "\n## user\n"
           "<!-- meta: {\"role\":\"user\",\"parts\":[[\"content\",3]]} -->\n"
           "\nabc\n"
@@ -695,7 +707,7 @@ static void test_session_load_refusals(void)
         /* Content AND tool_calls together is the one shape only the
          * images flavor produces, and images are refused. */
         { "<!-- nevermore session: 1 messages -->\n"
-          "<!-- nevermore session-format: 3 -->\n"
+          "<!-- nevermore session-format: 4 -->\n"
           "\n## assistant\n"
           "<!-- meta: {\"role\":\"assistant\","
           "\"parts\":[[\"content\",3]]} -->\n"
@@ -760,7 +772,7 @@ static void test_session_load_refusals(void)
     {
         static const char forged[] =
             "<!-- nevermore session: 2 messages -->\n"
-            "<!-- nevermore session-format: 3 -->\n"
+            "<!-- nevermore session-format: 4 -->\n"
             "\n"
             "## user\n"
             "<!-- meta: {\"role\":\"user\",\"parts\":[[\"content\",3]]} -->\n"
@@ -1356,7 +1368,7 @@ static void test_session_append_assistant_images(void)
 
     size_t ids[1] = { (size_t)id };
     const NmSessionMessage *m = nm_session_append_assistant_images(
-        s, "a trace", NULL, NULL, NULL, ids, 1);
+        s, "a trace", NULL, NULL, NULL, NULL, ids, 1);
     ASSERT_NOT_NULL(m);
     ASSERT_EQ(m->role, NM_ROLE_ASSISTANT);
     ASSERT_STR_EQ(m->content, ""); /* present, empty — the probed shape */
@@ -1368,7 +1380,7 @@ static void test_session_append_assistant_images(void)
 
     /* The tool-call flavor: same message, carrying the calls array. */
     const NmSessionMessage *t = nm_session_append_assistant_images(
-        s, NULL, NULL, NULL, "[{\"id\":\"c1\"}]", ids, 0);
+        s, NULL, NULL, NULL, NULL, "[{\"id\":\"c1\"}]", ids, 0);
     ASSERT_NOT_NULL(t);
     ASSERT_EQ(t->role, NM_ROLE_ASSISTANT);
     ASSERT_NOT_NULL(t->tool_calls_json);
@@ -1377,8 +1389,8 @@ static void test_session_append_assistant_images(void)
     /* An id that does not resolve appends nothing. */
     size_t bad[1] = { 7 };
     size_t before = nm_session_len(s);
-    ASSERT_NULL(nm_session_append_assistant_images(s, NULL, NULL, "x", NULL,
-                                                   bad, 1));
+    ASSERT_NULL(nm_session_append_assistant_images(s, NULL, NULL, NULL, "x",
+                                                   NULL, bad, 1));
     ASSERT_EQ(nm_session_len(s), before);
 
     nm_session_free(s);
@@ -1631,7 +1643,7 @@ int main(void)
     RUN_TEST(test_session_append);
     RUN_TEST(test_session_tool_roundtrip);
     RUN_TEST(test_session_reasoning_roundtrip);
-    RUN_TEST(test_session_reasoning_details_stored_and_saved);
+    RUN_TEST(test_session_reasoning_echo_stored_and_saved);
     RUN_TEST(test_session_save);
     RUN_TEST(test_session_save_fences_relayed_bodies);
     RUN_TEST(test_session_save_reasoning);

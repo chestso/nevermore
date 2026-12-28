@@ -83,15 +83,6 @@ static const struct
       NM_STR(NM_AGENT_DEFAULT_MAX_ROUNDS),
       "max tool rounds one request may spend",
       "whole number >= 1; 0 refused" },
-    /* The two echo knobs default to `all`: the copies ride back unless
-     * the user says otherwise (the provider's own declaration still
-     * fills the default where it has one — see agent.c). */
-    { NM_CFG_KEY_REASONING_ECHO, "NEVERMORE_REASONING_ECHO", "all",
-      "re-send assistant thinking traces to the model",
-      "off|tools|all (on/off spellings still parse)" },
-    { NM_CFG_KEY_SIGNATURE_ECHO, "NEVERMORE_SIGNATURE_ECHO", "all",
-      "re-send signature traces to the model",
-      "off|tools|all (on/off spellings still parse)" },
     { NM_CFG_KEY_TIMEOUT, "NEVERMORE_TIMEOUT_MS",
       NM_STR(NM_AGENT_DEFAULT_TIMEOUT_MS),
       "one whole request's ceiling",
@@ -793,9 +784,7 @@ int nm_config_duration_canon(const char *value, char *out, size_t cap)
 /* Normalize a validated truthy spelling to "on"/"off", so the shadow
  * file, /config's view and the env layer all read the same. The 'o'
  * prefix is ambiguous ("on" and "off" both start with it), so it is
- * disambiguated on the second character — the bug the old bool-valued
- * `reasoning` key sat on (renamed `reasoning_echo` when its value space
- * grew to three modes). */
+ * disambiguated on the second character. */
 static const char *normalize_bool(const char *value)
 {
     if (value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
@@ -886,10 +875,6 @@ int nm_config_valid_family_set(const char *value)
     return nm_config_family_set_canon(value, tmp, sizeof(tmp));
 }
 
-/* ---------------------------------------------------------------- */
-/* The `reasoning_echo` value space                                  */
-/* ---------------------------------------------------------------- */
-
 /* Case-insensitive membership of `value` in a NULL-terminated token
  * list (the vocabulary tables below are read off it). */
 static int token_in(const char *value, const char *const *tokens)
@@ -898,85 +883,6 @@ static int token_in(const char *value, const char *const *tokens)
         if (fam_token_eq(value, strlen(value), tokens[i]))
             return 1;
     return 0;
-}
-
-/* Four modes, with the old bool spellings folded in: `on` means `all`
- * (the pre-granularity behavior), so an existing config / env value
- * keeps meaning what it always meant. `turn` takes the vendors'
- * "interleaved" / "current_turn" words as aliases. */
-static const char *const REASONING_OFF[] = { "off", "no", "false", "0",
-                                             NULL };
-static const char *const REASONING_TOOLS[] = { "tools", "tool", "calls",
-                                               "tool-calls", "tool_calls",
-                                               NULL };
-static const char *const REASONING_ALL[] = { "all", "on", "true", "yes", "1",
-                                             NULL };
-static const char *const REASONING_TURN[] = { "turn", "current",
-                                              "current-turn", "current_turn",
-                                              "interleaved", NULL };
-
-int nm_config_reasoning_echo_canon(const char *value, char *out, size_t cap)
-{
-    if (!value || !*value)
-        return 0;
-    const char *canon = token_in(value, REASONING_OFF)     ? "off"
-                        : token_in(value, REASONING_TOOLS) ? "tools"
-                        : token_in(value, REASONING_ALL)   ? "all"
-                        : token_in(value, REASONING_TURN)  ? "turn"
-                                                           : NULL;
-    if (!canon)
-        return 0;
-    snprintf(out, cap, "%s", canon);
-    return 1;
-}
-
-int nm_config_valid_reasoning_echo(const char *value)
-{
-    char tmp[16];
-    return nm_config_reasoning_echo_canon(value, tmp, sizeof(tmp));
-}
-
-const char *nm_config_reasoning_echo_name(NmReasoningEcho mode)
-{
-    switch (mode) {
-    case NM_REASONING_ECHO_TOOLS:
-        return "tools";
-    case NM_REASONING_ECHO_ALL:
-        return "all";
-    case NM_REASONING_ECHO_TURN:
-        return "turn";
-    case NM_REASONING_ECHO_OFF:
-        break;
-    }
-    return "off";
-}
-
-NmReasoningEcho nm_config_reasoning_echo_mode(const NmConfig *c)
-{
-    const char *v =
-        c ? nm_config_resolve(c, NM_CFG_KEY_REASONING_ECHO, NULL) : NULL;
-    char canon[16];
-    /* Nothing resolved (no store at all): the key's built-in default,
-     * `all` — the same answer the store gives when no layer sets it. */
-    if (!v || !nm_config_reasoning_echo_canon(v, canon, sizeof(canon)))
-        return NM_REASONING_ECHO_ALL;
-    return strcmp(canon, "tools") == 0  ? NM_REASONING_ECHO_TOOLS
-           : strcmp(canon, "turn") == 0 ? NM_REASONING_ECHO_TURN
-           : strcmp(canon, "all") == 0  ? NM_REASONING_ECHO_ALL
-                                        : NM_REASONING_ECHO_OFF;
-}
-
-NmReasoningEcho nm_config_signature_echo_mode(const NmConfig *c)
-{
-    const char *v =
-        c ? nm_config_resolve(c, NM_CFG_KEY_SIGNATURE_ECHO, NULL) : NULL;
-    char canon[16];
-    if (!v || !nm_config_reasoning_echo_canon(v, canon, sizeof(canon)))
-        return NM_REASONING_ECHO_ALL;
-    return strcmp(canon, "tools") == 0  ? NM_REASONING_ECHO_TOOLS
-           : strcmp(canon, "turn") == 0 ? NM_REASONING_ECHO_TURN
-           : strcmp(canon, "all") == 0  ? NM_REASONING_ECHO_ALL
-                                        : NM_REASONING_ECHO_OFF;
 }
 
 /* ---------------------------------------------------------------- */
@@ -1123,12 +1029,6 @@ static int normalize_value(const char *key, const char *raw, char *out,
          * layer reads one spelling (a token-count key is stored
          * verbatim; this one has a fraction to normalize). */
         return nm_config_temperature_canon(raw, out, cap);
-    } else if (strcmp(key, NM_CFG_KEY_REASONING_ECHO) == 0 ||
-               strcmp(key, NM_CFG_KEY_SIGNATURE_ECHO) == 0) {
-        /* The keys whose value space is not a bool: off/tools/all (with
-         * the old bool spellings folded in). Two keys, ONE canon — the
-         * signature echo shares the trace echo's vocabulary. */
-        return nm_config_reasoning_echo_canon(raw, out, cap);
     } else if (strcmp(key, NM_CFG_KEY_TERMINAL_CLIPBOARD) == 0) {
         /* auto / off, case-insensitive; everything else is refused. */
         if (fam_token_eq(raw, strlen(raw), "auto")) {

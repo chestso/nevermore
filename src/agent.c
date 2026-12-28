@@ -106,8 +106,8 @@ struct NmAgent
      * state — never persisted (a durable key would survive exactly
      * the model change that must clear it, and the store's scoped
      * grammar cannot spell per-model keys). Reset in
-     * nm_agent_set_model. NOT frozen like reasoning_echo: the
-     * field rides top-level, outside the cached prefix. */
+     * nm_agent_set_model. The field rides top-level, outside the
+     * cached prefix. */
     char *effort;
     const char *base_url;      /* borrowed; NULL = provider default */
     char *api_key;             /* copied; NULL = none */
@@ -121,16 +121,6 @@ struct NmAgent
     /* Credit fold hook: fired on each completed round and on credit refusal. */
     NmAgentCreditFoldFn on_credit_fold;
     NmAgentWarningFn on_warning;
-    /* The session index of the ACTIVE turn's first message: the real
-     * user message that started it, recorded in nm_agent_start
-     * immediately BEFORE that message is appended — never derived from
-     * roles (mention notes and tool-image fan-outs are user-role
-     * messages that live INSIDE a turn). A message at or
-     * after turn_first is in the active turn; the reasoning echo's
-     * `turn` mode strips every older trace by this line, not by
-     * scanning roles. Between turns the value is stale and never read:
-     * nothing is composed outside a turn's rounds. */
-    size_t turn_first;
     /* The `@` mentions the user pointed at in THIS message, as the text
      * the harness will append right after the user's own (see
      * nm_agent_note_mentions). Consumed by nm_agent_start: one turn's
@@ -162,6 +152,11 @@ struct NmAgent
      * (memory-reuse principle: grown, not reallocated per delta). */
     NmChatStream *stream;
     int round; /* rounds started this turn */
+    /* The model id this round was REQUESTED with, captured in
+     * begin_round before the stream opens: the echo stored on the
+     * round's assistant message belongs to this model, even if /model
+     * switches the agent while the round streams. */
+    char round_model[NM_MODEL_ID_MAX];
     /* The output cap the round's request carried (-1 = none: the
      * provider's own limit applied). Recorded at compose time so a cut
      * names the budget that actually applied, even if /config changed
@@ -173,44 +168,24 @@ struct NmAgent
      * inactivity budget is NOT a field: it is a config value the agent
      * resolves from the store at the point of use (nm_agent_timeout_ms,
      * the store's `timeout` key). (The tool-round cap is the same shape
-     * — nm_agent_max_rounds. The reasoning echo IS a field, by
-     * necessity: the store is read until a request actually carries a
-     * trace, and the mode that was sent is then frozen for the
-     * conversation — reasoning_echo_frozen / reasoning_echo_mode below.) */
+     * — nm_agent_max_rounds.) */
     double last_activity;
-    /* Reasoning echo mode (the store's `reasoning_echo` key until the first
-     * request that carries a trace; the sent mode thereafter). A
-     * prefix that gains or loses a reasoning_content field is a
-     * different prefix, so the mode must not drift mid-conversation —
-     * see nm_agent_reasoning_echo. */
-    int reasoning_echo_frozen;
-    NmReasoningEcho reasoning_echo_mode;
-    /* Signature echo mode — the same latch shape, over the round's
-     * reasoning_details array instead of its trace text. A SEPARATE
-     * latch on purpose: a prefix that gains or loses either field is a
-     * different prefix, and the two knobs must not yank each other (a
-     * user turning the signature echo off must not unfreeze the trace
-     * echo). See nm_agent_signature_echo. */
-    int signature_echo_frozen;
-    NmReasoningEcho signature_echo_mode;
     char *text; /* this round's accumulated answer text */
     size_t text_len;
     size_t text_cap;
-    /* This round's accumulated reasoning text. Kept in the session with
-     * the round's assistant message (display, and the echo-back source
-     * when enabled). Reused across rounds; same growth rule. */
+    /* This round's accumulated reasoning text (display-only: kept in
+     * the session with the round's assistant message and saved, never
+     * echoed from here). Reused across rounds; same growth rule. */
     char *reasoning;
     size_t reasoning_len;
     size_t reasoning_cap;
-    /* This round's accumulated reasoning_details array (the structured
-     * carrier). One reused buffer for the agent's life, truncated at
-     * round_reset; copied into the session at finish_round (the
-     * session's copy is the frozen one). The wire client delivers the
-     * round's whole array at the final callback — one memcpy per
-     * round, never per element. */
-    char *details;
-    size_t details_len;
-    size_t details_cap;
+    /* This round's wire-built echo object (the opaque JSON the client
+     * delivered once at stream completion). One reused buffer for the
+     * agent's life, truncated at round_reset; copied into the session
+     * at finish_round with the round's requested model. */
+    char *echo;
+    size_t echo_len;
+    size_t echo_cap;
     NmToolCall *calls; /* delivered tool calls (owned between rounds) */
     size_t n_calls;
     /* Tool phase (state RUNNING_TOOL): the round's calls are executed one
@@ -419,8 +394,7 @@ static void apply_vision_clause(NmAgent *a)
  * not silently lose its tools. Resolved at the point of use
  * (begin_round), not at construction, because /model switches the
  * model on a live agent without rebuilding it — the same reason the
- * round cap, the echo mode and the context window are lookups, not
- * pushed copies.
+ * round cap and the context window are lookups, not pushed copies.
  * The CACHED read, for the same reason model_vision takes it: this
  * runs inside the first step of a turn, on the UI thread, where the
  * blocking drive would re-pay a dead peer's fetch deadline EVERY
@@ -540,7 +514,7 @@ void nm_agent_free(NmAgent *a)
     free(a->last_error);
     free(a->text); /* reused round buffer; released with the agent */
     free(a->reasoning);
-    free(a->details);
+    free(a->echo);
     for (size_t i = 0; i < a->n_tool_images; i++)
         free(a->tool_images[i].tool);
     free(a->tool_images);
@@ -649,8 +623,8 @@ int nm_agent_context_tier(const NmAgent *a)
 
 /* Append raw bytes to the heap string being built. Returns 0, or -1 on
  * OOM (the string keeps what it had; the buffer is grown geometrically). */
-static int note_append(char **buf, size_t *len, size_t *cap,
-                       const char *bytes, size_t n)
+static int buf_append(char **buf, size_t *len, size_t *cap,
+                      const char *bytes, size_t n)
 {
     if (*len + n + 1 > *cap) {
         size_t nc = *cap ? *cap : 128;
@@ -668,9 +642,9 @@ static int note_append(char **buf, size_t *len, size_t *cap,
     return 0;
 }
 
-static int note_puts(char **buf, size_t *len, size_t *cap, const char *s)
+static int buf_puts(char **buf, size_t *len, size_t *cap, const char *s)
 {
-    return note_append(buf, len, cap, s, s ? strlen(s) : 0);
+    return buf_append(buf, len, cap, s, s ? strlen(s) : 0);
 }
 
 /* One mention as the note spells it: the path, its kind, and a file's
@@ -704,19 +678,19 @@ int nm_agent_note_mentions(NmAgent *a, const NmMentionRef *refs, size_t n)
 
     char *buf = NULL;
     size_t len = 0, cap = 0;
-    if (note_puts(&buf, &len, &cap, "The user referenced: ") != 0)
+    if (buf_puts(&buf, &len, &cap, "The user referenced: ") != 0)
         goto oom;
     for (size_t i = 0; i < n; i++) {
-        if (i > 0 && note_puts(&buf, &len, &cap, ", ") != 0)
+        if (i > 0 && buf_puts(&buf, &len, &cap, ", ") != 0)
             goto oom;
         char line[512];
         int ln = mention_phrase(&refs[i], line, sizeof(line));
-        if (ln < 0 || note_append(&buf, &len, &cap, line, (size_t)ln) != 0)
+        if (ln < 0 || buf_append(&buf, &len, &cap, line, (size_t)ln) != 0)
             goto oom;
     }
-    if (note_puts(&buf, &len, &cap,
-                  ". Use read_file (or the list tools) to read what you "
-                  "need.") != 0)
+    if (buf_puts(&buf, &len, &cap,
+                 ". Use read_file (or the list tools) to read what you "
+                 "need.") != 0)
         goto oom;
     a->mentions_note = buf; /* ownership moves */
     return 0;
@@ -1168,64 +1142,6 @@ int nm_agent_wait_ms(const NmAgent *a)
     return best;
 }
 
-/* The echo mode in force. It is the store's `reasoning_echo` key,
- * resolved at the point of use (`all` by default: the copies ride back
- * unless the user says otherwise; the trace is received and displayed
- * either way); from the first request that actually carried a trace it
- * is the mode frozen at that moment, whatever the store says now. See
- * agent.h for why the freeze is not optional (a prefix that gains or
- * loses the field is a different prefix: prompt cache + the replay
- * check the echo answers) and docs/OPENCODE-API.md §3 for the observed
- * failure behind `tools`.
- *
- * There is no provider layer: the knobs are the whole control, and a
- * provider's wire is served by the widest mode the copy can take (the
- * strict echo-back means a model that never sends `reasoning_details`
- * never receives the field, whatever the mode says). */
-NmReasoningEcho nm_agent_reasoning_echo_next(const NmAgent *a)
-{
-    (void)a;
-    NmConfig *c = nm_config_store();
-    return c ? nm_config_reasoning_echo_mode(c) : NM_REASONING_ECHO_ALL;
-}
-
-NmReasoningEcho nm_agent_reasoning_echo(const NmAgent *a)
-{
-    if (a && a->reasoning_echo_frozen)
-        return a->reasoning_echo_mode;
-    return nm_agent_reasoning_echo_next(a);
-}
-
-int nm_agent_reasoning_echo_frozen(const NmAgent *a)
-{
-    return a ? a->reasoning_echo_frozen : 0;
-}
-
-/* The signature echo mode in force. Same shape as its trace twin: the
- * store's `signature_echo` key, resolved at the point of use (`all` by
- * default), no provider layer. Resolution is at the point of use until
- * a request actually carries the field, which freezes the mode for the
- * conversation (a prefix that gains or loses it is a different prefix).
- * See agent.h for the full contract. */
-NmReasoningEcho nm_agent_signature_echo_next(const NmAgent *a)
-{
-    (void)a;
-    NmConfig *c = nm_config_store();
-    return c ? nm_config_signature_echo_mode(c) : NM_REASONING_ECHO_ALL;
-}
-
-NmReasoningEcho nm_agent_signature_echo(const NmAgent *a)
-{
-    if (a && a->signature_echo_frozen)
-        return a->signature_echo_mode;
-    return nm_agent_signature_echo_next(a);
-}
-
-int nm_agent_signature_echo_frozen(const NmAgent *a)
-{
-    return a ? a->signature_echo_frozen : 0;
-}
-
 NmAgentState nm_agent_state(const NmAgent *a)
 {
     return a ? a->state : NM_AGENT_IDLE;
@@ -1311,64 +1227,33 @@ static void round_on_delta(NmStreamChannel channel, const char *delta_text,
     }
 
     if (delta_text && *delta_text) {
-        if (channel == NM_STREAM_REASONING_DETAILS) {
-            /* Copy the round's assembled array into the reused buffer
-             * (the client's copy dies with its stream). Not forwarded to
-             * the UI: an encrypted carrier is not the model's speech —
-             * the trace text is, and it already rides NM_STREAM_REASONING.
-             * The wire dump is the human's window on this. */
-            size_t dlen = strlen(delta_text);
-            if (a->details_len + dlen + 1 > a->details_cap) {
-                size_t ncap = a->details_cap ? a->details_cap : 256;
-                while (ncap < a->details_len + dlen + 1)
-                    ncap *= 2;
-                char *nb = realloc(a->details, ncap);
-                if (!nb)
-                    return; /* OOM: drop rather than die */
-                a->details = nb;
-                a->details_cap = ncap;
-            }
-            memcpy(a->details, delta_text, dlen);
-            a->details_len = dlen;
-            a->details[dlen] = '\0';
+        size_t dlen = strlen(delta_text);
+        if (channel == NM_STREAM_REASONING_ECHO) {
+            /* Copy the round's wire-built echo object into the reused
+             * buffer (the client's copy dies with its stream). Not
+             * forwarded to the UI: an encrypted carrier is not the
+             * model's speech — the trace text is, and it already rides
+             * NM_STREAM_REASONING. The wire dump is the human's window
+             * on the echo bytes. */
+            if (buf_append(&a->echo, &a->echo_len, &a->echo_cap, delta_text,
+                           dlen) != 0)
+                return; /* OOM: drop rather than die */
             return;
         }
         if (channel == NM_STREAM_REASONING) {
-            /* Keep it with the round's assistant message (display now,
-             * echo-back later if enabled); forward for display. */
-            size_t dlen = strlen(delta_text);
-            if (a->reasoning_len + dlen + 1 > a->reasoning_cap) {
-                size_t ncap = a->reasoning_cap ? a->reasoning_cap : 256;
-                while (ncap < a->reasoning_len + dlen + 1)
-                    ncap *= 2;
-                char *nb = realloc(a->reasoning, ncap);
-                if (!nb)
-                    return; /* OOM: drop rather than die */
-                a->reasoning = nb;
-                a->reasoning_cap = ncap;
-            }
-            memcpy(a->reasoning + a->reasoning_len, delta_text, dlen);
-            a->reasoning_len += dlen;
-            a->reasoning[a->reasoning_len] = '\0';
+            /* Keep it with the round's assistant message (display);
+             * forward for display. */
+            if (buf_append(&a->reasoning, &a->reasoning_len,
+                           &a->reasoning_cap, delta_text, dlen) != 0)
+                return; /* OOM: drop rather than die */
             if (a->on_delta)
                 a->on_delta(NM_STREAM_REASONING, delta_text, NULL, 0,
                             a->userdata);
             return;
         }
-        size_t dlen = strlen(delta_text);
-        if (a->text_len + dlen + 1 > a->text_cap) {
-            size_t ncap = a->text_cap ? a->text_cap : 256;
-            while (ncap < a->text_len + dlen + 1)
-                ncap *= 2;
-            char *nb = realloc(a->text, ncap);
-            if (!nb)
-                return; /* OOM: drop the delta rather than die */
-            a->text = nb;
-            a->text_cap = ncap;
-        }
-        memcpy(a->text + a->text_len, delta_text, dlen);
-        a->text_len += dlen;
-        a->text[a->text_len] = '\0';
+        if (buf_append(&a->text, &a->text_len, &a->text_cap, delta_text,
+                       dlen) != 0)
+            return; /* OOM: drop the delta rather than die */
         if (a->on_delta)
             a->on_delta(NM_STREAM_CONTENT, delta_text, NULL, 0, a->userdata);
     }
@@ -1489,12 +1374,10 @@ const NmSession *nm_agent_session(const NmAgent *a)
  * cold-prefix argument.
  *
  * What the swap resets: everything a fresh agent starts empty — the
- * usage ledger (the loaded chat's rounds are not this process's bill),
- * the last error, and the echo latches (the store's live value answers
- * the next request, as it would for a fresh chat). turn_first is
- * stale-by-design between turns and stays. The file ledger is process
- * memory, not session bytes: untouched, so a re-read after a load bills
- * once — the same honest duplicate a long chat already produces. */
+ * usage ledger (the loaded chat's rounds are not this process's bill)
+ * and the last error. The file ledger is process memory, not session
+ * bytes: untouched, so a re-read after a load bills once — the same
+ * honest duplicate a long chat already produces. */
 int nm_agent_adopt_session(NmAgent *a, NmSession *s)
 {
     if (!a || !s)
@@ -1530,8 +1413,6 @@ int nm_agent_adopt_session(NmAgent *a, NmSession *s)
     a->sess_write_seen = 0;
     memset(&a->round_meta, 0, sizeof(a->round_meta));
     memset(a->prev_served_provider, 0, sizeof(a->prev_served_provider));
-    a->reasoning_echo_frozen = 0;
-    a->signature_echo_frozen = 0;
     free(a->last_error);
     a->last_error = NULL;
     /* One agent == one conversation: the routing id follows the
@@ -1565,13 +1446,12 @@ static void round_reset(NmAgent *a)
     a->reasoning_len = 0;
     if (a->reasoning)
         a->reasoning[0] = '\0';
-    /* The round's reasoning_details array dies with the round — a VOID
-     * round's partial accumulation included (the retry starts empty:
-     * the signature is not the answer, and a stale one must never ride
-     * the retry). */
-    a->details_len = 0;
-    if (a->details)
-        a->details[0] = '\0';
+    /* The round's echo object dies with the round — a VOID round's
+     * partial accumulation included (the retry starts empty: a stale
+     * echo must never ride the retry). */
+    a->echo_len = 0;
+    if (a->echo)
+        a->echo[0] = '\0';
     nm_tool_calls_free(a->calls, a->n_calls);
     a->calls = NULL;
     a->n_calls = 0;
@@ -1655,123 +1535,6 @@ static void chat_failure(NmAgent *a, const NmChatResult *r, char *out,
 
 /* Open the next round's stream from the session.
  * Returns 0 on success. */
-/* The echo mode's compose rule, in two pure functions — the four-row
- * table (docs: docs/CONFIGURATION.md's Reasoning echo) in one unit-testable
- * place.
- * Both take the mode, whether the message carries tool_calls and
- * whether the message is in the active turn (i >= turn_first), and
- * return what the wire gets: NULL leaves the field off, "" is the
- * presence placeholder a replay check reads. "Active turn" = every
- * message from the turn's real user message on; "older" = before it.
- *
- * The modes are not ordered: nothing in either function may compare
- * them with <. `turn` is not a subset or superset of `tools` (it drops
- * older tool-call traces `tools` keeps, and adds active-turn answers
- * `tools` omits); `all` is a superset of both. */
-/* The trace (the session's `reasoning_content` text, NULL when the
- * round streamed none). A message echoes its trace only when it has
- * one: a trace-less tool-call round's presence placeholder is an
- * endpoint quirk (NmOpenaiEndpoint.tool_reasoning_placeholder), not the
- * agent's to invent. `turn`'s one strip is an older turn: the field is
- * dropped, the bytes with it. A plain answer echoes its trace only
- * under turn/all, only when it has one. */
-static const char *echo_trace(NmReasoningEcho mode, int calls, int in_turn,
-                              const char *trace)
-{
-    if (mode == NM_REASONING_ECHO_OFF)
-        return NULL;
-    if (calls) {
-        if (mode == NM_REASONING_ECHO_TURN && !in_turn)
-            return NULL; /* the strip */
-        return (trace && *trace) ? trace : NULL;
-    }
-    /* A plain answer echoes its trace only when the mode keeps
-     * answers AND the message is in the active turn: `all` keeps
-     * every answer, `turn` only the active one, `tools` and `off`
-     * keep none. */
-    if (mode == NM_REASONING_ECHO_ALL ||
-        (mode == NM_REASONING_ECHO_TURN && in_turn))
-        return (trace && *trace) ? trace : NULL;
-    return NULL;
-}
-
-/* A plain reasoning-text fragment: the array element is only the trace
- * text wrapped for transport — type reasoning.text, no signature, no
- * opaque data payload, and no special format. DeepSeek via Fireworks
- * sends exactly this per chunk: {"type":"reasoning.text","text":"…",
- * "format":"unknown","index":0}. */
-static int details_element_is_plain_text(const NmJson *el)
-{
-    if (nm_json_type(el) != NM_JSON_OBJECT)
-        return 0;
-    const char *type = nm_json_str(nm_json_get(el, "type"));
-    if (!type || strcmp(type, "reasoning.text") != 0)
-        return 0;
-    if (nm_json_get(el, "signature") || nm_json_get(el, "data"))
-        return 0;
-    const char *format = nm_json_str(nm_json_get(el, "format"));
-    if (format && *format && strcmp(format, "unknown") != 0)
-        return 0;
-    return 1;
-}
-
-/* 1 when a round's reasoning_details array carries a structured carrier
- * the model needs back — any element that is not just a signature-less
- * reasoning.text fragment (a thought signature, an encrypted blob, a
- * summary, a non-"unknown" format). Plain-text wrappers are kept in the
- * session but never echoed: the model has no use for them, and replaying
- * them on older assistant messages trips an upstream token-boundary
- * newline artifact (DeepSeek/Fireworks, 2026-12-21). An unparseable
- * array keeps the old behavior (the wire client omits it anyway); an
- * empty array carries nothing and is not sent. */
-static int details_has_carrier(const char *details_json)
-{
-    const char *err = NULL;
-    NmJson *arr = nm_json_parse(details_json, strlen(details_json), &err);
-    if (!arr)
-        return 1;
-    int carrier = 1;
-    if (nm_json_type(arr) == NM_JSON_ARRAY) {
-        carrier = 0;
-        size_t n = nm_json_len(arr);
-        for (size_t i = 0; i < n; i++) {
-            if (!details_element_is_plain_text(nm_json_at(arr, i))) {
-                carrier = 1;
-                break;
-            }
-        }
-    }
-    nm_json_free(arr);
-    return carrier;
-}
-
-/* The reasoning_details array, with STRICT echo-back: only a message
- * whose round actually delivered an array ever carries one — the knob
- * never fabricates the field, so no mode produces a placeholder here.
- * And only an array that carries something beyond plain text fragments
- * rides (details_has_carrier): a pure text wrapper has nothing the model
- * needs back. Otherwise the same table: an older message loses its
- * array under `turn`, `tools` keeps it on tool-call messages only,
- * `all` keeps every carrier array there is. */
-static const char *echo_details(NmReasoningEcho mode, int calls, int in_turn,
-                                const char *details_json)
-{
-    if (mode == NM_REASONING_ECHO_OFF)
-        return NULL;
-    if (!details_json || !*details_json)
-        return NULL; /* strict echo-back: never a placeholder */
-    if (calls) {
-        if (mode == NM_REASONING_ECHO_TURN && !in_turn)
-            return NULL;
-    } else if (!(mode == NM_REASONING_ECHO_ALL ||
-                 (mode == NM_REASONING_ECHO_TURN && in_turn))) {
-        return NULL;
-    }
-    if (!details_has_carrier(details_json))
-        return NULL;
-    return details_json;
-}
-
 static int begin_round(NmAgent *a)
 {
     int cap = nm_agent_max_rounds(a);
@@ -1792,6 +1555,11 @@ static int begin_round(NmAgent *a)
     a->clause_pending = 0;
 
     round_reset(a);
+    /* The model this round is REQUESTED with: captured before the
+     * stream opens so the round's echo is bound to it even if /model
+     * switches the agent while the round streams. */
+    snprintf(a->round_model, sizeof(a->round_model), "%s",
+             a->model ? a->model : "");
     /* A model whose catalog positively does not claim tools gets no
      * toolset — and no tool_choice: OpenRouter 404s the whole request
      * otherwise ("no endpoints found that support tool use"), which is
@@ -1859,18 +1627,6 @@ static int begin_round(NmAgent *a)
         }
     }
     size_t pi = 0;
-    /* The echo mode this request will use — the store's value, or the
-     * mode frozen by an earlier request (nm_agent_reasoning_echo). Each
-     * message attaches its trace only when the mode says so; whether
-     * any actually did is what freezes the mode below. */
-    NmReasoningEcho echo = nm_agent_reasoning_echo(a);
-    int echoed = 0;
-    /* The signature echo mode this request will use, and whether any
-     * message actually carried a reasoning_details field (the freeze's
-     * trigger). A separate mode and a separate latch from the trace
-     * echo above — one knob must never reshape the other's prefix. */
-    NmReasoningEcho sig = nm_agent_signature_echo(a);
-    int sig_echoed = 0;
     /* The DERIVED contents: a per-request array of owned strings, one
      * slot per message. A slot is non-NULL only for a message whose
      * content this request DERIVED (an assistant message whose images
@@ -1897,6 +1653,7 @@ static int begin_round(NmAgent *a)
         msgs[i].content = sm->content;
         msgs[i].tool_calls_json = sm->tool_calls_json;
         msgs[i].tool_call_id = sm->tool_call_id;
+        msgs[i].echo_json = NULL;
         /* The user turn's images: the composer turns a non-empty list
          * into a content-parts array, so the message's shape (string vs
          * array) follows from what the session froze at append — never
@@ -2030,34 +1787,14 @@ static int begin_round(NmAgent *a)
                 msgs[i].content = joined;
             }
         }
-        /* Reasoning echo-back: the session keeps every trace for
-         * display either way — the mode decides which ones ride back.
-         * The compose rule lives in echo_trace / echo_details above:
-         * one table, one place, driven by the message's tool_calls and
-         * by the turn boundary (i >= turn_first — the real user
-         * message that started the active turn, not a role scan). */
-        int carries_calls = sm->tool_calls_json && *sm->tool_calls_json;
-        int in_turn = i >= a->turn_first;
-        const char *trace =
-            echo_trace(echo, carries_calls, in_turn, sm->reasoning);
-        msgs[i].reasoning = trace;
-        if (trace)
-            echoed = 1;
-
-        /* Signature echo-back: the round's reasoning_details array
-         * rides back as a message-level field, gated by the
-         * signature_echo mode — the SAME shape as the trace echo, a
-         * separate latch (a prefix that gains or loses either field
-         * is a different prefix; the two knobs must not yank each
-         * other). STRICT ECHO-BACK (echo_details above): only a
-         * message whose round actually delivered an array ever
-         * carries one — the knob cannot fabricate the field, so a
-         * model that never speaks reasoning_details never sees it. */
-        const char *details = echo_details(sig, carries_calls, in_turn,
-                                           sm->reasoning_details_json);
-        msgs[i].reasoning_details_json = details;
-        if (details)
-            sig_echoed = 1;
+        /* THE RULE: send each message's reasoning back only to the
+         * model that produced it, unchanged and in the field it
+         * arrived in. The echo object and the requested model were
+         * frozen at the round's append; here the current model
+         * decides whether the message's echo rides at all. */
+        if (sm->echo_json && sm->echo_model && a->model &&
+            strcmp(sm->echo_model, a->model) == 0)
+            msgs[i].echo_json = sm->echo_json;
     }
 
     /* The sampling knobs are store keys resolved at the point of use
@@ -2115,23 +1852,6 @@ static int begin_round(NmAgent *a)
         return -1;
     }
     a->round++;
-    /* A request that carried a trace is on its way: freeze the mode for
-     * the rest of the conversation. A prefix that gains or loses a
-     * reasoning_content field is a different prefix, so what a later
-     * key change would really do is throw the provider's cached prefix
-     * away and re-open the replay check this echo answers; the change
-     * belongs to the next chat. (A composition whose send never got
-     * accepted above froze nothing — nothing rode the wire.) */
-    if (echoed && !a->reasoning_echo_frozen) {
-        a->reasoning_echo_frozen = 1;
-        a->reasoning_echo_mode = echo;
-    }
-    /* Same for the signature echo: its OWN latch, so the two knobs
-     * freeze independently. */
-    if (sig_echoed && !a->signature_echo_frozen) {
-        a->signature_echo_frozen = 1;
-        a->signature_echo_mode = sig;
-    }
     /* Arm the inactivity deadline at the moment the stream opens: an
      * accepted connection that never sends a delta must still time out
      * even though nothing is readable. */
@@ -2408,25 +2128,23 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
     }
 
     /* Record what the model said, with the round's reasoning trace
-     * kept alongside it. The trace is display/history material: the
-     * wire sees it again only when the echo mode says so
-     * (nm_agent_reasoning_echo / the store's `reasoning_echo` key).
-     * The round's reasoning_details array rides the same message, and
-     * the wire sees THAT only when the signature echo says so. */
-    const char *round_details = (a->details_len > 1) ? a->details : NULL;
+     * (display/save only) and its wire-built echo object + requested
+     * model alongside it. The echo travels with the message; the
+     * compose rule decides which messages echo it back. */
+    const char *round_echo = (a->echo && *a->echo) ? a->echo : NULL;
     if (a->n_calls == 0) {
         if (a->n_round_images > 0)
-            /* The round generated images: content (possibly ""), trace
-             * and image ids are ONE append. */
+            /* The round generated images: content (possibly ""), trace,
+             * echo and image ids are ONE append. */
             nm_session_append_assistant_images(
-                a->session, a->reasoning, round_details, a->text, NULL,
-                a->round_images, a->n_round_images);
+                a->session, a->reasoning, round_echo, a->round_model,
+                a->text, NULL, a->round_images, a->n_round_images);
         else if (a->text && *a->text)
-            nm_session_append_reasoning(a->session, a->reasoning,
-                                        round_details, a->text);
+            nm_session_append_reasoning(a->session, a->reasoning, round_echo,
+                                        a->round_model, a->text);
         else if (a->reasoning && *a->reasoning)
-            nm_session_append_reasoning(a->session, a->reasoning,
-                                        round_details, NULL);
+            nm_session_append_reasoning(a->session, a->reasoning, round_echo,
+                                        a->round_model, NULL);
         /* Plain answer: turn complete. */
         set_state(a, NM_AGENT_DONE);
         return 1;
@@ -2447,11 +2165,12 @@ static int finish_round(NmAgent *a, const NmChatResult *r)
          * and if an upstream rejects the shape the next round errors
          * loudly (never a silent strip). */
         nm_session_append_assistant_images(a->session, a->reasoning,
-                                           round_details, NULL, calls_json,
-                                           a->round_images, a->n_round_images);
+                                           round_echo, a->round_model, NULL,
+                                           calls_json, a->round_images,
+                                           a->n_round_images);
     else
         nm_session_append_tool_call(a->session, calls_json, a->reasoning,
-                                    round_details);
+                                    round_echo, a->round_model);
     free(calls_json);
 
     set_state(a, NM_AGENT_RUNNING_TOOL);
@@ -2748,10 +2467,6 @@ int nm_agent_start(NmAgent *a, const char *user_input,
      * store; the bytes stay there for the rest of the conversation). The
      * session builds the deterministic text part when the input is empty
      * but images are pending — the wire shape is frozen either way. */
-    /* The turn boundary is the REAL user message, recorded before it
-     * rides the session — in both branches, so one site for the
-     * nm_agent_turn and TUI paths alike. */
-    a->turn_first = nm_session_len(a->session);
     if (n_images > 0) {
         if (!nm_session_append_user_images(a->session, user_input, image_ids,
                                            n_images)) {

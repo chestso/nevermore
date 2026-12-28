@@ -199,15 +199,22 @@ context. The round right after a void one answered normally in five
 of the eight — but that is a measurement, not a licence to re-ask: the
 turn ends, and the human decides what comes next.
 
-## 3.2 The thought signature — the structured reasoning carrier (live, 2026-10-27)
+## 3.2 The thought signature — the structured reasoning carrier (live, 2026-10-27; form probe 2026-12-28)
 
 `reasoning_details[]` is NOT a second copy of the reasoning text.
 Each element is a carrier of its own:
 
 - Gemini: `{"type":"reasoning.text","signature":…,"format":"google-gemini-v1"}`
+  — re-probed 2026-12-28: Gemini 3.8-flash, 3.5-flash-lite and 4-neon often
+  send `{"type":"reasoning.encrypted","data":…,"format":"google-gemini-v1"}`
+  instead, sometimes beside a `reasoning.text` summary element with the
+  same format (which also appears on the stream's `reasoning` field).
 - OpenAI's own shape: `{"type":"reasoning.encrypted","data":…}` — the
   encrypted element now also carries `format: "openai-responses-v1"`,
-  an `id` (`rs_…`) and an `index` (re-probed 2026-12-05)
+  an `id` (`rs_…`) and an `index` (re-probed 2026-12-05); gpt-5.5 and
+  gpt-5.4-mini sometimes prefix it with `reasoning.summary` elements
+  (`format: openai-responses-v1`) that mirror the stream's `reasoning`
+  summary text; gpt-5.6-luna sends the encrypted element alone.
 
 The elements ACCUMULATE across the round — one per chunk, in stream
 order (a reasoning-text element per reasoning delta, then the
@@ -233,39 +240,28 @@ KEPT, and can be REPLAYED.
 
 - _Receive_: the shared client accumulates `delta.reasoning_details[]`
   on a per-round reused buffer — elements in arrival order, the array's
-  presence as the trigger, non-object elements skipped — and delivers
-  the assembled array ONCE at stream completion, on
-  `NM_STREAM_REASONING_DETAILS`, the same whole-object delivery the
-  assembled tool calls use. Zero allocation per SSE event.
-- _Keep_: the array is stored on the round's assistant message in the
-  session (`reasoning_details_json`), frozen once written like
-  `tool_calls_json`, and saved on its own `<!-- reasoning_details: … -->`
-  comment line — the sibling of `tool_calls`, with the same escaping;
-  the file format does not change.
+  presence as the trigger, non-object elements skipped — and at stream
+  completion builds ONE echo object, delivered once on
+  `NM_STREAM_REASONING_ECHO`. Zero allocation per SSE event.
+- _Keep_: the echo object and the model the round was requested with
+  are stored on the round's assistant message in the session
+  (`echo_json`, `echo_model`), frozen once written like
+  `tool_calls_json`, and saved on one
+  `<!-- reasoning_echo: … -->` comment line (format 4).
 - _Display_: nothing. The signature is an opaque encrypted carrier, not
   the model's speech: the reasoning TRACE stays the only reasoning thing
   the transcript shows, and the wire dump
   (`NEVERMORE_DEBUG_WIRE=1`) is the human's window on the signature.
-- _Replay_: the `signature_echo` knob (`off` / `tools` / `all`, the same
-  value space as `reasoning_echo`, frozen once a request has carried the
-  field) decides which replayed assistant messages carry their round's
-  array as a message-level `reasoning_details` field. The default is
-  `all` — the copies ride back unless a layer says otherwise — because
-  the signature rule above is a wire requirement of the models this
-  provider serves: a requirement should ride the wire rather than the
-  user having to know it. The store's `signature_echo` key is the only
-  control: an explicit `off` (or `tools`) at any layer wins.
-  STRICT ECHO-BACK: the field is emitted only from an array the model
-  itself sent in this conversation — never synthesized, never an empty
-  placeholder — so a model that never speaks `reasoning_details` never
-  receives the field, whatever the knob says. The knob decides the
-  request only; receipt and the session are unaffected.
+- _Replay_: the one rule — each message's reasoning returns only to the
+  model that produced it, unchanged and in the field it arrived in. A
+  carrier round echoes `{"reasoning_details":[…]}` alone; a trace-only
+  round echoes `reasoning_content` or `reasoning` under the key it
+  arrived in. No config key, mode or latch exists.
 
-The `reasoning_echo` that sends the TEXT is not a substitute and never
-was: it is a different field (`reasoning_content`), which Google does
-not read for this purpose. The two carriers are two knobs on purpose,
-with two freeze latches, because a prefix that gains or loses either
-field is a different prefix.
+The form choice is one per message: a message whose round delivered a
+carrier array rides that array ONLY — never both fields; the form probe
+above found the trace adds nothing where the carrier is what the model
+reads.
 
 **Not every `reasoning_details` array is a signature.** Some routes
 wrap the trace itself: DeepSeek via Fireworks (`deepseek/deepseek-v4.1-flash-1214`,
@@ -280,6 +276,32 @@ echoes an array only when it carries a real carrier — any element that
 is not a plain, signature-less `reasoning.text` fragment (a signature,
 an encrypted or summary element, a non-`unknown` format). Plain text
 wrappers stay in the session and off the wire.
+
+**Which form benefits — recall probe (2026-12-28).** A two-turn memory test:
+turn 1 notes a random 16-character token as `MARKER=<token>` only in its
+reasoning and replies `READY`; turn 2 asks for the token under each echo form
+(`reasoning_content`, `reasoning`, `reasoning_details`, both, none), two
+different question phrasings per form. On the carrier routes
+`reasoning_details` alone restores the token: Gemini 3.8-flash (plain-answer
+and tool-call probes) and OpenAI gpt-5.6-luna (tool-call probe) returned the
+same stored token in both phrasings with the array (and with array + trace),
+and a different guess or a refusal with none/trace only. OpenAI gpt-5.5 did
+not restore the token under any form in this probe;
+neither did Claude haiku-4.5 routed to Anthropic via OpenRouter (its
+`reasoning_details` array carries `reasoning.text` fragments plus a signature
+element) — no observed benefit for the trace there either. On trace-only
+routes the `reasoning_content` echo is the form that restores it: Kimi
+k3.2-flash and MiniMax m4 on OpenRouter returned the stored token with
+`reasoning_content`/`reasoning`, and on OpenCode Go the same held for
+kimi-k3.2-flash, minimax-m4 and glm-5.3 (with `reasoning_content`, not
+`reasoning`, on the latter two). DeepSeek v4.1-flash (Fireworks) and v4-pro
+(DeepInfra) guessed under every form. OpenRouter's own guidance selects the
+same way: `reasoning_details` for models that return special reasoning types
+(encrypted or summarized), `reasoning` (alias `reasoning_content`) for
+models that return raw reasoning strings. nevermore therefore echoes ONE
+form per message: the carrier array when the round delivered a carrier, else
+the trace text; and a model that never streamed a trace gets no empty
+`reasoning_content` placeholder.
 
 **What we have and have not observed**: nevermore's traffic has never
 been answered with a `missing thought_signature` — 105 of that dump's
@@ -301,13 +323,12 @@ turn failure with no recovery path, so on the models that mint one, the
 cheap, cacheable cost of replaying it is the right side of the bet —
 independent of whether it also reduces malformed calls. On every model
 that sends no `reasoning_details` the echo is inert by construction
-(strict echo-back), so the default costs them nothing.
+(strict echo-back).
 
 Its protocol: the same long tool session (a read-every-file task driven
-past ~84k prompt tokens, the §3.1 failure regime), run with
-`NEVERMORE_SIGNATURE_ECHO=off` and `=tools`, interleaved, same build,
-same task text, one environment variable apart, the wire dump as the
-instrument. The primary endpoint is void rounds per 100 requests, with
+past ~84k prompt tokens, the §3.1 failure regime), run with the echo on
+and off, interleaved, same build, same task text, the old
+`signature_echo` knob apart, the wire dump as the instrument. The primary endpoint is void rounds per 100 requests, with
 the ≥84k stratum reported beside it and the upstream histogram named
 per arm (routing is a weighted share, §7.4).
 
@@ -409,8 +430,9 @@ Dec 2026 — auto-beta included).
 - **`reasoning_details` rides image rounds** (both providers):
   `{"type":"reasoning.text","signature":...,"format":"google-gemini-v1"}`
   (Gemini) / `{"type":"reasoning.encrypted","data":...}` (OpenAI).
-  Captured with the round and replayed per `signature_echo` (§3.2): the
-  image round's assistant message keeps its array like any other.
+  Captured with the round and replayed by the automatic echo rule
+  (§3.2): the image round's assistant message keeps its array like any
+  other.
 - Keep-alives are the usual `: OPENROUTER PROCESSING` comments
   (gpt-image emits dozens while generating — the minutes-long gap
   before the image event; the stream-inactivity deadline must be
@@ -857,10 +879,9 @@ conclusion did not move. It is vocabulary, never a target.
   `data_collection`, `zdr`, `require_parameters`, `sort`) still do not
   ride.
   MESSAGE-level reasoning fields are not provider fields and are no
-  exception: `reasoning_content` and `reasoning_details` ride the
-  assistant message shape itself (the OpenAI-compatible wire's own),
-  and the composer emits both — the trace text per `reasoning_echo`,
-  the structured array per `signature_echo` (§3.2).
+  exception: `reasoning_content`/`reasoning` and `reasoning_details`
+  ride the assistant message shape itself (the OpenAI-compatible wire's
+  own), and the composer splices the round's one echo object (§3.2).
 - **The routing mode rides the MODEL ID** (`routing.openrouter` =
   `balanced` / `nitro` / `floor` / `exacto`): `balanced` is the plain
   catalog id (OpenRouter's own routing, §7.4), the others append the

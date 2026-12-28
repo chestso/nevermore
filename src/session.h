@@ -116,24 +116,19 @@ typedef struct NmSessionMessage
      * ever sees, and it happens once per image. */
     size_t *images;
     size_t n_images;
-    /* NM_ROLE_ASSISTANT: the round's reasoning trace. Kept for
-     * display; re-sent as reasoning_content only when the agent's echo
-     * mode says so (`tools` on every tool-call message, `all` on those
-     * plus every assistant message with a trace — nm_agent_reasoning_echo
-     * / the store's `reasoning_echo` key). What the echo is for:
-     * DeepSeek's thinking-mode replay check, observed on opencode:go
-     * (docs/OPENCODE-API.md §3). NULL/"" when the round streamed
-     * none — a tool-call round then rides back an empty
-     * `reasoning_content` anyway, because the check tests the field's
-     * presence, not its content. */
+    /* NM_ROLE_ASSISTANT: the round's reasoning trace. Display-only
+     * now: what goes back on the wire is `echo_json` below. NULL/"" when
+     * the round streamed none. */
     char *reasoning;
-    /* NM_ROLE_ASSISTANT: the round's reasoning_details array — the
-     * structured reasoning carrier (thought signature / encrypted
-     * blob), pre-serialized wire JSON frozen once at append and never
-     * re-derived (the prefix cache keys on the replayed bytes).
-     * NULL when the round carried none. Replay is decided by the
-     * agent's signature_echo mode, not by this field's presence. */
-    char *reasoning_details_json;
+    /* NM_ROLE_ASSISTANT: the reasoning echo built at the wire (see
+     * provider.h's NmMessage.echo_json) — one opaque object holding the
+     * message-level members to send back, frozen at append. Replayed
+     * only when `echo_model` equals the current model (the one rule,
+     * agent.c). NULL when the round streamed no reasoning. */
+    char *echo_json;
+    /* The model the round was REQUESTED with (captured in begin_round),
+     * compared against the current model at compose time. */
+    char *echo_model;
 } NmSessionMessage;
 
 NmSession *nm_session_new(const char *system_prompt);
@@ -154,18 +149,17 @@ int nm_session_set_system(NmSession *s, const char *prompt);
 const NmSessionMessage *nm_session_append(NmSession *s, NmRole role,
                                           const char *content);
 /* Append an assistant message carrying a reasoning trace (content
- * may be NULL for a tool-call-only turn) and, when the round carried
- * one, its reasoning_details array (pre-serialized JSON, echoed back
- * per the agent's signature_echo mode). */
+ * may be NULL for a tool-call-only turn) and, when the round streamed
+ * reasoning, the wire-built echo object and the model the round was
+ * requested with. */
 const NmSessionMessage *nm_session_append_reasoning(
-    NmSession *s, const char *reasoning, const char *reasoning_details_json,
-    const char *content);
+    NmSession *s, const char *reasoning, const char *echo_json,
+    const char *echo_model, const char *content);
 /* Append an assistant message carrying a tool_calls array, with the
- * round's reasoning echoed back (reasoning may be NULL/"") and its
- * reasoning_details array, when it had one. */
+ * round's reasoning trace, wire-built echo object and requested model. */
 const NmSessionMessage *nm_session_append_tool_call(
     NmSession *s, const char *tool_calls_json, const char *reasoning,
-    const char *reasoning_details_json);
+    const char *echo_json, const char *echo_model);
 const NmSessionMessage *nm_session_append_tool_result(NmSession *s,
                                                       const char *tool_call_id,
                                                       const char *tool_name,
@@ -292,9 +286,9 @@ const NmSessionMessage *nm_session_append_user_images(NmSession *s,
  * message-level "images" array (docs/OPENROUTER-API.md §5.1). Returns
  * NULL without appending when any id is out of range. */
 const NmSessionMessage *nm_session_append_assistant_images(
-    NmSession *s, const char *reasoning, const char *reasoning_details_json,
-    const char *content, const char *tool_calls_json, const size_t *image_ids,
-    size_t n_images);
+    NmSession *s, const char *reasoning, const char *echo_json,
+    const char *echo_model, const char *content, const char *tool_calls_json,
+    const size_t *image_ids, size_t n_images);
 
 /* The session, as the agent sends it: message 0 is the system
  * prompt when the session has one, and EVERY stored message rides the

@@ -4919,38 +4919,6 @@ static AppHarness *run_reasoning_tool_turn(struct ServerScript *sc)
     return harness_new_port("ollama:local", "test-model", sc->port);
 }
 
-/* The provider hears no reasoning when the user says so: the trace is
- * received, printed (dimmed, ahead of the answer) and kept in the
- * session, but round 2's request carries the assistant tool-call
- * message WITHOUT reasoning_content. */
-static void test_reasoning_not_echoed_when_off(void)
-{
-    scratch_store_begin();
-    struct ServerScript sc;
-    AppHarness *h = run_reasoning_tool_turn(&sc);
-    ASSERT_NOT_NULL(h);
-
-    store_set(NM_CFG_KEY_REASONING_ECHO, "off");
-
-    harness_submit(h, "read it");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-
-    /* Receiving and showing are untouched. */
-    NmTranscript *t = rec(h);
-    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "let me think about the edit"));
-    ASSERT_TRUE(rec_says_kind(t, NM_TR_RUN, "all done"));
-
-    /* Not fed back. */
-    ASSERT_TRUE(strstr(greq(sc.ts), "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(greq(sc.ts), "reasoning_content") == NULL);
-
-    harness_free(h);
-    chat_server_stop(&sc);
-    remove(FIXTURE_PATH);
-    scratch_store_end();
-}
-
 /* The DEFAULT sends the trace back: the same turn re-sends it as
  * reasoning_content on the request carrying the turn, with no key set
  * anywhere. `all` is the widest mode (every assistant message with a
@@ -4968,108 +4936,14 @@ static void test_reasoning_echoed_by_default(void)
     ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
 
     ASSERT_TRUE(strstr(greq(sc.ts), "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(greq(sc.ts),
-                       "\"reasoning_content\":\"let me think about the edit\"") != NULL);
+    /* The round delivered a carrier array, so that form rides alone. */
+    ASSERT_TRUE(strstr(greq(sc.ts), "\"reasoning_details\"") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "reasoning_content") == NULL);
 
     harness_free(h);
     chat_server_stop(&sc);
     remove(FIXTURE_PATH);
     scratch_store_end();
-}
-
-/* The mode is FROZEN once a request has carried a trace: /config reports
- * the mode the NEXT request will use (the frozen one, not the store's),
- * and a change to the key says out loud that it applies to the next
- * chat — the prefix cannot change shape mid-conversation (prompt cache,
- * and the replay check the echo answers). */
-static void test_config_reasoning_echo_freezes_for_the_chat(void)
-{
-    pin_cfg_paths("frozen-echo");
-    struct ServerScript sc;
-    AppHarness *h = run_reasoning_tool_turn(&sc);
-    ASSERT_NOT_NULL(h);
-    NmConfig *cfg = cfg_for(h);
-
-    store_set(NM_CFG_KEY_REASONING_ECHO, "tools");
-    harness_submit(h, "read it");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    /* The tool round's trace rode back, which is what freezes it. */
-    ASSERT_TRUE(strstr(greq(sc.ts), "\"reasoning_content\"") != NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(nm_chat_app_agent(h->app)), 1);
-
-    /* The view answers "what will the next request send", not "what
-     * does the store say". */
-    harness_submit(h, "/config");
-    const char *out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "reasoning_echo") != NULL);
-    ASSERT_TRUE(strstr(out, "frozen this chat") != NULL);
-
-    /* The change is still accepted and persisted (it is the next
-     * chat's setting), and the app says so instead of looking inert. */
-    harness_submit(h, "/config set reasoning_echo off");
-    out = harness_read(h);
-    ASSERT_TRUE(strstr(out, "config: reasoning_echo = off") != NULL);
-    ASSERT_TRUE(strstr(out, "the reasoning echo is frozen at 'tools'") !=
-                NULL);
-    ASSERT_STR_EQ(cfg_read_shadow(), "reasoning_echo = off\n");
-
-    nm_config_free(cfg);
-    harness_free(h);
-    chat_server_stop(&sc);
-    remove(FIXTURE_PATH);
-}
-
-/* The `signature_echo` row and its freeze line. This harness runs
- * `ollama:local`, which declares nothing, so /config shows the store's
- * value until a request actually carries the field, then the frozen one
- * — and a change says it applies to the next chat. (The PROVIDER-DEFAULT
- * branch — openrouter's `tools` — is pinned by
- * test_config_shows_provider_default_signature below.) */
-static void test_config_signature_echo_row_and_freeze(void)
-{
-    pin_cfg_paths("signature-echo");
-    struct ServerScript sc;
-    AppHarness *h = run_reasoning_tool_turn(&sc);
-    ASSERT_NOT_NULL(h);
-    NmConfig *cfg = cfg_for(h);
-
-    /* Before anything has been sent: the built-in default. */
-    harness_submit(h, "/config");
-    const char *out = harness_read(h);
-    ASSERT_NOT_NULL(strstr(out, "signature_echo"));
-    ASSERT_NOT_NULL(strstr(out, "signature_echo       all"));
-
-    store_set(NM_CFG_KEY_SIGNATURE_ECHO, "tools");
-    /* The trace echo is off here: this test is about the signature's
-     * row and its freeze. */
-    store_set(NM_CFG_KEY_REASONING_ECHO, "off");
-    harness_submit(h, "read it");
-    ASSERT_EQ(harness_drive(h, 500), 0);
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
-    /* Round 1's array rode back (the tool message carries the array, and
-     * nothing else: the trace echo was turned off). */
-    ASSERT_TRUE(strstr(greq(sc.ts), "reasoning_details") != NULL);
-    ASSERT_TRUE(strstr(greq(sc.ts), "reasoning_content") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(nm_chat_app_agent(h->app)), 1);
-
-    /* The row reports the FROZEN mode from here on. */
-    harness_submit(h, "/config");
-    out = harness_read(h);
-    ASSERT_NOT_NULL(strstr(out, "signature_echo       tools"));
-    ASSERT_NOT_NULL(strstr(out, "frozen this chat"));
-
-    /* A change is accepted (next chat's setting) and called out. */
-    harness_submit(h, "/config set signature_echo all");
-    out = harness_read(h);
-    ASSERT_NOT_NULL(strstr(out, "config: signature_echo = all"));
-    ASSERT_NOT_NULL(strstr(out, "the signature echo is frozen at 'tools'"));
-    ASSERT_STR_EQ(cfg_read_shadow(), "signature_echo = all\n");
-
-    nm_config_free(cfg);
-    harness_free(h);
-    chat_server_stop(&sc);
-    remove(FIXTURE_PATH);
 }
 
 /* Parallel tool calls arrive in ONE assistant message (several entries
@@ -5885,11 +5759,6 @@ static void test_config_runtime_change_writes_shadow(void)
     ASSERT_TRUE(strstr(harness_read(h), "saved to the session shadow") !=
                 NULL);
 
-    harness_submit(h, "/config set reasoning_echo on");
-    /* `on` is the pre-granularity spelling of `all`, and the value is
-     * reported (and persisted) canonically. */
-    ASSERT_TRUE(strstr(harness_read(h), "config: reasoning_echo = all") != NULL);
-
     /* credits_ttl is a duration in ms like every time-valued key: a
      * real window round-trips, a sub-second one is refused (it is a
      * balance-fetch cadence — the app's failed-attempt backoff is the
@@ -5900,36 +5769,12 @@ static void test_config_runtime_change_writes_shadow(void)
     ASSERT_TRUE(strstr(harness_read(h),
                        "config: credits_ttl: invalid value '300'") != NULL);
 
-    /* The shadow holds the normalized value (one canonical spelling per
-     * key: `on` -> `all` here, `TRUE` -> `on` for a bool key). */
+    /* The shadow holds the normalized value. */
     ASSERT_STR_EQ(cfg_read_shadow(),
-                  "rounds = 7\nreasoning_echo = all\ncredits_ttl = 2000\n");
+                  "rounds = 7\ncredits_ttl = 2000\n");
     /* The user file is byte-identical: the app wrote exactly one file. */
     ASSERT_TRUE(cfg_file_present(g_cfg_user));
     ASSERT_STR_EQ(cfg_user_bytes(), "model.ollama:local = from-user\n");
-
-    nm_config_free(cfg);
-}
-
-/* The turn mode through /config: the vendors' alias spellings report —
- * and persist — as the canon, like every other echo mode. */
-static void test_config_reasoning_echo_turn_alias_persists_canon(void)
-{
-    pin_cfg_paths("echo-turn");
-    write_file_at(g_cfg_user, "model.ollama:local = from-user\n");
-
-    AppHarness *h = harness_new("ollama:local", "from-user", NULL);
-    NmConfig *cfg = cfg_for(h);
-
-    harness_submit(h, "/config set reasoning_echo current-turn");
-    ASSERT_TRUE(strstr(harness_read(h),
-                       "config: reasoning_echo = turn") != NULL);
-    /* The shadow holds the canon, not the alias the user typed. */
-    ASSERT_STR_EQ(cfg_read_shadow(), "reasoning_echo = turn\n");
-    /* The live agent resolves it (nothing frozen yet: no trace sent). */
-    ASSERT_EQ(nm_agent_reasoning_echo(nm_chat_app_agent(h->app)),
-              NM_REASONING_ECHO_TURN);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(nm_chat_app_agent(h->app)), 0);
 
     nm_config_free(cfg);
 }
@@ -6098,24 +5943,27 @@ static void test_config_rows_separate_unset_from_a_default(void)
     nm_config_free(cfg);
 }
 
-/* The /config row for the reasoning echo: the STORE's value, and
- * nothing else — the built-in default (`all`) when no layer sets the
- * key, the user's own value when it does. (The override path is
- * covered by test_agent_reasoning_echo_user_overrides_the_default.) */
-static void test_config_shows_the_store_value_for_the_reasoning_echo(void)
+/* The removed echo keys are unknown: /config does not list them and
+ * setting one is refused as an unknown key. */
+static void test_config_echo_keys_removed(void)
 {
-    pin_cfg_paths("storevalue");
-    AppHarness *h = harness_new("opencode:go", "deepseek-v4.1-flash", NULL);
+    pin_cfg_paths("echo-removed");
+    AppHarness *h = harness_new("ollama:local", "test-model", NULL);
     NmConfig *cfg = cfg_for(h);
 
     harness_submit(h, "/config");
     const char *out = harness_read(h);
-    ASSERT_NOT_NULL(strstr(out, "reasoning_echo"));
-    ASSERT_NOT_NULL(strstr(out, "reasoning_echo       all"));
-    /* No provider layer any more: the row is the store's value. */
-    ASSERT_NULL(strstr(out, "(provider default)"));
+    ASSERT_NULL(strstr(out, "reasoning_echo"));
+    ASSERT_NULL(strstr(out, "signature_echo"));
+
+    harness_submit(h, "/config set reasoning_echo off");
+    out = harness_read(h);
+    ASSERT_TRUE(strstr(out, "reasoning_echo") != NULL);
+    ASSERT_TRUE(strstr(out, "unknown") != NULL ||
+                strstr(out, "invalid value") != NULL);
 
     nm_config_free(cfg);
+    harness_free(h);
 }
 
 /* A model pick is remembered PER PROVIDER: /model writes
@@ -9613,7 +9461,7 @@ static void test_session_inspects_and_saves(void)
      * prompt is ours, so it rides a fence. Each message carries the meta
      * line the loader reads. */
     ASSERT_TRUE(strstr(md, "<!-- nevermore session: 3 messages -->") != NULL);
-    ASSERT_TRUE(strstr(md, "<!-- nevermore session-format: 3 -->") != NULL);
+    ASSERT_TRUE(strstr(md, "<!-- nevermore session-format: 4 -->") != NULL);
     ASSERT_TRUE(strstr(md, "## system\n<!-- meta: {\"role\":\"system\","
                            "\"parts\":[[\"content\",") != NULL);
     ASSERT_TRUE(strstr(md, "## system\n<!-- meta:") != NULL);
@@ -12473,15 +12321,11 @@ int main(int argc, char **argv)
     RUN_TEST(test_busy_input_gathers_type_ahead);
     RUN_TEST(test_quit_command_quits);
     RUN_TEST(test_config_runtime_change_writes_shadow);
-    RUN_TEST(test_config_reasoning_echo_turn_alias_persists_canon);
-    RUN_TEST(test_config_reasoning_echo_freezes_for_the_chat);
-    RUN_TEST(test_config_signature_echo_row_and_freeze);
     RUN_TEST(test_config_env_pin_is_reported);
     RUN_TEST(test_config_command_reports_and_resets);
     RUN_TEST(test_config_shows_the_pinned_model);
     RUN_TEST(test_config_rows_separate_unset_from_a_default);
     RUN_TEST(test_config_reports_the_color_tier);
-    RUN_TEST(test_config_shows_the_store_value_for_the_reasoning_echo);
     RUN_TEST(test_config_set_and_runtime_layer);
     RUN_TEST(test_model_memory_is_per_provider);
     RUN_TEST(test_send_without_model_is_refused);
@@ -12515,7 +12359,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_tool_round_prints_panels);
     RUN_TEST(test_search_tool_yields_to_the_loop);
     RUN_TEST(test_search_tool_cancels_in_flight);
-    RUN_TEST(test_reasoning_not_echoed_when_off);
+    RUN_TEST(test_config_echo_keys_removed);
     RUN_TEST(test_reasoning_echoed_by_default);
     RUN_TEST(test_parallel_tool_calls_pair_plan_with_result);
     RUN_TEST(test_open_json_fence_before_tool_call_commits);

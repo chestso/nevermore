@@ -200,10 +200,6 @@ static void test_defaults_without_files(void)
     ASSERT_NULL(nm_config_model_for(c, "ollama:local", NULL));
     ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_PROVIDER), NM_CFG_DEFAULT);
     ASSERT_EQ(nm_config_get_int(c, NM_CFG_KEY_ROUNDS, 25), 25);
-    /* The two echo knobs default to `all`: the copies ride back unless
-     * a layer says otherwise. */
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_ALL);
     ASSERT_EQ(nm_config_shadow_count(c), 0);
     ASSERT_EQ(nm_config_user_present(c), 0);
     nm_config_free(c);
@@ -217,17 +213,14 @@ static void test_user_file_parses(void)
                   "\n"
                   "provider  = openrouter\n"
                   "model.openrouter = glm-5.3\n"
-                  "rounds    = 40\n"
-                  "reasoning_echo = on\n");
+                  "rounds    = 40\n");
     NmConfig *c = nm_config_load();
     ASSERT_NOT_NULL(c);
     ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_PROVIDER), "openrouter");
     ASSERT_STR_EQ(nm_config_model_for(c, "openrouter", NULL), "glm-5.3");
     ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_ROUNDS), "40");
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "all");
     ASSERT_EQ(nm_config_source(c, "model.openrouter"), NM_CFG_USER);
     ASSERT_EQ(nm_config_get_int(c, NM_CFG_KEY_ROUNDS, 25), 40);
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_ALL);
     ASSERT_EQ(nm_config_user_present(c), 1);
     ASSERT_EQ(nm_config_shadow_count(c), 0);
     nm_config_free(c);
@@ -284,14 +277,12 @@ static void test_bad_lines_are_skipped(void)
                   "bogus = 1\n"
                   "provider = not-a-provider\n"
                   "rounds = abc\n"
-                  "reasoning_echo = maybe\n"
                   "model = good-id\n"
                   "searxng = good-url\n");
     NmConfig *c = nm_config_load();
     ASSERT_NOT_NULL(c);
     ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_PROVIDER));
     ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_ROUNDS));
-    ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO));
     /* The plain model spelling is gone: the line warns and is ignored
      * (a model id belongs to ONE provider, so the files carry
      * `model.<provider>`). */
@@ -373,7 +364,7 @@ static void test_env_garbage_is_ignored(void)
     NmConfig *c = nm_config_load();
     nm_config_set_env(c);
     ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_ROUNDS));
-    ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO));
+    ASSERT_NULL(nm_config_get(c, "reasoning_echo"));
     ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_PROVIDER));
     nm_config_free(c);
     test_unsetenv("NEVERMORE_MAX_ROUNDS");
@@ -382,8 +373,7 @@ static void test_env_garbage_is_ignored(void)
 }
 
 /* Truthy spellings normalize to on/off in every layer, so the file, the
- * view and the resolved value agree. (The `reasoning_echo` key is no longer
- * a bool: its three modes get their own test below.) */
+ * view and the resolved value agree. */
 static void test_boolean_normalization(void)
 {
     pin_paths("bool");
@@ -399,161 +389,30 @@ static void test_boolean_normalization(void)
     test_unsetenv("NEVERMORE_CONNECT_FAMILY_SKIP");
 }
 
-/* The `reasoning_echo` mode: three values, one vocabulary. The old bool
- * spellings still parse (`on` means `all`, the pre-granularity
- * meaning), every layer normalizes to the canonical spelling, and the
- * mode resolver agrees with it — this is the one place the value space
- * lives (nm_config_reasoning_echo_canon), so /config and the agent cannot
- * drift apart. */
-static void test_reasoning_mode_vocabulary(void)
+/* The removed echo keys (`reasoning_echo`, `signature_echo`) are now
+ * unknown: a config file line is ignored, the env spelling is not a
+ * key, and a write is refused. */
+static void test_echo_keys_are_unknown(void)
 {
-    char out[16];
-    /* off */
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("off", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "off");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("NO", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "off");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("0", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "off");
-    /* tools — the mode the opencode:go replay check demands */
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("tools", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "tools");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("TOOL-CALLS", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "tools");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("tool_calls", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "tools");
-    /* all — every assistant message with a trace */
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("all", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "all");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("YES", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "all");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("1", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "all");
-    /* turn — the research's mode: the active turn only, the vendors'
-     * "interleaved" / "current_turn" name folds in. */
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("turn", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("CURRENT", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("current-turn", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("current_turn", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("interleaved", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    /* nothing else */
-    ASSERT_FALSE(nm_config_reasoning_echo_canon("maybe", out, sizeof(out)));
-    ASSERT_FALSE(nm_config_reasoning_echo_canon("", out, sizeof(out)));
-    ASSERT_FALSE(nm_config_reasoning_echo_canon("on off", out, sizeof(out)));
-    ASSERT_FALSE(nm_config_valid_reasoning_echo("Tools ")); /* no trimming */
-
-    ASSERT_STR_EQ(nm_config_reasoning_echo_name(NM_REASONING_ECHO_OFF), "off");
-    ASSERT_STR_EQ(nm_config_reasoning_echo_name(NM_REASONING_ECHO_TOOLS), "tools");
-    ASSERT_STR_EQ(nm_config_reasoning_echo_name(NM_REASONING_ECHO_ALL), "all");
-    ASSERT_STR_EQ(nm_config_reasoning_echo_name(NM_REASONING_ECHO_TURN), "turn");
-
-    pin_paths("reasoning-echo-modes");
-    write_file_at(g_user, "reasoning_echo = tool-calls\n");
+    pin_paths("echo-removed");
+    write_file_at(g_user,
+                  "provider = openrouter\n"
+                  "reasoning_echo = all\n"
+                  "signature_echo = tools\n");
     NmConfig *c = nm_config_load();
     ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "tools");
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TOOLS);
-
-    /* Env above it, normalized and resolved the same way. */
-    test_setenv("NEVERMORE_REASONING_ECHO", "ON");
-    nm_config_set_env(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "all");
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_ALL);
-
-    /* The turn mode through the same layers, alias folded to canon. */
-    write_file_at(g_user, "reasoning_echo = interleaved\n");
+    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_PROVIDER), "openrouter");
+    ASSERT_NULL(nm_config_get(c, "reasoning_echo"));
+    ASSERT_NULL(nm_config_get(c, "signature_echo"));
+    ASSERT_NULL(nm_config_resolve(c, "reasoning_echo", NULL));
+    ASSERT_NULL(nm_config_resolve(c, "signature_echo", NULL));
+    ASSERT_NULL(nm_config_env_name("reasoning_echo"));
+    ASSERT_NULL(nm_config_env_name("signature_echo"));
+    ASSERT_EQ(nm_config_shadow_set(c, "reasoning_echo", "off"), -1);
+    ASSERT_EQ(nm_config_runtime_set(c, "signature_echo", "all"), -1);
+    ASSERT_NULL(nm_config_key_desc("reasoning_echo"));
+    ASSERT_NULL(nm_config_key_values("signature_echo"));
     nm_config_free(c);
-    c = nm_config_load();
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "turn");
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TURN);
-    test_setenv("NEVERMORE_REASONING_ECHO", "current-turn");
-    nm_config_set_env(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "turn");
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TURN);
-    test_unsetenv("NEVERMORE_REASONING_ECHO");
-    write_file_at(g_user, "reasoning_echo = tool-calls\n");
-    nm_config_free(c);
-    c = nm_config_load();
-    ASSERT_NOT_NULL(c);
-
-    /* Garbage in the env is dropped, never applied (the layer below
-     * stands), and the shadow write-back refuses it too. */
-    test_setenv("NEVERMORE_REASONING_ECHO", "sometimes");
-    nm_config_set_env(c);
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_REASONING_ECHO), NM_CFG_USER);
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TOOLS);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_REASONING_ECHO, "sometimes"), -1);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_REASONING_ECHO, "off"), 0);
-    ASSERT_STR_EQ(read_file_at(g_shadow), "reasoning_echo = off\n");
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_OFF);
-    nm_config_free(c);
-    test_unsetenv("NEVERMORE_REASONING_ECHO");
-
-    /* No config at all: the built-in default, never a stale value. */
-    ASSERT_EQ(nm_config_reasoning_echo_mode(NULL), NM_REASONING_ECHO_ALL);
-}
-
-/* The `signature_echo` key: the SAME value space as `reasoning_echo`
- * (one vocabulary, one canon), applied to the round's
- * reasoning_details array. The built-in default is `all`, and the
- * resolver reads the winning layer (file < env < runtime). */
-static void test_signature_echo_key(void)
-{
-    char out[16];
-    /* The shared canon: the bool spellings fold in as they do for the
-     * trace echo. */
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("on", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "all");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("no", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "off");
-    ASSERT_TRUE(nm_config_reasoning_echo_canon("interleaved", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "turn");
-    ASSERT_FALSE(nm_config_reasoning_echo_canon("garbage", out, sizeof(out)));
-
-    pin_paths("signature-echo");
-    test_unsetenv("NEVERMORE_SIGNATURE_ECHO");
-    NmConfig *c = nm_config_load();
-    ASSERT_NOT_NULL(c);
-    /* The built-in default: `all`, and nothing has to be set for it. */
-    ASSERT_NULL(nm_config_get(c, NM_CFG_KEY_SIGNATURE_ECHO));
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_SIGNATURE_ECHO), NM_CFG_DEFAULT);
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_ALL);
-
-    /* The user file: normalized on read. */
-    write_file_at(g_user, "signature_echo = TOOL-CALLS\n");
-    nm_config_free(c);
-    c = nm_config_load();
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_SIGNATURE_ECHO), "tools");
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_TOOLS);
-
-    /* Env above the file wins, same canon. */
-    test_setenv("NEVERMORE_SIGNATURE_ECHO", "yes");
-    nm_config_set_env(c);
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_SIGNATURE_ECHO), "all");
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_SIGNATURE_ECHO), NM_CFG_ENV);
-
-    /* Garbage is dropped, never applied: the layer below stands. */
-    test_setenv("NEVERMORE_SIGNATURE_ECHO", "sometimes");
-    nm_config_set_env(c);
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_SIGNATURE_ECHO), NM_CFG_USER);
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_TOOLS);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_SIGNATURE_ECHO, "sometimes"),
-              -1);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_SIGNATURE_ECHO, "off"), 0);
-    ASSERT_EQ(nm_config_signature_echo_mode(c), NM_REASONING_ECHO_OFF);
-    nm_config_free(c);
-    test_unsetenv("NEVERMORE_SIGNATURE_ECHO");
-
-    /* No config at all: the built-in default, never a stale value. */
-    ASSERT_EQ(nm_config_signature_echo_mode(NULL), NM_REASONING_ECHO_ALL);
 }
 
 /* The `kbd` mode: three values, one vocabulary — `auto` (the default),
@@ -705,10 +564,9 @@ static void test_shadow_write_and_reload(void)
     ASSERT_NOT_NULL(c);
     ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_PROVIDER, "openrouter"), 0);
     ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_ROUNDS, "7"), 0);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_REASONING_ECHO, "TRUE"), 0);
-    ASSERT_EQ(nm_config_shadow_count(c), 3);
+    ASSERT_EQ(nm_config_shadow_count(c), 2);
     ASSERT_STR_EQ(read_file_at(g_shadow),
-                  "provider = openrouter\nrounds = 7\nreasoning_echo = all\n");
+                  "provider = openrouter\nrounds = 7\n");
     nm_config_free(c);
 
     /* A fresh load reads the shadow as the shadow layer. */
@@ -717,7 +575,6 @@ static void test_shadow_write_and_reload(void)
     ASSERT_EQ(nm_config_source(c2, NM_CFG_KEY_PROVIDER), NM_CFG_SHADOW);
     ASSERT_STR_EQ(nm_config_get(c2, NM_CFG_KEY_PROVIDER), "openrouter");
     ASSERT_EQ(nm_config_get_int(c2, NM_CFG_KEY_ROUNDS, 25), 7);
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c2), NM_REASONING_ECHO_ALL);
     nm_config_free(c2);
 }
 
@@ -766,7 +623,7 @@ static void test_shadow_set_validates(void)
     ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_ROUNDS, "0"), -1);
     ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_ROUNDS, "nope"), -1);
     ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_PROVIDER, "bogus"), -1);
-    ASSERT_EQ(nm_config_shadow_set(c, NM_CFG_KEY_REASONING_ECHO, "maybe"), -1);
+    ASSERT_EQ(nm_config_shadow_set(c, "reasoning_echo", "off"), -1);
     ASSERT_EQ(nm_config_shadow_set(c, "nosuchkey", "1"), -1);
     /* The model has no persisted spelling: the scoped key is the memory
      * and the plain one is refused like any unknown key. */
@@ -873,38 +730,36 @@ static void test_key_vocabulary(void)
 {
     ASSERT_STR_EQ(nm_config_key_at(0), NM_CFG_KEY_PROVIDER);
     ASSERT_STR_EQ(nm_config_key_at(1), NM_CFG_KEY_ROUNDS);
-    ASSERT_STR_EQ(nm_config_key_at(2), NM_CFG_KEY_REASONING_ECHO);
-    ASSERT_STR_EQ(nm_config_key_at(3), NM_CFG_KEY_SIGNATURE_ECHO);
-    ASSERT_STR_EQ(nm_config_key_at(4), NM_CFG_KEY_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(5), NM_CFG_KEY_CONNECT_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(6), NM_CFG_KEY_HANDSHAKE_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(7), NM_CFG_KEY_FAMILY_SKIP);
-    ASSERT_STR_EQ(nm_config_key_at(8), NM_CFG_KEY_SKIP_FAMILIES);
-    ASSERT_STR_EQ(nm_config_key_at(9), NM_CFG_KEY_SEARXNG);
-    ASSERT_STR_EQ(nm_config_key_at(10), NM_CFG_KEY_SEARXNG_ENABLED);
-    ASSERT_STR_EQ(nm_config_key_at(11), NM_CFG_KEY_SEARXNG_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(12), NM_CFG_KEY_RUN_COMMAND_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(13), NM_CFG_KEY_POLL_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(14), NM_CFG_KEY_LOGIN_SHELL);
-    ASSERT_STR_EQ(nm_config_key_at(15), NM_CFG_KEY_KBD);
-    ASSERT_STR_EQ(nm_config_key_at(16), NM_CFG_KEY_COLOR);
-    ASSERT_STR_EQ(nm_config_key_at(17), NM_CFG_KEY_SERVED_NOTICE);
-    ASSERT_STR_EQ(nm_config_key_at(18), NM_CFG_KEY_SKILLS);
-    ASSERT_STR_EQ(nm_config_key_at(19), NM_CFG_KEY_TEMPERATURE);
-    ASSERT_STR_EQ(nm_config_key_at(20), NM_CFG_KEY_MAX_TOKENS);
-    ASSERT_STR_EQ(nm_config_key_at(21), NM_CFG_KEY_IMAGE_LIVE);
-    ASSERT_STR_EQ(nm_config_key_at(22), NM_CFG_KEY_CREDITS_TTL);
-    ASSERT_STR_EQ(nm_config_key_at(23), NM_CFG_KEY_MENTIONS);
-    ASSERT_STR_EQ(nm_config_key_at(24), NM_CFG_KEY_SHELL_MODE);
-    ASSERT_STR_EQ(nm_config_key_at(25), NM_CFG_KEY_KEEPALIVE);
-    ASSERT_STR_EQ(nm_config_key_at(26), NM_CFG_KEY_KEEPALIVE_IDLE);
-    ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_TOOL_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_CLIPBOARD_IMAGE_CMD);
-    ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_TERMINAL_CLIPBOARD);
-    ASSERT_STR_EQ(nm_config_key_at(30), NM_CFG_KEY_WEB_FETCH_TIMEOUT);
-    ASSERT_STR_EQ(nm_config_key_at(31), NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE);
-    ASSERT_STR_EQ(nm_config_key_at(32), NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT);
-    ASSERT_NULL(nm_config_key_at(33));
+    ASSERT_STR_EQ(nm_config_key_at(2), NM_CFG_KEY_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(3), NM_CFG_KEY_CONNECT_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(4), NM_CFG_KEY_HANDSHAKE_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(5), NM_CFG_KEY_FAMILY_SKIP);
+    ASSERT_STR_EQ(nm_config_key_at(6), NM_CFG_KEY_SKIP_FAMILIES);
+    ASSERT_STR_EQ(nm_config_key_at(7), NM_CFG_KEY_SEARXNG);
+    ASSERT_STR_EQ(nm_config_key_at(8), NM_CFG_KEY_SEARXNG_ENABLED);
+    ASSERT_STR_EQ(nm_config_key_at(9), NM_CFG_KEY_SEARXNG_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(10), NM_CFG_KEY_RUN_COMMAND_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(11), NM_CFG_KEY_POLL_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(12), NM_CFG_KEY_LOGIN_SHELL);
+    ASSERT_STR_EQ(nm_config_key_at(13), NM_CFG_KEY_KBD);
+    ASSERT_STR_EQ(nm_config_key_at(14), NM_CFG_KEY_COLOR);
+    ASSERT_STR_EQ(nm_config_key_at(15), NM_CFG_KEY_SERVED_NOTICE);
+    ASSERT_STR_EQ(nm_config_key_at(16), NM_CFG_KEY_SKILLS);
+    ASSERT_STR_EQ(nm_config_key_at(17), NM_CFG_KEY_TEMPERATURE);
+    ASSERT_STR_EQ(nm_config_key_at(18), NM_CFG_KEY_MAX_TOKENS);
+    ASSERT_STR_EQ(nm_config_key_at(19), NM_CFG_KEY_IMAGE_LIVE);
+    ASSERT_STR_EQ(nm_config_key_at(20), NM_CFG_KEY_CREDITS_TTL);
+    ASSERT_STR_EQ(nm_config_key_at(21), NM_CFG_KEY_MENTIONS);
+    ASSERT_STR_EQ(nm_config_key_at(22), NM_CFG_KEY_SHELL_MODE);
+    ASSERT_STR_EQ(nm_config_key_at(23), NM_CFG_KEY_KEEPALIVE);
+    ASSERT_STR_EQ(nm_config_key_at(24), NM_CFG_KEY_KEEPALIVE_IDLE);
+    ASSERT_STR_EQ(nm_config_key_at(25), NM_CFG_KEY_TOOL_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(26), NM_CFG_KEY_CLIPBOARD_IMAGE_CMD);
+    ASSERT_STR_EQ(nm_config_key_at(27), NM_CFG_KEY_TERMINAL_CLIPBOARD);
+    ASSERT_STR_EQ(nm_config_key_at(28), NM_CFG_KEY_WEB_FETCH_TIMEOUT);
+    ASSERT_STR_EQ(nm_config_key_at(29), NM_CFG_KEY_WEB_FETCH_ALLOW_PRIVATE);
+    ASSERT_STR_EQ(nm_config_key_at(30), NM_CFG_KEY_WEB_FETCH_MAX_OUTPUT);
+    ASSERT_NULL(nm_config_key_at(31));
     /* Every key owns its user-facing words: a desc (one line, present
      * for every key) and a vals grammar that restates the
      * normalize_value branch that enforces it. A new key appended to
@@ -917,10 +772,6 @@ static void test_key_vocabulary(void)
     ASSERT_NULL(nm_config_key_values("no-such-key"));
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_ROUNDS),
                   "whole number >= 1; 0 refused");
-    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_REASONING_ECHO),
-                  "off|tools|all (on/off spellings still parse)");
-    ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_SIGNATURE_ECHO),
-                  "off|tools|all (on/off spellings still parse)");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_TIMEOUT),
                   "milliseconds, or off = no limit");
     ASSERT_STR_EQ(nm_config_key_values(NM_CFG_KEY_CONNECT_TIMEOUT),
@@ -986,12 +837,6 @@ static void test_key_vocabulary(void)
     ASSERT_NULL(nm_config_env_name(NM_CFG_KEY_MODEL));
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_ROUNDS),
                   "NEVERMORE_MAX_ROUNDS");
-    /* The env spelling follows the key: reasoning_echo, not the old
-     * bare `reasoning` (or a reversed ECHO_REASONING). */
-    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_REASONING_ECHO),
-                  "NEVERMORE_REASONING_ECHO");
-    ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_SIGNATURE_ECHO),
-                  "NEVERMORE_SIGNATURE_ECHO");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TIMEOUT),
                   "NEVERMORE_TIMEOUT_MS");
     ASSERT_STR_EQ(nm_config_env_name(NM_CFG_KEY_TOOL_TIMEOUT),
@@ -1363,10 +1208,8 @@ static void test_defaults_and_resolve(void)
     NmConfig *c = nm_config_load();
     ASSERT_NOT_NULL(c);
     NmCfgSource s = NM_CFG_CLI;
-    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_REASONING_ECHO, &s), "all");
-    ASSERT_EQ(s, NM_CFG_DEFAULT);
-    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_SIGNATURE_ECHO, &s), "all");
-    ASSERT_EQ(s, NM_CFG_DEFAULT);
+    ASSERT_NULL(nm_config_resolve(c, "reasoning_echo", NULL));
+    ASSERT_NULL(nm_config_resolve(c, "signature_echo", NULL));
     ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_FAMILY_SKIP, &s), "off");
     ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_SKIP_FAMILIES, &s), "none");
     ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_SEARXNG_ENABLED, &s), "on");
@@ -1441,19 +1284,17 @@ static void test_runtime_layer(void)
     ASSERT_NOT_NULL(c);
 
     /* Runtime outranks even the CLI layer. */
-    nm_config_set_cli(c, NM_CFG_KEY_REASONING_ECHO, "on");
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_REASONING_ECHO), NM_CFG_CLI);
-    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_REASONING_ECHO, "off"), 0);
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_REASONING_ECHO), NM_CFG_RUNTIME);
-    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_REASONING_ECHO, NULL), "off");
-    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_REASONING_ECHO), "off");
+    nm_config_set_cli(c, NM_CFG_KEY_ROUNDS, "10");
+    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_ROUNDS), NM_CFG_CLI);
+    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_ROUNDS, "20"), 0);
+    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_ROUNDS), NM_CFG_RUNTIME);
+    ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_ROUNDS, NULL), "20");
+    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_ROUNDS), "20");
 
-    /* The runtime layer speaks the mode vocabulary and refuses anything
+    /* The runtime layer validates like any layer and refuses anything
      * outside it (an invalid write leaves the value standing). */
-    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_REASONING_ECHO, "tools"), 0);
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TOOLS);
-    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_REASONING_ECHO, "maybe"), -1);
-    ASSERT_EQ(nm_config_reasoning_echo_mode(c), NM_REASONING_ECHO_TOOLS);
+    ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_ROUNDS, "abc"), -1);
+    ASSERT_STR_EQ(nm_config_get(c, NM_CFG_KEY_ROUNDS), "20");
 
     /* It is normalized + validated like any layer. */
     ASSERT_EQ(nm_config_runtime_set(c, NM_CFG_KEY_SKIP_FAMILIES,
@@ -1479,8 +1320,8 @@ static void test_runtime_layer(void)
     ASSERT_STR_EQ(read_file_at(g_shadow), "");
 
     /* Clearing reveals the layer below (here the CLI value). */
-    nm_config_runtime_clear(c, NM_CFG_KEY_REASONING_ECHO);
-    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_REASONING_ECHO), NM_CFG_CLI);
+    nm_config_runtime_clear(c, NM_CFG_KEY_ROUNDS);
+    ASSERT_EQ(nm_config_source(c, NM_CFG_KEY_ROUNDS), NM_CFG_CLI);
     nm_config_runtime_clear(c, NULL);
     ASSERT_STR_EQ(nm_config_resolve(c, NM_CFG_KEY_SKIP_FAMILIES, NULL),
                   "none");
@@ -2179,8 +2020,7 @@ int main(void)
     RUN_TEST(test_cli_overrides_env);
     RUN_TEST(test_env_garbage_is_ignored);
     RUN_TEST(test_boolean_normalization);
-    RUN_TEST(test_reasoning_mode_vocabulary);
-    RUN_TEST(test_signature_echo_key);
+    RUN_TEST(test_echo_keys_are_unknown);
     RUN_TEST(test_kbd_mode_vocabulary);
     RUN_TEST(test_color_mode_vocabulary);
     RUN_TEST(test_shadow_write_and_reload);

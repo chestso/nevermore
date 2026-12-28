@@ -109,16 +109,12 @@ void nm_chat_app_warm_catalog(NmChatApp *app);
  * user action at all — and rate-limited. */
 void nm_chat_app_warm_credits(NmChatApp *app);
 
-/* Tool-call round cap, reasoning echo mode and stream-inactivity
- * timeout are NOT app state: they are config values (the store's
- * `rounds`, `reasoning_echo` and `timeout` keys) that the agent
- * resolves at the point of use (nm_agent_max_rounds /
- * nm_agent_reasoning_echo / nm_agent_timeout_ms). Setting them goes
- * through the store (/config set rounds …, /config set reasoning_echo
- * off|tools|all, /config set timeout 60000|off), which main.c installs
- * as the process store via nm_chat_app_set_config. The echo mode,
- * unlike the others, is frozen for the conversation once a request has
- * carried a trace — see nm_agent_reasoning_echo_frozen. */
+/* Tool-call round cap and stream-inactivity timeout are NOT app state:
+ * they are config values (the store's `rounds` and `timeout` keys) that
+ * the agent resolves at the point of use (nm_agent_max_rounds /
+ * nm_agent_timeout_ms). Setting them goes through the store (/config
+ * set rounds …, /config set timeout 60000|off), which main.c installs
+ * as the process store via nm_chat_app_set_config. */
 
 /* The resolved config (conf.h), BORROWED: the app writes runtime
  * changes (/config set, /model, /provider, …) to its shadow file AND

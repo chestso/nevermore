@@ -611,6 +611,8 @@ static void capture_delta(NmStreamChannel channel, const char *delta_text,
     if (!delta_text)
         return; /* completion ping */
     size_t n = strlen(delta_text);
+    if (channel == NM_STREAM_REASONING_ECHO)
+        return; /* the wire-built echo object is not display text */
     if (channel == NM_STREAM_REASONING) {
         if (cap->reasoning_len + n < sizeof(cap->reasoning)) {
             memcpy(cap->reasoning + cap->reasoning_len, delta_text, n);
@@ -636,7 +638,7 @@ static void capture_usage(const NmUsage *usage, void *userdata)
 }
 static void test_openrouter_chat_end_to_end(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "gpt-oss-120b", &msg, 1, "you are terse", NULL, -1, -1,
@@ -675,7 +677,7 @@ static void test_openrouter_chat_begin_step(void)
     snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
              nm_ts_port(srv));
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "gpt-oss-120b", &msg, 1, NULL, NULL, -1, -1,
@@ -848,7 +850,7 @@ static void test_ollama_local_chat_never_carries_a_key(void)
     test_setenv("OLLAMA_API_KEY", "sk-cloud-must-not-ride");
     const char *api_key = nm_provider_api_key(p);
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "gpt-oss:20b", &msg, 1, NULL, NULL, -1, -1,
@@ -885,7 +887,7 @@ static void test_ollama_cloud_chat_carries_the_key(void)
     snprintf(api_key, sizeof(api_key), "%s", env_key);
     test_unsetenv("OLLAMA_API_KEY");
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "gpt-oss:120b", &msg, 1, NULL, NULL, -1, -1,
@@ -988,7 +990,7 @@ static NmChatResult openrouter_chat_round(const char *model,
 
 static void test_openrouter_chat_with_keepalive_comments(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round("~openai/gpt-astra-latest", &msg, 1,
@@ -1007,7 +1009,7 @@ static void test_openrouter_chat_with_keepalive_comments(void)
  * (a public GET needs no identity — an app is its chat traffic). */
 static void test_openrouter_chat_carries_app_attribution(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round("~openai/gpt-astra-latest", &msg, 1,
@@ -1034,7 +1036,7 @@ static void test_openrouter_chat_carries_app_attribution(void)
  * than creating a junk app. */
 static void test_openrouter_app_url_env_knob(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
 
@@ -1071,7 +1073,7 @@ static void test_openrouter_app_url_env_knob(void)
  * body gains a byte. */
 static void test_openrouter_anthropic_chat_requests_caching(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round("anthropic/claude-sonnet-5.5", &msg,
@@ -1084,7 +1086,7 @@ static void test_openrouter_anthropic_chat_requests_caching(void)
 
 static void test_openrouter_non_anthropic_chat_sends_no_marker(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round("~openai/gpt-astra-latest", &msg, 1,
@@ -1096,7 +1098,7 @@ static void test_openrouter_non_anthropic_chat_sends_no_marker(void)
 /* OPENROUTER_PROMPT_CACHE=off drops the marker for one run. */
 static void test_openrouter_prompt_cache_opt_out(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     test_setenv("OPENROUTER_PROMPT_CACHE", "off");
@@ -1111,7 +1113,7 @@ static void test_openrouter_prompt_cache_opt_out(void)
  * price — §10.1); the alias family gets it too. */
 static void test_openrouter_prompt_cache_ttl_1h(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     test_setenv("OPENROUTER_PROMPT_CACHE", "1h");
@@ -1128,7 +1130,7 @@ static void test_openrouter_prompt_cache_ttl_1h(void)
  * it is a routing/session fact, not a cache one. */
 static void test_openrouter_chat_carries_session_id(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round(
@@ -1144,7 +1146,7 @@ static void test_openrouter_chat_carries_session_id(void)
  * field: empty and absent are the same on this wire. */
 static void test_openrouter_chat_without_session_id(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
     NmChatResult r = openrouter_chat_round("~openai/gpt-astra-latest", &msg, 1,
@@ -1350,7 +1352,7 @@ static void test_opencode_chat_carries_session_header(void)
     ASSERT_NOT_NULL(p);
     ASSERT_STR_EQ(p->default_base_url, "https://opencode.ai/zen/go/v1");
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "glm-5.3", &msg, 1, NULL, NULL, -1, -1,
@@ -1379,7 +1381,7 @@ static void test_opencode_chat_carries_session_header(void)
 
 static void test_opencode_chat_without_done_is_complete(void)
 {
-    NmMessage msg = { "user", "hello", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "hello", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "minimax-m3", &msg, 1, NULL, NULL, -1, -1,
@@ -1415,7 +1417,7 @@ static void test_opencode_chat_without_done_is_complete(void)
  * (§7.2). */
 static void test_opencode_chat_done_last_carries_usage_cost(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "glm-5.3-flash", &msg, 1, NULL, NULL, -1, -1,
@@ -1472,7 +1474,7 @@ static const char OPENCODE_ERR_ACCESS_403[] =
 
 static void test_opencode_error_taxonomy_2026_12_05(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
 
     /* Unknown model: 400 (not the September 401), the bare envelope,
      * and the banner names the situation — "auth rejected" no longer
@@ -1524,7 +1526,7 @@ static void test_opencode_error_taxonomy_2026_12_05(void)
  * letting the seam's skip-empty rule turn "no id" into a 400. */
 static void test_opencode_chat_null_conversation_id_still_sends_header(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "mimo-v2.5-free", &msg, 1, NULL, NULL, -1, -1,
@@ -1903,7 +1905,7 @@ static void test_openrouter_body_carries_the_pricing_knobs(void)
     nm_config_set_store(cfg);
     test_net_pin_keepalive_off(cfg);
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     char wire[4096]; /* what the peer received */
 
@@ -1954,7 +1956,7 @@ static void test_cloud_round_carries_no_pricing_knobs(void)
     nm_config_shadow_set(cfg, "tier.openrouter", "flex");
     nm_config_shadow_set(cfg, "max_price.openrouter", "1,2");
 
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatRequest req = {
         "gpt-oss-120b", &msg, 1, "you are terse", NULL, -1, -1,
@@ -2065,7 +2067,7 @@ static NmChatResult openrouter_served_round(const char *model,
  * the capture. A round whose wire reports neither stays empty. */
 static void test_openrouter_round_reports_the_served_meta(void)
 {
-    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL, NULL };
+    NmMessage msg = { "user", "say hi", NULL, NULL, NULL, 0, NULL };
     Capture cap = { 0 };
     NmChatResult r = openrouter_served_round(
         "~openai/gpt-astra-latest", &msg, 1, &cap, served_events,

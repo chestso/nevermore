@@ -173,47 +173,38 @@ static char *compose_body(const NmOpenaiEndpoint *ep,
         if (req->messages[i].tool_call_id && *req->messages[i].tool_call_id)
             nm_json_set(m, "tool_call_id",
                         nm_json_new_string(req->messages[i].tool_call_id));
-        /* Reasoning echo-back: an assistant message may carry its
-         * round's trace as reasoning_content. The composer decides
-         * whether it does — nevermore's agent attaches the field to
-         * the messages its echo mode says so (`tools`: on every
-         * message carrying tool_calls; `all`: that plus every
-         * assistant message with a trace; `all` by default — see
-         * nm_agent_reasoning_echo). The client serializes what it was
-         * handed, nothing more. NULL omits the field; a non-NULL
-         * string emits it, and "" is a deliberate empty string. */
-        if (req->messages[i].reasoning)
-            nm_json_set(m, "reasoning_content",
-                        nm_json_new_string(req->messages[i].reasoning));
-        else if (ep->tool_reasoning_placeholder &&
-                 req->messages[i].tool_calls_json &&
-                 *req->messages[i].tool_calls_json &&
-                 !(req->messages[i].reasoning_details_json &&
-                   *req->messages[i].reasoning_details_json)) {
-            /* The endpoint's presence placeholder: a tool-call message
-             * with no echo still carries the field ("" satisfies
-             * DeepSeek's thinking-mode replay check, docs/OPENCODE-API.md
-             * §3). Another provider never sees it. */
-            nm_json_set(m, "reasoning_content", nm_json_new_string(""));
-        }
-        /* Reasoning details echo-back: an assistant message may carry
-         * its round's reasoning_details[] array as pre-serialized JSON
-         * (the thought signature — see provider.h's NmMessage field).
-         * Embedded via a parse+set exactly like tool_calls: the
-         * session's frozen bytes, re-serialized deterministically, so
-         * the replayed prefix is byte-stable round after round. */
-        if (req->messages[i].reasoning_details_json &&
-            *req->messages[i].reasoning_details_json) {
+        /* Reasoning echo-back: one opaque object per assistant message
+         * (see provider.h's NmMessage.echo_json). The agent decided
+         * WHICH message echoes; the client splices the object's
+         * members into the message unchanged. Malformed echo omitted
+         * rather than failing the turn. */
+        int echoed = 0;
+        if (req->messages[i].echo_json && *req->messages[i].echo_json) {
             const char *jerr = NULL;
-            NmJson *rd = nm_json_parse(
-                req->messages[i].reasoning_details_json,
-                strlen(req->messages[i].reasoning_details_json), &jerr);
-            if (rd) {
-                nm_json_set(m, "reasoning_details", rd);
-                nm_json_free(rd); /* set() deep-copied it */
+            NmJson *e = nm_json_parse(req->messages[i].echo_json,
+                                      strlen(req->messages[i].echo_json),
+                                      &jerr);
+            if (e && nm_json_type(e) == NM_JSON_OBJECT) {
+                size_t n = nm_json_len(e);
+                for (size_t k = 0; k < n; k++) {
+                    const char *key = nm_json_key(e, k);
+                    NmJson *val = key ? nm_json_get(e, key) : NULL;
+                    if (key && val) {
+                        nm_json_set(m, key, val);
+                        echoed = 1;
+                    }
+                }
             }
-            /* Malformed array: omit rather than fail the turn. */
+            nm_json_free(e);
         }
+        /* The endpoint's presence placeholder: a tool-call message with
+         * no echo still carries the field ("" satisfies DeepSeek's
+         * thinking-mode replay check, docs/OPENCODE-API.md §3).
+         * Another provider never sees it. */
+        if (!echoed && ep->tool_reasoning_placeholder &&
+            req->messages[i].tool_calls_json &&
+            *req->messages[i].tool_calls_json)
+            nm_json_set(m, "reasoning_content", nm_json_new_string(""));
         nm_json_push(messages, m);
     }
     nm_json_set(body, "model", nm_json_new_string(req->model));
@@ -399,17 +390,25 @@ struct NmChatStream
     /* The round's assembled reasoning_details[] (the structured
      * reasoning carrier — thought signature / encrypted blob). One
      * growable buffer per stream (per round), appended per element in
-     * arrival order, delivered ONCE at stream_finish with the final
-     * NM_STREAM_REASONING_DETAILS callback, freed with the stream.
-     * Bytes: '[' then each element's serialization, then ',', the
-     * trailing comma overwritten with ']' at delivery. Zero per-event
-     * allocation (nm_json_dump_append, geometric growth). */
+     * arrival order, delivered ONCE at stream_finish inside the echo
+     * object, freed with the stream. Bytes: '[' then each element's
+     * serialization, then ',', the trailing comma overwritten with ']'
+     * at delivery. Zero per-event allocation (nm_json_dump_append,
+     * geometric growth). */
     char *rdetails;
     size_t rdetails_len;
     size_t rdetails_cap;
     int rdetails_poisoned; /* an append failed: deliver nothing, rather
                             * than a half-built array (never fail the
                             * round — the signature is not the answer). */
+    int rdetails_carrier;  /* at least one element is a real carrier */
+    /* The round's accumulated reasoning trace and the key it arrived
+     * under (the echo mirrors the model's own field: reasoning_content
+     * or reasoning). Reused buffer, delivered inside the echo object. */
+    char *rtrace;
+    size_t rtrace_len;
+    size_t rtrace_cap;
+    const char *rtrace_key; /* "reasoning_content" | "reasoning" | NULL */
 };
 
 void nm_tool_calls_free(NmToolCall *calls, size_t n)
@@ -486,25 +485,49 @@ static void parse_usage(NmJson *uobj, NmUsage *u)
     }
 }
 
-/* Append one raw byte sequence onto the stream's reasoning_details
- * accumulator, growing geometrically (never per event). Returns 1 on
- * success; 0 when the grow failed. */
-static int rd_put(NmChatStream *st, const char *s)
+/* Append one raw byte sequence onto a growable buffer (the stream's
+ * reasoning_details / trace accumulators): geometric growth, never per
+ * event. Returns 1 on success; 0 when the grow failed. */
+static int buf_put(char **buf, size_t *len, size_t *cap, const char *s)
 {
     size_t n = strlen(s);
-    if (st->rdetails_len + n + 1 > st->rdetails_cap) {
-        size_t ncap = st->rdetails_cap ? st->rdetails_cap : 256;
-        while (ncap < st->rdetails_len + n + 1)
+    if (*len + n + 1 > *cap) {
+        size_t ncap = *cap ? *cap : 256;
+        while (ncap < *len + n + 1)
             ncap *= 2;
-        char *nb = realloc(st->rdetails, ncap);
+        char *nb = realloc(*buf, ncap);
         if (!nb)
             return 0;
-        st->rdetails = nb;
-        st->rdetails_cap = ncap;
+        *buf = nb;
+        *cap = ncap;
     }
-    memcpy(st->rdetails + st->rdetails_len, s, n);
-    st->rdetails_len += n;
-    st->rdetails[st->rdetails_len] = '\0';
+    memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+    return 1;
+}
+
+/* A plain reasoning-text fragment: only the trace text wrapped for
+ * transport — type reasoning.text, no non-null signature, no opaque
+ * data payload, and no special format. DeepSeek via Fireworks sends
+ * exactly this per chunk: {"type":"reasoning.text","text":"…",
+ * "format":"unknown","index":0}. A JSON null signature/data is ABSENT,
+ * not a carrier. */
+static int rd_element_is_plain_text(const NmJson *el)
+{
+    if (nm_json_type(el) != NM_JSON_OBJECT)
+        return 0;
+    const char *type = nm_json_str(nm_json_get(el, "type"));
+    if (!type || strcmp(type, "reasoning.text") != 0)
+        return 0;
+    NmJson *sig = nm_json_get(el, "signature");
+    NmJson *data = nm_json_get(el, "data");
+    if ((sig && nm_json_type(sig) != NM_JSON_NULL) ||
+        (data && nm_json_type(data) != NM_JSON_NULL))
+        return 0;
+    const char *format = nm_json_str(nm_json_get(el, "format"));
+    if (format && *format && strcmp(format, "unknown") != 0)
+        return 0;
     return 1;
 }
 
@@ -613,14 +636,30 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
              * with content (never concurrent). Two key spellings:
              * reasoning_content (GLM/Go, OpenRouter) and
              * reasoning (Zen free models, OpenRouter's other shape).
-             * Read the first present one; both carry the same text. */
-            const char *reasoning =
+             * Take the non-empty one and record its key: the echo
+             * mirrors the field the model spoke, recorded per round
+             * (one provider serves models with different spellings). */
+            const char *rnc =
                 nm_json_str(nm_json_get(delta, "reasoning_content"));
-            if (!reasoning)
-                reasoning = nm_json_str(nm_json_get(delta, "reasoning"));
-            if (reasoning && *reasoning && st->on_delta)
-                st->on_delta(NM_STREAM_REASONING, reasoning, NULL, 0,
-                             st->userdata);
+            const char *rpl = nm_json_str(nm_json_get(delta, "reasoning"));
+            const char *reasoning = (rnc && *rnc)   ? rnc
+                                    : (rpl && *rpl) ? rpl
+                                                    : NULL;
+            if (reasoning) {
+                const char *key =
+                    (rnc && *rnc) ? "reasoning_content" : "reasoning";
+                if (!st->rtrace_key)
+                    st->rtrace_key = key;
+                if (!buf_put(&st->rtrace, &st->rtrace_len, &st->rtrace_cap,
+                             reasoning)) {
+                    /* OOM: drop the echo text rather than the round. */
+                    st->rtrace_len = 0;
+                    st->rtrace_key = NULL;
+                }
+                if (st->on_delta)
+                    st->on_delta(NM_STREAM_REASONING, reasoning, NULL, 0,
+                                 st->userdata);
+            }
 
             /* The structured reasoning carrier: delta.reasoning_details[]
              * — one element per chunk, in stream order; a round's full
@@ -639,12 +678,17 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
                 if (nm_json_type(el) != NM_JSON_OBJECT)
                     continue;
                 /* first element opens the array */
-                if (!st->rdetails_len && !rd_put(st, "["))
+                if (!st->rdetails_len &&
+                    !buf_put(&st->rdetails, &st->rdetails_len,
+                             &st->rdetails_cap, "["))
                     continue;
+                if (!rd_element_is_plain_text(el))
+                    st->rdetails_carrier = 1;
                 if (!nm_json_dump_append(el, &st->rdetails,
                                          &st->rdetails_len,
                                          &st->rdetails_cap) ||
-                    !rd_put(st, ",")) {
+                    !buf_put(&st->rdetails, &st->rdetails_len,
+                             &st->rdetails_cap, ",")) {
                     /* Poison: a half-built array must never ride out
                      * (it would reach the session and be dropped by
                      * the composer's malformed guard anyway). The
@@ -783,17 +827,37 @@ static void handle_event(NmChatStream *st, const char *data, size_t len)
  * nm_tool_calls_free); the client forgets the pointer. */
 static void stream_finish(NmChatStream *st)
 {
-    /* The round's reasoning_details array: delivered whole, once, with
-     * the same final-callback delivery the assembled tool calls use.
-     * Borrowed for the call — the receiver copies (agent.c) — and
-     * freed with the stream. A round that carried none delivers
-     * nothing: the field never appears on the wire unless the model
-     * itself sent one. */
-    if (st->rdetails_len > 1 && st->on_delta) {
-        if (st->rdetails[st->rdetails_len - 1] == ',')
-            st->rdetails[st->rdetails_len - 1] = ']'; /* close in place */
-        st->on_delta(NM_STREAM_REASONING_DETAILS, st->rdetails, NULL, 0,
-                     st->userdata);
+    /* The round's echo object: ONE JSON object holding exactly the
+     * message-level members to send back — the carrier array when the
+     * round delivered a real one (the whole array, unmodified and in
+     * order), else the trace under the key it arrived in, else
+     * nothing. Plain-text wrappers are dropped here and never reach
+     * the session. Borrowed for the call (agent.c copies). */
+    if (st->on_delta) {
+        NmJson *echo = NULL;
+        if (st->rdetails_len > 1 && st->rdetails_carrier &&
+            !st->rdetails_poisoned) {
+            if (st->rdetails[st->rdetails_len - 1] == ',')
+                st->rdetails[st->rdetails_len - 1] = ']'; /* close in place */
+            echo = nm_json_new_object();
+            if (echo)
+                nm_json_set(echo, "reasoning_details",
+                            nm_json_new_raw(st->rdetails, st->rdetails_len));
+        } else if (st->rtrace_len > 0 && st->rtrace_key) {
+            echo = nm_json_new_object();
+            if (echo)
+                nm_json_set(echo, st->rtrace_key,
+                            nm_json_new_string(st->rtrace));
+        }
+        if (echo) {
+            char *js = nm_json_dump(echo);
+            nm_json_free(echo);
+            if (js) {
+                st->on_delta(NM_STREAM_REASONING_ECHO, js, NULL, 0,
+                             st->userdata);
+                free(js);
+            }
+        }
     }
     if (st->n_tool_calls > 0 && st->on_delta) {
         st->on_delta(NM_STREAM_CONTENT, NULL, st->tool_calls,
@@ -1651,6 +1715,10 @@ void nm_openai_chat_end(NmChatStream *h)
     h->rdetails = NULL;
     h->rdetails_len = 0;
     h->rdetails_cap = 0;
+    free(h->rtrace);
+    h->rtrace = NULL;
+    h->rtrace_len = 0;
+    h->rtrace_cap = 0;
     free(h);
 }
 

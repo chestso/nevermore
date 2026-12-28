@@ -42,7 +42,7 @@
 #include "test_helpers.h"
 
 /* The process config store the agent resolves `rounds` /
- * `reasoning_echo` from; installed in main(). */
+ * `rounds` from; installed in main(). */
 static NmConfig *g_cfg;
 
 /* setenv with the Windows spelling folded in (the per-test-file helper
@@ -937,13 +937,6 @@ static void test_agent_connect_notice_names_the_family(void)
     "\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0," \
     "\"cost\":0}}\n\n"                                                           \
     "data: [DONE]\n\n"
-
-/* The body of a captured request (past the header block). */
-static const char *request_body(const char *req)
-{
-    const char *sep = strstr(req, "\r\n\r\n");
-    return sep ? sep + 4 : req;
-}
 
 /* A round that came back with NOTHING in it ends the turn. There is no
  * retry: the round produced nothing, the session does not grow an
@@ -2010,38 +2003,65 @@ static void test_agent_exec_command_yields_job(void)
     ag_stop(s, sc.n_rounds);
 }
 
-/* Reasoning (opt-in echo-back): collected on the reasoning channel,
- * re-sent as reasoning_content on the next request carrying the turn
- * when the agent's echo is enabled, and never mixed into the answer
- * text. The canned server scripts reasoning in round 1 (a tool round
- * — the case docs call out) and records round 2's request. */
-static void test_agent_reasoning_collected_and_echoed(void)
+/* Each request's serialized messages array extends the previous
+ * request's byte-for-byte: the prefix-cache invariant. */
+static void assert_messages_extend(const char *prev, const char *next)
+{
+    const char *mp = strstr(prev, "\"messages\":[");
+    const char *mn = strstr(next, "\"messages\":[");
+    ASSERT_NOT_NULL(mp);
+    ASSERT_NOT_NULL(mn);
+    const char *ep = strstr(mp, "],\"stream\"");
+    ASSERT_NOT_NULL(ep);
+    ASSERT_TRUE(memcmp(mp, mn, (size_t)(ep - mp)) == 0);
+}
+
+/* The prefix property across a chat mixing no-trace, trace, carrier
+ * and plain-text-wrapper rounds over several turns: every request's
+ * messages extend the previous request's byte for byte. A message's
+ * reasoning bytes depend only on that message, the current model and
+ * the endpoint. */
+static void test_agent_echo_prefix_property(void)
 {
     reset_capture();
     write_fixture();
 
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
+    sc.n_rounds = 4;
+    /* Round 0: tool call with no reasoning at all. */
     sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"let me think \"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"about the edit\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_r\",\"type\":\"function\",\"function\":"
+        "\"id\":\"call_p1\",\"type\":\"function\",\"function\":"
         "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
         "\\\"}\"}}]}}]}\n\n"
         "data: [DONE]\n\n";
+    /* Round 1: tool call with a trace (reasoning_content). */
     sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
+        "\"reasoning_content\":\"trace two\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_p2\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
+        "\\\"}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    /* Round 2: final answer with a carrier array (and a trace beside it). */
+    sc.sse[2] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\","
+        "\"reasoning_content\":\"trace three\","
+        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
+        "\"signature\":\"sig-echo\",\"format\":\"google-gemini-v1\"}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    /* Turn 2: plain answer with a trace. */
+    sc.sse[3] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"second answer\","
+        "\"reasoning_content\":\"trace four\"}}]}\n\n"
         "data: [DONE]\n\n";
     NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
     ASSERT_NOT_NULL(s);
 
     char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
     const NmProvider *p = nm_provider_by_name("ollama:local");
     ASSERT_NOT_NULL(p);
 
@@ -2052,175 +2072,30 @@ static void test_agent_reasoning_collected_and_echoed(void)
     nm_agent_on_tool(agent, cap_tool);
     nm_agent_on_state(agent, cap_state);
 
-    /* The echo mode is the store's `reasoning_echo` key; `all` is the
-     * widest mode (the pre-granularity "on") and the built-in default
-     * — set here so the test does not lean on the default. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0); /* nothing sent yet */
-
-    int rc = nm_agent_start(agent, "read the fixture", NULL, 0);
-    rc = agent_drive(s, agent, 2000);
+    ASSERT_EQ(nm_agent_start(agent, "turn one", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 4000), 0);
     ag_take(s);
-    ASSERT_EQ(rc, 0);
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "all done"); /* answer only */
-    ASSERT_STR_EQ(g_reasoning, "let me think about the edit");
-
-    /* Round 2 carries the assistant tool_calls message with the
-     * reasoning echoed as reasoning_content (what the echo mode
-     * asked for). */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "let me think about the edit") != NULL);
-
-    /* That request carried a trace, so the mode is now FROZEN for the
-     * conversation (see the freeze tests below). */
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The echo is OFF when the user says so: the trace is still received
- * and displayed (the reasoning channel + the session's copy), it just
- * never rides back to the provider. Same scripted turn as the test
- * above, with the key turned off. */
-static void test_agent_reasoning_not_echoed_when_off(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"let me think \"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"about the edit\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_r\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_OFF);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    int rc = nm_agent_start(agent, "read the fixture", NULL, 0);
-    rc = agent_drive(s, agent, 2000);
+    ASSERT_EQ(nm_agent_start(agent, "turn two", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 4000), 0);
     ag_take(s);
-    ASSERT_EQ(rc, 0);
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+    ASSERT_EQ(g_n_requests, 4);
 
-    /* Receiving and showing are unaffected: the trace arrived on the
-     * reasoning channel, stayed out of the answer, and the tool round
-     * ran as usual. */
-    ASSERT_STR_EQ(g_text, "all done");
-    ASSERT_STR_EQ(g_reasoning, "let me think about the edit");
-    ASSERT_STR_EQ(g_tool_seq, "SE");
+    for (int i = 1; i < g_n_requests; i++)
+        assert_messages_extend(g_requests[i - 1], g_requests[i]);
 
-    /* The wire, though, carries no trace: the assistant tool_calls
-     * message goes back with its calls and nothing else. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "let me think") == NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "about the edit") == NULL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The DEFAULT is `all`: with no key set anywhere the trace rides back,
- * unprompted — the copy is what the provider's own wire wants on a
- * replayed round, and the key is there to turn it off. Same scripted
- * turn as the test above, with nothing set. */
-static void test_agent_reasoning_echoed_by_default(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"let me think \"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"about the edit\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_r\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* No key set anywhere: the built-in default is `all`. */
-    ASSERT_EQ(nm_config_source(g_cfg, NM_CFG_KEY_REASONING_ECHO),
-              NM_CFG_DEFAULT);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    int rc = nm_agent_start(agent, "read the fixture", NULL, 0);
-    rc = agent_drive(s, agent, 2000);
-    ag_take(s);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-
-    /* The tool-call message goes back with the round's trace. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "let me think about the edit") != NULL);
-    /* And the request that carried it froze the mode. */
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
+    /* The trace round echoed its trace under reasoning_content. */
+    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\":\"trace two\"") !=
+                NULL);
+    /* The carrier round echoed the carrier alone, never its trace text. */
+    ASSERT_TRUE(strstr(g_requests[3],
+                       "\"reasoning_details\":[{\"type\":\"reasoning.text\","
+                       "\"signature\":\"sig-echo\",\"format\":"
+                       "\"google-gemini-v1\"}]") != NULL);
+    ASSERT_TRUE(strstr(g_requests[3], "trace three") == NULL);
+    ASSERT_TRUE(strstr(g_requests[3], "\"reasoning_content\":\"trace four\"") ==
+                NULL); /* its own message joins next request */
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
@@ -2228,226 +2103,166 @@ static void test_agent_reasoning_echoed_by_default(void)
     remove(FIXTURE);
 }
 
-/* The wire that NEEDS the echo gets it by default: opencode:go's
- * `deepseek` endpoint 400s a replayed tool-call turn that omits
- * `reasoning_content` (docs/OPENCODE-API.md §3), and with NO store key
- * set the round goes back WITH the trace — the built-in default (`all`)
- * covers that wire, and every other one. Same scripted tool round as
- * the test above. */
-static void test_agent_reasoning_echo_default_on_the_wire_that_needs_it(void)
+/* A→B→A: B never receives A's echo; A's echo returns unchanged when
+ * the model switches back. */
+static void test_agent_echo_model_switch(void)
 {
     reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"let me think \"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"about the edit\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_r\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("opencode:go");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* No store key set: the built-in default is the mode. */
-    ASSERT_EQ(nm_config_source(g_cfg, NM_CFG_KEY_REASONING_ECHO),
-              NM_CFG_DEFAULT);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    int rc = nm_agent_start(agent, "read the fixture", NULL, 0);
-    rc = agent_drive(s, agent, 2000);
-    ag_take(s);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "all done");
-
-    /* The tool-call round goes back WITH the trace, unprompted. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-}
-
-/* An explicit user setting OVERRIDES the built-in default: `off` on
- * opencode:go — the wire that 400s a replayed tool-call turn without
- * the trace — keeps the trace off the wire. */
-static void test_agent_reasoning_echo_user_overrides_the_default(void)
-{
-    reset_capture();
-    write_fixture();
-
-    const NmProvider *p = nm_provider_by_name("opencode:go");
-    ASSERT_NOT_NULL(p);
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-
-    /* No key: the built-in default applies. */
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_reasoning_echo_next(agent), NM_REASONING_ECHO_ALL);
-    /* An explicit store value wins over it. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off");
-    ASSERT_EQ(nm_config_source(g_cfg, NM_CFG_KEY_REASONING_ECHO),
-              NM_CFG_RUNTIME);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_OFF);
-    ASSERT_EQ(nm_agent_reasoning_echo_next(agent), NM_REASONING_ECHO_OFF);
-    /* `all` too. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_reasoning_echo_next(agent), NM_REASONING_ECHO_ALL);
-
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    remove(FIXTURE);
-}
-
-/* The mode's SCOPE: `tools` re-sends only the traces riding messages
- * that carry tool_calls — the case the upstream replay check actually
- * bites (docs/OPENCODE-API.md §3) — never a plain answer's. Scripted:
- * turn 1 is a plain answer with a trace, turn 2 is a tool round (with
- * a trace) whose final round answers. */
-static void test_agent_reasoning_echo_tools_scope(void)
-{
-    reset_capture();
-    write_fixture();
 
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
     sc.n_rounds = 3;
     sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"first think\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a one\","
+        "\"reasoning_content\":\"echo-a\"}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"let me think \"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"about the edit\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_r\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"b one\","
+        "\"reasoning_content\":\"echo-b\"}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a two\"}}]}\n\n"
         "data: [DONE]\n\n";
     NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
     ASSERT_NOT_NULL(s);
 
     char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
     const NmProvider *p = nm_provider_by_name("ollama:local");
     ASSERT_NOT_NULL(p);
 
     NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    NmAgent *agent = nm_agent_new(p, "model-a", tools, NULL);
     nm_agent_set_endpoint(agent, base, NULL);
     nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
     nm_agent_on_state(agent, cap_state);
 
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "tools");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TOOLS);
-
-    nm_agent_start(agent, "first question", NULL, 0);
+    ASSERT_EQ(nm_agent_start(agent, "one", NULL, 0), 0);
     ASSERT_EQ(agent_drive(s, agent, 2000), 0);
     ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    nm_agent_start(agent, "read the fixture", NULL, 0);
+    nm_agent_set_model(agent, "model-b");
+    ASSERT_EQ(nm_agent_start(agent, "two", NULL, 0), 0);
     ASSERT_EQ(agent_drive(s, agent, 2000), 0);
     ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+    ASSERT_EQ(g_n_requests, 2);
+    /* B's request carries neither A's echo nor anything from A's field. */
+    ASSERT_TRUE(strstr(g_requests[1], "echo-a") == NULL);
 
+    nm_agent_set_model(agent, "model-a");
+    ASSERT_EQ(nm_agent_start(agent, "three", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
     ASSERT_EQ(g_n_requests, 3);
-    /* Request 2 replays the plain answer: `tools` leaves its trace off
-     * the wire (the trace is still in the session and on screen). */
-    ASSERT_TRUE(strstr(g_requests[1], "first answer") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "first think") == NULL);
-    /* Request 3 replays the tool-call round: that message's trace rides
-     * back, and the answer's still does not. */
-    ASSERT_TRUE(strstr(g_requests[2], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "about the edit") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "first think") == NULL);
-    /* The tool round is what froze the mode. */
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TOOLS);
+    /* A's echo is back, unchanged; B's message never echoes to A. */
+    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\":\"echo-a\"") !=
+                NULL);
+    ASSERT_TRUE(strstr(g_requests[2], "echo-b") == NULL);
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
     ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
 }
 
-/* A tool-call round that streamed NO trace carries no field from the
- * agent: the presence placeholder is an endpoint quirk (OpenCode Go's
- * DeepSeek endpoint), not the composer's to invent. Scripted: two tool
- * rounds (first with a trace, second without) and a final answer. */
-static void test_agent_reasoning_echo_tools_covers_traceless_round(void)
+static NmAgent *g_switch_agent;
+static int g_switched;
+
+static void cap_delta_switch_model(NmStreamChannel channel,
+                                   const char *delta_text,
+                                   const NmToolCall *calls, size_t n_calls,
+                                   void *userdata)
+{
+    cap_delta(channel, delta_text, calls, n_calls, userdata);
+    if (!g_switched && channel == NM_STREAM_REASONING && delta_text) {
+        g_switched = 1;
+        nm_agent_set_model(g_switch_agent, "model-b");
+    }
+}
+
+/* A switch while the round streams: the echo belongs to the model the
+ * round was REQUESTED with. */
+static void test_agent_echo_switch_mid_round(void)
 {
     reset_capture();
-    write_fixture();
+    g_switched = 0;
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 2;
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"one\","
+        "\"reasoning_content\":\"mid-a\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"two\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "model-a", tools, NULL);
+    g_switch_agent = agent;
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta_switch_model);
+    nm_agent_on_state(agent, cap_state);
+
+    ASSERT_EQ(nm_agent_start(agent, "one", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(g_switched, 1);
+    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+
+    const NmSession *sess = nm_agent_session(agent);
+    const NmSessionMessage *last = NULL;
+    for (size_t i = 0; i < nm_session_len(sess); i++) {
+        const NmSessionMessage *m = nm_session_get(sess, i);
+        if (m->role == NM_ROLE_ASSISTANT)
+            last = m;
+    }
+    ASSERT_NOT_NULL(last);
+    ASSERT_STR_EQ(last->echo_model, "model-a");
+
+    /* Under model-b the next request carries no echo; back under
+     * model-a it does. */
+    ASSERT_EQ(nm_agent_start(agent, "two", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_TRUE(strstr(g_requests[1], "mid-a") == NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
+}
+
+/* Field mirroring: reasoning returns as reasoning, reasoning_content
+ * as reasoning_content. */
+static void test_agent_echo_field_mirroring(void)
+{
+    reset_capture();
 
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
     sc.n_rounds = 3;
     sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"one\","
+        "\"reasoning\":\"raw-a\"}}]}\n\n"
         "data: [DONE]\n\n";
-    /* Round 2: no reasoning channel at all — straight to the call. */
     sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"two\","
+        "\"reasoning_content\":\"raw-b\"}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all done\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"three\"}}]}\n\n"
         "data: [DONE]\n\n";
     NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
     ASSERT_NOT_NULL(s);
 
     char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
     const NmProvider *p = nm_provider_by_name("ollama:local");
     ASSERT_NOT_NULL(p);
 
@@ -2455,44 +2270,105 @@ static void test_agent_reasoning_echo_tools_covers_traceless_round(void)
     NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
     nm_agent_set_endpoint(agent, base, NULL);
     nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
     nm_agent_on_state(agent, cap_state);
 
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "tools");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TOOLS);
-
-    nm_agent_start(agent, "read the fixture twice", NULL, 0);
+    ASSERT_EQ(nm_agent_start(agent, "one", NULL, 0), 0);
     ASSERT_EQ(agent_drive(s, agent, 2000), 0);
     ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "all done");
-
+    ASSERT_STR_EQ(g_reasoning, "raw-a");
+    ASSERT_EQ(nm_agent_start(agent, "two", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(nm_agent_start(agent, "three", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
     ASSERT_EQ(g_n_requests, 3);
-    /* Round 2's request replays round 1 with its real trace. */
-    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "trace one") != NULL);
-    /* Round 3's request replays BOTH tool rounds: round 1's trace rides
-     * back as before, and round 2 — which streamed none — carries no
-     * field (the placeholder is an endpoint fact, not the agent's). */
-    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\":\"\"") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "trace one") != NULL);
-    /* The trace-less round is a tool-call message like any other: the
-     * field's presence on the wire froze the mode. */
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TOOLS);
+
+    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning\":\"raw-a\"") != NULL);
+    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
+    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning\":\"raw-a\"") != NULL);
+    ASSERT_TRUE(strstr(g_requests[2],
+                       "\"reasoning_content\":\"raw-b\"") != NULL);
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
     ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
+}
+
+/* Form choice: a carrier rides alone; a plain-text wrapper (including
+ * one whose signature is JSON null) is dropped and the trace rides. */
+static void test_agent_echo_form_choice(void)
+{
+    reset_capture();
+
+    struct ServerScript sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.n_rounds = 3;
+    /* Wrapper with signature:null — not a carrier; trace rides. */
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"one\","
+        "\"reasoning_content\":\"wrap trace\","
+        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
+        "\"text\":\"wrap trace\",\"format\":\"unknown\","
+        "\"signature\":null}]}}]}\n\n"
+        "data: [DONE]\n\n";
+    /* Real carrier — rides alone, its trace text is suppressed. */
+    sc.sse[1] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"two\","
+        "\"reasoning_content\":\"carrier trace\","
+        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
+        "\"signature\":\"sig-real\",\"format\":\"google-gemini-v1\"}]}}]}"
+        "\n\n"
+        "data: [DONE]\n\n";
+    sc.sse[2] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"three\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
+    ASSERT_NOT_NULL(s);
+
+    char base[64];
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
+    const NmProvider *p = nm_provider_by_name("ollama:local");
+    ASSERT_NOT_NULL(p);
+
+    NmToolset *tools = nm_toolset_new_defaults();
+    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    nm_agent_set_endpoint(agent, base, NULL);
+    nm_agent_on_delta(agent, cap_delta);
+    nm_agent_on_state(agent, cap_state);
+
+    ASSERT_EQ(nm_agent_start(agent, "one", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(nm_agent_start(agent, "two", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(nm_agent_start(agent, "three", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    ag_take(s);
+    ASSERT_EQ(g_n_requests, 3);
+
+    /* Request 2 (after wrapper round): no reasoning_details, trace rides. */
+    ASSERT_TRUE(strstr(g_requests[1], "reasoning_details") == NULL);
+    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\":\"wrap trace\"") !=
+                NULL);
+    /* Request 3 (after carrier round): carrier rides, carrier trace text
+     * does not. */
+    ASSERT_TRUE(strstr(g_requests[2],
+                       "\"reasoning_details\":[{\"type\":\"reasoning.text\","
+                       "\"signature\":\"sig-real\",\"format\":"
+                       "\"google-gemini-v1\"}]") != NULL);
+    ASSERT_TRUE(strstr(g_requests[2], "carrier trace") == NULL);
+
+    nm_agent_free(agent);
+    nm_toolset_free(tools);
+    ag_stop(s, sc.n_rounds);
 }
 
 /* The trace-less tool-call placeholder is an endpoint fact: OpenCode Go
  * (whose DeepSeek endpoint 400s without the field) sends
  * `"reasoning_content":""` on a tool-call message with no echo; another
- * provider sends nothing. Scripted: one trace-less tool round then a
- * final answer, run once per provider. */
+ * provider sends nothing. */
 static void test_agent_tool_placeholder_is_opencode_go_only(void)
 {
     const char *sse[2] = {
@@ -2521,7 +2397,7 @@ static void test_agent_tool_placeholder_is_opencode_go_only(void)
         nm_agent_on_tool(agent, cap_tool);
         nm_agent_on_state(agent, cap_state);
 
-        nm_agent_start(agent, "go", NULL, 0);
+        ASSERT_EQ(nm_agent_start(agent, "go", NULL, 0), 0);
         ASSERT_EQ(agent_drive(s, agent, 2000), 0);
         ag_take(s);
         ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
@@ -2535,1512 +2411,104 @@ static void test_agent_tool_placeholder_is_opencode_go_only(void)
     }
 }
 
-/* Nothing has ridden the wire yet, so nothing is frozen: the mode
- * follows the store between turns. Three plain-answer turns (the mode
- * is `tools` for the last one, which has no tool-call message in the
- * history to attach anything to — so still no trace on the wire). */
-static void test_agent_reasoning_mode_change_before_send_applies(void)
+/* Save and load: the echo and its model survive, the re-save is
+ * byte-identical, and a loaded chat follows the model rule. */
+static void test_agent_echo_save_load_and_model_rule(void)
 {
     reset_capture();
-    write_fixture();
 
     struct ServerScript sc;
     memset(&sc, 0, sizeof(sc));
     sc.n_rounds = 3;
     sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"saved answer\","
+        "\"reasoning_content\":\"saved echo\"}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace two\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"same model\"}}]}\n\n"
         "data: [DONE]\n\n";
     sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace three\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer three\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"other model\"}}]}\n\n"
         "data: [DONE]\n\n";
     NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
     ASSERT_NOT_NULL(s);
 
     char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1", nm_ts_port(s));
     const NmProvider *p = nm_provider_by_name("ollama:local");
     ASSERT_NOT_NULL(p);
 
     NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+    NmAgent *agent = nm_agent_new(p, "model-a", tools, NULL);
     nm_agent_set_endpoint(agent, base, NULL);
     nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
     nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all");
-    nm_agent_start(agent, "one", NULL, 0);
+    ASSERT_EQ(nm_agent_start(agent, "save me", NULL, 0), 0);
     ASSERT_EQ(agent_drive(s, agent, 2000), 0);
     ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    /* Request 1 had no history to replay, so no trace went out. */
-    ASSERT_TRUE(strstr(g_requests[0], "reasoning_content") == NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
 
-    /* Off now — and it applies: nothing on the wire is pinned yet. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_OFF);
-    nm_agent_start(agent, "two", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_TRUE(strstr(g_requests[1], "answer one") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "trace one") == NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
+#ifdef _WIN32
+    const char *path = "C:\\Users\\Public\\nm-agent-echo-save.md";
+    const char *path2 = "C:\\Users\\Public\\nm-agent-echo-save2.md";
+#else
+    const char *path = "/tmp/nm-agent-echo-save.md";
+    const char *path2 = "/tmp/nm-agent-echo-save2.md";
+#endif
+    const NmSession *sess = nm_agent_session(agent);
+    ASSERT_NOT_NULL(sess);
+    ASSERT_EQ(nm_session_save(sess, path), 0);
+    char reason[64];
+    NmSession *loaded = nm_session_load(path, reason, sizeof(reason));
+    ASSERT_NOT_NULL(loaded);
+    ASSERT_STR_EQ(reason, "");
+    NmSession *loaded2 = nm_session_load(path, reason, sizeof(reason));
+    ASSERT_NOT_NULL(loaded2);
+    ASSERT_EQ(nm_session_save(loaded, path2), 0);
 
-    /* And so does `tools` — still no trace has been sent, so the mode
-     * is not latched; `tools` simply has no eligible message yet. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "tools");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TOOLS);
-    nm_agent_start(agent, "three", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(g_n_requests, 3);
-    ASSERT_TRUE(strstr(g_requests[2], "answer two") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "reasoning_content") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "trace two") == NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* Once a request HAS carried a trace, the mode is FROZEN: the store's
- * new value is inert for this conversation, because a prefix that
- * gains or loses a reasoning_content field is a different prefix
- * (prompt cache — and the replay check the echo answers). Scripted:
- * `all` for two turns (the second replays the first's trace and freezes
- * the mode), then the key is switched off; the third request must still
- * carry the traces. */
-static void test_agent_reasoning_echo_freezes_once_sent(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace two\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"trace three\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer three\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all");
-    nm_agent_start(agent, "one", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0); /* nothing sent yet */
-
-    /* Turn 2 replays turn 1's trace: the mode freezes here. */
-    nm_agent_start(agent, "two", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "trace one") != NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-
-    /* Switching the key off does NOT reshape this conversation's
-     * prefix — the frozen mode is what the next request uses. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"), 0);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_ALL);
-    nm_agent_start(agent, "three", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(g_n_requests, 3);
-    ASSERT_TRUE(strstr(g_requests[2], "trace one") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "trace two") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\"") != NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* ------------------------------------------------------------------ */
-/* `turn`: the active turn only, the strip at the boundary               */
-/* ------------------------------------------------------------------ */
-
-/* Defined below with the image tests (the image section owns it). */
-static int count_substr(const char *hay, const char *needle);
-
-/* The turn mode's scope: inside the active turn it is identical to
- * `all` (tool-call trace or "", answer trace), at the boundary the
- * older turns are stripped — an old tool-call message keeps the field
- * as "" (the presence placeholder, docs/OPENCODE-API.md §3), an old
- * plain answer loses its field entirely. Scripted: two turns, each a
- * tool round then a traced answer. */
-static void test_agent_reasoning_echo_turn_scope(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 4;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"call trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_t1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"answer trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"call trace two\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_t2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[3] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"answer trace two\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "turn");
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TURN);
-
-    nm_agent_start(agent, "first", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    nm_agent_start(agent, "second", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_EQ(g_n_requests, 4);
-
-    /* Request 2 (turn 1's tool round, turn 1 active): everything
-     * in-turn rides — the round's real trace on its tool-call message,
-     * no placeholder needed. */
-    ASSERT_TRUE(strstr(g_requests[1], "call trace one") != NULL);
-    ASSERT_EQ(count_substr(g_requests[1], "\"reasoning_content\":\"\""), 0);
-    /* Same-turn prefix: request 2's messages extend request 1's
-     * byte-for-byte (the invariant inside a turn). */
-    const char *m1 = strstr(g_requests[0], "\"messages\":[");
-    const char *m2 = strstr(g_requests[1], "\"messages\":[");
-    ASSERT_NOT_NULL(m1);
-    ASSERT_NOT_NULL(m2);
-    const char *end1 = strstr(m1, "],\"stream\"");
-    ASSERT_NOT_NULL(end1);
-    ASSERT_TRUE(memcmp(m1, m2, (size_t)(end1 + 1 - m1) - 1) == 0);
-
-    /* Request 3 (turn 2's tool round; turn 1 is now OLDER): the old
-     * tool-call message loses its field and the old answer loses its
-     * field entirely — the strip, and nothing else changed. */
-    ASSERT_TRUE(strstr(g_requests[2], "the quick brown fox") != NULL);
-    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 0);
-    ASSERT_TRUE(strstr(g_requests[2], "call trace one") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "answer trace one") == NULL);
-
-    /* Request 4 (turn 2's answer round): turn 2 rides in full, turn 1
-     * stays stripped. */
-    ASSERT_TRUE(strstr(g_requests[3], "call trace two") != NULL);
-    ASSERT_TRUE(strstr(g_text, "answer two") != NULL);
-    ASSERT_EQ(count_substr(g_requests[3], "\"reasoning_content\":\"\""), 0);
-    ASSERT_TRUE(strstr(g_requests[3], "call trace one") == NULL);
-    ASSERT_TRUE(strstr(g_requests[3], "answer trace one") == NULL);
-    /* And request 4's messages extend request 3's byte-for-byte: the
-     * strip happened once, at the boundary, and never again (the
-     * same discipline as the image-aging rule's ONE change). */
-    const char *m3 = strstr(g_requests[2], "\"messages\":[");
-    const char *m4 = strstr(g_requests[3], "\"messages\":[");
-    ASSERT_NOT_NULL(m3);
-    ASSERT_NOT_NULL(m4);
-    const char *end3 = strstr(m3, "],\"stream\"");
-    ASSERT_NOT_NULL(end3);
-    ASSERT_TRUE(memcmp(m3, m4, (size_t)(end3 + 1 - m3) - 1) == 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The boundary is the REAL user message that started the turn, never
- * derived from roles: a tool-image fan-out (a user-role message
- * appended inside the turn) does not start a turn, so the traces
- * streamed before it still ride. A role-derived boundary ("a user
- * message after a tool result is a turn start") would strip exactly
- * this. Scripted: one turn, two rounds — round 1's tool call reads an
- * IMAGE (the fan-out lands after its tool result), and round 2 answers. */
-static void test_agent_reasoning_echo_turn_boundary_is_real_message(void)
-{
-    reset_capture();
-    static const unsigned char local_png[] = {
-        0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, /* signature */
-        0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',  /* IHDR      */
-        0x00, 0x00, 0x00, 0x40,                      /* width 64  */
-        0x00, 0x00, 0x00, 0x20                       /* height 32 */
-    };
-    const char *img = "nm-agent-turn-img.png";
-    FILE *f = fopen(img, "wb");
+    static char b1[8192], b2[8192];
+    FILE *f = fopen(path, "rb");
     ASSERT_NOT_NULL(f);
-    fwrite(local_png, 1, sizeof(local_png), f);
+    size_t n1 = fread(b1, 1, sizeof(b1) - 1, f);
     fclose(f);
+    b1[n1] = '\0';
+    FILE *g = fopen(path2, "rb");
+    ASSERT_NOT_NULL(g);
+    size_t n2 = fread(b2, 1, sizeof(b2) - 1, g);
+    fclose(g);
+    b2[n2] = '\0';
+    remove(path);
+    remove(path2);
+    ASSERT_STR_EQ(b2, b1);
 
-    char sse0[1024];
-    snprintf(sse0, sizeof(sse0),
-             "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-             "\"reasoning_content\":\"image round trace\"}}]}\n\n"
-             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"id\":\"call_img\",\"type\":\"function\",\"function\":"
-             "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"%s"
-             "\\\"}\"}}]}}]}\n\n"
-             "data: [DONE]\n\n",
-             img);
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] = sse0;
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"image fan-out done\"}}]}\n"
-        "\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "turn");
-
-    nm_agent_start(agent, "loop with an image", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+    /* A loaded chat follows the model rule: matching model echoes,
+     * a different model does not. */
+    NmAgent *a2 = nm_agent_new(p, "model-a", tools, NULL);
+    ASSERT_EQ(nm_agent_adopt_session(a2, loaded), 0);
+    nm_agent_set_endpoint(a2, base, NULL);
+    nm_agent_on_delta(a2, cap_delta);
+    nm_agent_on_state(a2, cap_state);
+    ASSERT_EQ(nm_agent_start(a2, "same", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, a2, 2000), 0);
     ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "image fan-out done");
-    ASSERT_EQ(g_n_requests, 2);
-
-    /* The fan-out landed (an image part on the wire) and round 2's
-     * request — built AFTER it — still carries the image round's
-     * trace: the fan-out message did not start a turn, and no strip
-     * ran anywhere in this turn. */
-    ASSERT_TRUE(strstr(g_requests[1], "\"type\":\"image_url\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "image round trace") != NULL);
-    ASSERT_EQ(count_substr(g_requests[1], "\"reasoning_content\":\"\""), 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(img);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* A cancelled turn leaves its messages in the session; the next start
- * makes them OLDER, and the strip applies to them like any other old
- * turn — the tool-call message keeps "" (presence), its trace is gone.
- * Scripted: a tool call streamed with a trace, cancelled before the
- * tool ran; then a plain-answer turn. */
-static void test_agent_reasoning_echo_turn_interrupted_turn(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"interrupted trace\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_ix\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"after cancel\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "turn");
-
-    /* Stream to the tool phase, then abandon the turn. */
-    ASSERT_EQ(nm_agent_start(agent, "interrupt me", NULL, 0), 0);
-    for (int i = 0; i < 2000 && nm_agent_state(agent) == NM_AGENT_STREAMING;
-         i++) {
-        int fd = agent_fd(agent);
-        if (fd >= 0)
-            nm_ts_wait(s, fd, agent_interest(agent), 10); /* THE wait */
-        ASSERT_EQ(nm_agent_step(agent), 0);
-    }
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_RUNNING_TOOL);
-    nm_agent_cancel(agent);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_IDLE);
-
-    /* The next turn: the interrupted turn's messages are older, so the
-     * request strips their trace — exactly the shape of an ordinary old
-     * turn. Nothing special. */
-    ASSERT_EQ(nm_agent_start(agent, "carry on", NULL, 0), 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "after cancel");
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "carry on") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_call_id\":\"call_ix\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "interrupted trace") == NULL);
-    ASSERT_EQ(count_substr(g_requests[1], "\"reasoning_content\":\"\""), 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* `turn` freezes like every mode: the first request that actually
- * carried a field latches it, and a later `all` in the store is inert
- * for this conversation (a change applies to the next chat). Scripted:
- * a tool round (whose request carries the trace on the ACTIVE call —
- * the latch fires here), a traced answer, then the store switched to
- * `all` before the next turn. */
-static void test_agent_reasoning_echo_turn_freezes_once_sent(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"latch trace\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_l1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"answer trace one\"}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "turn");
-    nm_agent_start(agent, "first", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    /* Request 2 replayed the active call with its real trace: frozen. */
-    ASSERT_TRUE(strstr(g_requests[1], "latch trace") != NULL);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TURN);
-
-    /* The store now says `all`: inert — the frozen mode decides. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "all"),
-              0);
-    nm_agent_start(agent, "second", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(g_n_requests, 3);
-    ASSERT_TRUE(strstr(g_text, "answer two") != NULL);
-    /* The old turn stays stripped (mode still `turn`), the new mode
-     * never resurrects anything: the strip is one-way, like every
-     * frozen mode. */
-    ASSERT_TRUE(strstr(g_requests[2], "latch trace") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "answer trace one") == NULL);
-    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 0);
-    ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TURN);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The signature echo under `turn`: STRICT echo-back holds at the
- * boundary too — an older message's array is dropped (no placeholder:
- * the knob cannot fabricate the field), the active turn's arrays ride
- * as usual. Scripted: turn 1 = a tool round with an array, then an
- * answer round with an array; turn 2 = a tool round with an array. */
-static void test_agent_signature_echo_turn_scope(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 4;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-one\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_st1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.encrypted\","
-        "\"data\":\"blob-two\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer one\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-three\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_st2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[3] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"answer two\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "turn");
-    /* The trace echo stays off: this test is about the signature's
-     * scope alone. */
-    nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off");
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_TURN);
-
-    nm_agent_start(agent, "first", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    nm_agent_start(agent, "second", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_EQ(g_n_requests, 4);
-
-    /* Request 2 (turn 1's answer round): the ACTIVE tool call's array
-     * rides (latched here), the trace echo never fired. */
-    ASSERT_TRUE(strstr(g_requests[1], "sig-one") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    /* Request 3 (turn 2's tool round): turn 1's arrays are gone — and
-     * no placeholder stands in (strict echo-back), so the field
-     * disappears with the boundary. */
-    ASSERT_TRUE(strstr(g_requests[2], "sig-one") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "blob-two") == NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "reasoning_details") == NULL);
-
-    /* Request 4: turn 2's own array rides, turn 1 stays stripped. */
-    ASSERT_TRUE(strstr(g_requests[3], "sig-three") != NULL);
-    ASSERT_TRUE(strstr(g_requests[3], "sig-one") == NULL);
-    ASSERT_TRUE(strstr(g_requests[3], "blob-two") == NULL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* ------------------------------------------------------------------ */
-/* The signature echo: the round's reasoning_details array replayed     */
-/* ------------------------------------------------------------------ */
-
-/* Under `tools`, a tool-call round's array rides the SAME message that
- * carries its tool_calls — the thought signature goes back WITH the
- * tool result, which is the whole point. The trace echo is turned off
- * here (the two knobs are independent). */
-static void test_agent_signature_echoed_under_tools(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-one\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_s1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.encrypted\","
-        "\"data\":\"blob-two\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_s2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"both read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "tools"),
-              0);
-    /* The trace echo is off here: the two knobs are independent, and
-     * this test is about the signature's scope. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_TOOLS);
-    nm_agent_start(agent, "read it twice", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "both read");
-    ASSERT_EQ(g_n_requests, 3);
-
-    /* Request 2 replays round 1's tool message WITH its array, and the
-     * trace echo never fired (it is off): only the signature rode. */
-    ASSERT_TRUE(strstr(g_requests[1],
-                       "\"reasoning_details\":[{\"type\":"
-                       "\"reasoning.text\",\"signature\":\"sig-one\"}]") !=
+    ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\":\"saved echo\"") !=
                 NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
 
-    /* Request 3 replays BOTH tool messages with their own arrays. */
-    ASSERT_TRUE(strstr(g_requests[2], "sig-one") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "blob-two") != NULL);
+    NmAgent *a3 = nm_agent_new(p, "model-b", tools, NULL);
+    ASSERT_EQ(nm_agent_adopt_session(a3, loaded2), 0);
+    nm_agent_set_endpoint(a3, base, NULL);
+    nm_agent_on_delta(a3, cap_delta);
+    nm_agent_on_state(a3, cap_state);
+    nm_agent_set_model(a3, "model-b");
+    ASSERT_EQ(nm_agent_start(a3, "other", NULL, 0), 0);
+    ASSERT_EQ(agent_drive(s, a3, 2000), 0);
+    ag_take(s);
+    ASSERT_TRUE(strstr(g_requests[2], "saved echo") == NULL);
 
     nm_agent_free(agent);
+    nm_agent_free(a2);
+    nm_agent_free(a3);
     nm_toolset_free(tools);
     ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The echo is OFF when the user says so: the array is received and
- * kept, but no request carries it, and nothing freezes. */
-static void test_agent_signature_not_echoed_when_off(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-one\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_d1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_OFF);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-
-    ASSERT_EQ(g_n_requests, 2);
-    for (int i = 0; i < g_n_requests; i++)
-        ASSERT_TRUE(strstr(g_requests[i], "reasoning_details") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 0);
-
-    /* It was kept anyway: the knob decides replay, never receipt. */
-    const NmSession *sess = nm_agent_session(agent);
-    ASSERT_NOT_NULL(sess);
-    const NmSessionMessage *call_msg = NULL;
-    for (size_t i = 0; i < nm_session_len(sess); i++) {
-        const NmSessionMessage *m = nm_session_get(sess, i);
-        if (m->role == NM_ROLE_ASSISTANT && m->tool_calls_json)
-            call_msg = m;
-    }
-    ASSERT_NOT_NULL(call_msg);
-    ASSERT_NOT_NULL(call_msg->reasoning_details_json);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-}
-
-/* The DEFAULT is `all`: with no key set anywhere the array rides back
- * with the tool result — the strict echo-back of what the model itself
- * sent. Same scripted turn as the test above, with nothing set. */
-static void test_agent_signature_echoed_by_default(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-one\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_d1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* No key set anywhere: the built-in default is `all`. */
-    ASSERT_EQ(nm_config_source(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO),
-              NM_CFG_DEFAULT);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-
-    /* The tool message goes back with the round's own array — the
-     * elements the model sent, byte for byte. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "sig-one") != NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-}
-
-/* A reasoning_details array that carries ONLY plain reasoning.text
- * fragments (no signature, no opaque payload, format "unknown" —
- * DeepSeek via OpenRouter/Fireworks) is not a carrier: it stays in the
- * session but never rides the wire, even under `all`. Replaying it on
- * older assistant messages trips an upstream token-boundary newline
- * artifact. */
-static void test_agent_signature_plain_text_details_not_echoed(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"thinking\",\"reasoning_details\":["
-        "{\"type\":\"reasoning.text\",\"text\":\"thinking\","
-        "\"format\":\"unknown\",\"index\":0}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_pt1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* The trace echo is off: this test is about the structured carrier. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    /* Default signature mode (all) — still: no carrier, no field. */
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "read");
-    ASSERT_EQ(g_n_requests, 2);
-
-    /* The wire carries the tool call but not the text wrapper. */
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_details") == NULL);
-    /* Nothing was sent, so the signature latch did not fire. */
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 0);
-
-    /* Receipt and the session are untouched: the array is kept. */
-    const NmSession *sess = nm_agent_session(agent);
-    ASSERT_NOT_NULL(sess);
-    const NmSessionMessage *call_msg = NULL;
-    for (size_t i = 0; i < nm_session_len(sess); i++) {
-        const NmSessionMessage *m = nm_session_get(sess, i);
-        if (m->role == NM_ROLE_ASSISTANT && m->tool_calls_json)
-            call_msg = m;
-    }
-    ASSERT_NOT_NULL(call_msg);
-    ASSERT_STR_EQ(call_msg->reasoning_details_json,
-                  "[{\"type\":\"reasoning.text\",\"text\":\"thinking\","
-                  "\"format\":\"unknown\",\"index\":0}]");
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* One carrier element in the array is enough to keep the whole array
- * riding: a plain text fragment alongside a thought signature still
- * counts as a carrier. */
-static void test_agent_signature_mixed_details_echoed(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":["
-        "{\"type\":\"reasoning.text\",\"text\":\"think\","
-        "\"format\":\"unknown\",\"index\":0},"
-        "{\"type\":\"reasoning.text\",\"signature\":\"sig-mixed\","
-        "\"format\":\"google-gemini-v1\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_mx1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_EQ(g_n_requests, 2);
-
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_details") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "sig-mixed") != NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* `tools` is a SCOPE, not a global switch: an ANSWER round's array stays
- * home under `tools`; `all` sends it too. Two agents, the same script. */
-static void test_agent_signature_tools_scope(void)
-{
-    for (int arm = 0; arm < 2; arm++) {
-        reset_capture();
-        write_fixture();
-
-        struct ServerScript sc;
-        memset(&sc, 0, sizeof(sc));
-        sc.n_rounds = 3;
-        /* Turn 1: a plain ANSWER round that carries an array. */
-        sc.sse[0] =
-            "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\","
-            "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-            "\"signature\":\"sig-answer\"}]}}]}\n\n"
-            "data: [DONE]\n\n";
-        /* Turn 2: a tool round, whose request replays turn 1. */
-        sc.sse[1] =
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-            "\"id\":\"call_t1\",\"type\":\"function\",\"function\":"
-            "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-            "\\\"}\"}}]}}]}\n\n"
-            "data: [DONE]\n\n";
-        sc.sse[2] =
-            "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-            "data: [DONE]\n\n";
-        NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-        ASSERT_NOT_NULL(s);
-
-        char base[64];
-        snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-                 nm_ts_port(s));
-        const NmProvider *p = nm_provider_by_name("ollama:local");
-        ASSERT_NOT_NULL(p);
-
-        NmToolset *tools = nm_toolset_new_defaults();
-        NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-        nm_agent_set_endpoint(agent, base, NULL);
-        nm_agent_on_delta(agent, cap_delta);
-        nm_agent_on_tool(agent, cap_tool);
-        nm_agent_on_state(agent, cap_state);
-
-        ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO,
-                                        arm ? "all" : "tools"),
-                  0);
-        nm_agent_start(agent, "first question", NULL, 0);
-        ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-        ag_take(s);
-        ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-        nm_agent_start(agent, "now read it", NULL, 0);
-        ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-        ag_take(s);
-        ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-        ASSERT_EQ(g_n_requests, 3);
-
-        /* Request 2 replays the answer round's array: `tools` leaves it
-         * off the wire (that message carries no tool_calls), `all`
-         * sends it. */
-        int carried = strstr(g_requests[1], "sig-answer") != NULL;
-        ASSERT_EQ(carried, arm);
-
-        nm_agent_free(agent);
-        nm_toolset_free(tools);
-        ag_stop(s, sc.n_rounds);
-        remove(FIXTURE);
-        nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-    }
-}
-
-/* The latch: once a request has carried the field, a mode change does
- * not reshape this conversation's prefix. The trace echo's latch is a
- * SEPARATE one and stays untouched. */
-static void test_agent_signature_freezes_once_sent(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-one\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_f1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    /* Turn 1's second round answers (it carries its own array, which
-     * rides back on turn 2's request under the frozen `all`). */
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read one\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-two\"}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    /* Turn 2. */
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "all"),
-              0);
-    /* The trace echo is off here: the trace latch is its own, and this
-     * test is about the signature's. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_TRUE(strstr(g_requests[1], "sig-one") != NULL);
-    /* The trace echo was never involved: its latch is its own. */
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    /* Switching the key off does NOT reshape this conversation: the
-     * frozen mode is what flies, and _next reports the would-be mode. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_signature_echo_next(agent), NM_REASONING_ECHO_OFF);
-    nm_agent_start(agent, "and again", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_TRUE(strstr(g_requests[2], "sig-one") != NULL);
-    ASSERT_TRUE(strstr(g_requests[2], "sig-two") != NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* The prefix-cache guarantee, pinned: what a replayed round looks like on
- * the wire does not change from one request to the next. Round 1's
- * assistant message is the slice of each body up to the tool result that
- * follows it, and the two are compared byte for byte. */
-static void slice_upto(const char *body, const char *needle, char *out,
-                       size_t cap)
-{
-    const char *p = body ? strstr(body, needle) : NULL;
-    out[0] = '\0';
-    if (!p)
-        return;
-    size_t n = (size_t)(p - body);
-    if (n >= cap)
-        n = cap - 1;
-    memcpy(out, body, n);
-    out[n] = '\0';
-}
-
-static void test_agent_signature_replay_is_byte_stable(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 3;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-stable\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_b1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-second\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_b2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[2] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"stable\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "tools"),
-              0);
-    nm_agent_start(agent, "read twice", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "stable");
-    ASSERT_EQ(g_n_requests, 3);
-
-    static char a[REQ_CAP], b[REQ_CAP];
-    slice_upto(request_body(g_requests[1]), "{\"role\":\"tool\",", a,
-               sizeof(a));
-    slice_upto(request_body(g_requests[2]), "{\"role\":\"tool\",", b,
-               sizeof(b));
-    ASSERT_TRUE(*a != '\0');
-    ASSERT_STR_EQ(a, b);
-    /* And the prefix really carries the echoed round: the array and the
-     * call. */
-    ASSERT_TRUE(strstr(a, "sig-stable") != NULL);
-    ASSERT_TRUE(strstr(a, "\"tool_calls\"") != NULL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-}
-
-/* The two knobs are independent, both ways: with the trace echo off and
- * the signature echo on — the shape of the 2026-10-27 dump — the tool
- * message carries reasoning_details and NOT reasoning_content, and the
- * latches freeze separately. */
-static void test_agent_signature_echo_independent_of_reasoning_echo(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"a trace\",\"reasoning_details\":["
-        "{\"type\":\"reasoning.text\",\"signature\":\"sig-ind\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_i1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "tools"),
-              0);
-    nm_agent_start(agent, "read it", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-
-    /* The tool message carries the array and not the trace. */
-    ASSERT_TRUE(strstr(g_requests[1], "sig-ind") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "a trace") == NULL);
-    /* One latch fired, the other did not. */
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-}
-
-/* The wire that NEEDS the signature back gets it by default: on
- * openrouter (whose Gemini models mint a thought signature that the
- * upstream documents as required back WITH the tool result) the array
- * rides back with no key set at all, and an explicit `off` silences
- * it. */
-static void test_agent_signature_echo_default_on_the_wire_that_needs_it(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-prov\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_p1\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("openrouter");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* No store key set: the built-in default is the mode. */
-    ASSERT_EQ(nm_config_source(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO),
-              NM_CFG_DEFAULT);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 0);
-    /* The trace echo is off here: the two knobs are independent, and
-     * this test is about the signature. */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_REASONING_ECHO, "off"),
-              0);
-
-    nm_agent_start(agent, "read the fixture", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "read");
-
-    /* The tool-call round goes back WITH the array, unprompted — and
-     * without the trace text, which was turned off. */
-    ASSERT_EQ(g_n_requests, 2);
-    ASSERT_TRUE(strstr(g_requests[1], "\"tool_calls\"") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "sig-prov") != NULL);
-    ASSERT_TRUE(strstr(g_requests[1], "reasoning_content") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 1);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_ALL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
-}
-
-/* ...and the user's `off` overrides the built-in default: the person
- * says what their conversation does. */
-static void test_agent_signature_echo_user_overrides_the_default(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.text\","
-        "\"signature\":\"sig-prov\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_p2\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("openrouter");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "off"),
-              0);
-    ASSERT_EQ(nm_agent_signature_echo(agent), NM_REASONING_ECHO_OFF);
-
-    nm_agent_start(agent, "read the fixture", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_TRUE(strstr(g_requests[1], "sig-prov") == NULL);
-    ASSERT_EQ(nm_agent_signature_echo_frozen(agent), 0);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
-}
-
-/* The round's structured carrier (the thought signature / encrypted
- * blob) is KEPT on the session's assistant message, byte for byte: the
- * round's elements concatenated in arrival order, closed into one
- * array. (Whether it rides back is the signature_echo knob's call —
- * off here, so the wire stays clean; its own tests pin the default.)
- */
-static void test_agent_reasoning_details_kept_on_the_tool_message(void)
-{
-    reset_capture();
-    write_fixture();
-
-    struct ServerScript sc;
-    memset(&sc, 0, sizeof(sc));
-    sc.n_rounds = 2;
-    sc.sse[0] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_content\":\"thinking\",\"reasoning_details\":["
-        "{\"type\":\"reasoning.text\",\"signature\":\"sigA\","
-        "\"format\":\"google-gemini-v1\"}]}}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\","
-        "\"reasoning_details\":[{\"type\":\"reasoning.encrypted\","
-        "\"data\":\"opaque\"}]},\"finish_reason\":null}]}\n\n"
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
-        "\"id\":\"call_s\",\"type\":\"function\",\"function\":"
-        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"" FIXTURE
-        "\\\"}\"}}]}}]}\n\n"
-        "data: [DONE]\n\n";
-    sc.sse[1] =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"all read\"}}]}\n\n"
-        "data: [DONE]\n\n";
-    NmTsServer *s = ag_start(sc.sse, sc.n_rounds);
-    ASSERT_NOT_NULL(s);
-
-    char base[64];
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
-             nm_ts_port(s));
-    const NmProvider *p = nm_provider_by_name("ollama:local");
-    ASSERT_NOT_NULL(p);
-
-    NmToolset *tools = nm_toolset_new_defaults();
-    NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
-    nm_agent_set_endpoint(agent, base, NULL);
-    nm_agent_on_delta(agent, cap_delta);
-    nm_agent_on_tool(agent, cap_tool);
-    nm_agent_on_state(agent, cap_state);
-
-    /* The echo is off here: this test is about what the session KEEPS,
-     * and the wire stays clean (replay has its own pins below). */
-    ASSERT_EQ(nm_config_runtime_set(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO, "off"),
-              0);
-    nm_agent_start(agent, "read the fixture", NULL, 0);
-    ASSERT_EQ(agent_drive(s, agent, 2000), 0);
-    ag_take(s);
-    ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
-    ASSERT_STR_EQ(g_text, "all read");
-
-    /* The round's assistant message carries the whole array, elements
-     * in arrival order. */
-    const NmSession *sess = nm_agent_session(agent);
-    ASSERT_NOT_NULL(sess);
-    const NmSessionMessage *call_msg = NULL;
-    for (size_t i = 0; i < nm_session_len(sess); i++) {
-        const NmSessionMessage *m = nm_session_get(sess, i);
-        if (m->role == NM_ROLE_ASSISTANT && m->tool_calls_json)
-            call_msg = m;
-    }
-    ASSERT_NOT_NULL(call_msg);
-    ASSERT_STR_EQ(call_msg->reasoning_details_json,
-                  "[{\"type\":\"reasoning.text\",\"signature\":\"sigA\","
-                  "\"format\":\"google-gemini-v1\"},"
-                  "{\"type\":\"reasoning.encrypted\",\"data\":\"opaque\"}]");
-    /* The trace text still rides its own field. */
-    ASSERT_STR_EQ(call_msg->reasoning, "thinking");
-
-    /* The echo is off: no request carries it (replay has its own pins
-     * in the signature-echo tests below). */
-    ASSERT_EQ(g_n_requests, 2);
-    for (int i = 0; i < g_n_requests; i++)
-        ASSERT_TRUE(strstr(g_requests[i], "reasoning_details") == NULL);
-
-    nm_agent_free(agent);
-    nm_toolset_free(tools);
-    ag_stop(s, sc.n_rounds);
-    remove(FIXTURE);
-    nm_config_runtime_clear(g_cfg, NM_CFG_KEY_SIGNATURE_ECHO);
 }
 
 static void test_agent_cancel_then_next_turn_works(void)
@@ -6382,11 +4850,11 @@ static void test_agent_reasoning_details_kept_on_answer_and_image_rounds(
             answer = m;
     }
     ASSERT_NOT_NULL(answer);
-    ASSERT_STR_EQ(answer->reasoning_details_json,
-                  "[{\"type\":\"reasoning.text\",\"signature\":\"sig-answer\"}]");
+    ASSERT_STR_EQ(answer->echo_json,
+                  "{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"signature\":\"sig-answer\"}]}");
     ASSERT_NOT_NULL(image);
-    ASSERT_STR_EQ(image->reasoning_details_json,
-                  "[{\"type\":\"reasoning.encrypted\",\"data\":\"sig-image\"}]");
+    ASSERT_STR_EQ(image->echo_json,
+                  "{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"sig-image\"}]}");
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
@@ -7586,33 +6054,13 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_max_rounds_caps_tool_rounds);
     RUN_TEST(test_agent_stream_stall_times_out);
     RUN_TEST(test_agent_wait_ms_reports_tool_wait);
-    RUN_TEST(test_agent_reasoning_collected_and_echoed);
-    RUN_TEST(test_agent_reasoning_not_echoed_when_off);
-    RUN_TEST(test_agent_reasoning_echoed_by_default);
-    RUN_TEST(test_agent_reasoning_echo_default_on_the_wire_that_needs_it);
-    RUN_TEST(test_agent_reasoning_echo_user_overrides_the_default);
-    RUN_TEST(test_agent_reasoning_echo_tools_scope);
-    RUN_TEST(test_agent_reasoning_echo_tools_covers_traceless_round);
+    RUN_TEST(test_agent_echo_prefix_property);
+    RUN_TEST(test_agent_echo_model_switch);
+    RUN_TEST(test_agent_echo_switch_mid_round);
+    RUN_TEST(test_agent_echo_field_mirroring);
+    RUN_TEST(test_agent_echo_form_choice);
     RUN_TEST(test_agent_tool_placeholder_is_opencode_go_only);
-    RUN_TEST(test_agent_reasoning_echo_turn_scope);
-    RUN_TEST(test_agent_reasoning_echo_turn_boundary_is_real_message);
-    RUN_TEST(test_agent_reasoning_echo_turn_interrupted_turn);
-    RUN_TEST(test_agent_reasoning_echo_turn_freezes_once_sent);
-    RUN_TEST(test_agent_signature_echo_turn_scope);
-    RUN_TEST(test_agent_reasoning_mode_change_before_send_applies);
-    RUN_TEST(test_agent_reasoning_echo_freezes_once_sent);
-    RUN_TEST(test_agent_signature_echo_default_on_the_wire_that_needs_it);
-    RUN_TEST(test_agent_signature_echo_user_overrides_the_default);
-    RUN_TEST(test_agent_signature_echoed_under_tools);
-    RUN_TEST(test_agent_signature_not_echoed_when_off);
-    RUN_TEST(test_agent_signature_echoed_by_default);
-    RUN_TEST(test_agent_signature_plain_text_details_not_echoed);
-    RUN_TEST(test_agent_signature_mixed_details_echoed);
-    RUN_TEST(test_agent_signature_tools_scope);
-    RUN_TEST(test_agent_signature_freezes_once_sent);
-    RUN_TEST(test_agent_signature_replay_is_byte_stable);
-    RUN_TEST(test_agent_signature_echo_independent_of_reasoning_echo);
-    RUN_TEST(test_agent_reasoning_details_kept_on_the_tool_message);
+    RUN_TEST(test_agent_echo_save_load_and_model_rule);
     RUN_TEST(test_agent_reasoning_details_kept_on_answer_and_image_rounds);
     RUN_TEST(test_agent_conversation_id_shape_and_uniqueness);
     RUN_TEST(test_agent_conversation_id_many_distinct);

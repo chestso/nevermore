@@ -1852,10 +1852,9 @@ static int build_agent(NmChatApp *app, const NmProvider *p)
     nm_agent_on_credit_fold(a, nm_chat_app_on_credit_fold);
     nm_agent_on_warning(a, nm_chat_app_on_warning);
     nm_agent_set_endpoint(a, app->base_url, endpoint_key(app, p));
-    /* The tool-round cap, the reasoning echo, the stream-inactivity
-     * timeout and the active model's context window are NOT pushed: the
-     * agent resolves them at the point of use (nm_agent_max_rounds /
-     * nm_agent_reasoning_echo / nm_agent_timeout_ms /
+    /* The tool-round cap, the stream-inactivity timeout and the active
+     * model's context window are NOT pushed: the agent resolves them at
+     * the point of use (nm_agent_max_rounds / nm_agent_timeout_ms /
      * nm_agent_context_limit, the last from the provider's cached
      * catalog read). */
     if (app->agent)
@@ -4302,8 +4301,7 @@ static void config_row(NmChatApp *app, const char *key, NmCfgView view,
 
 /* The overview row's EFFECTIVE value and layer for ONE plain key: the
  * store's resolution, corrected by the surfaces that know better than
- * the store (a frozen echo, an inert family latch, the terminal's own
- * kbd answer). ONE helper behind /config's listing and the /config
+ * the store (an inert family latch, the terminal's own kbd answer). ONE helper behind /config's listing and the /config
  * <key> card, so the card can never disagree with the overview. */
 static NmCfgView config_row_effective(NmChatApp *app, const char *k,
                                       const char **layer)
@@ -4314,27 +4312,6 @@ static NmCfgView config_row_effective(NmChatApp *app, const char *k,
     /* NULL = the view's own layer; a surface that knows better than the
      * store names its own below. */
     const char *l = NULL;
-    /* The reasoning echo can be FROZEN for this conversation: once
-     * a request has carried a trace, the mode sent then holds (a
-     * prefix that gains or loses the field is a different prefix —
-     * prompt cache). Show what the NEXT request will use, not what
-     * the store says. */
-    if (strcmp(k, NM_CFG_KEY_REASONING_ECHO) == 0 && app->agent) {
-        NmReasoningEcho eff = nm_agent_reasoning_echo(app->agent);
-        if (nm_agent_reasoning_echo_frozen(app->agent)) {
-            view.value = nm_config_reasoning_echo_name(eff);
-            l = "frozen this chat";
-        }
-    }
-    /* The signature echo freezes on its OWN latch — so it shows the
-     * frozen mode when latched, and the store's value otherwise. */
-    if (strcmp(k, NM_CFG_KEY_SIGNATURE_ECHO) == 0 && app->agent) {
-        NmReasoningEcho eff = nm_agent_signature_echo(app->agent);
-        if (nm_agent_signature_echo_frozen(app->agent)) {
-            view.value = nm_config_reasoning_echo_name(eff);
-            l = "frozen this chat";
-        }
-    }
     /* A latched family is INERT while the policy is off: the walk
      * neither earns nor honours it (family_skip is the one switch
      * the user owns). The value stays visible — /config reset is
@@ -4460,50 +4437,6 @@ static void print_config(NmChatApp *app)
     sys_line(app, "/config <key> explains one key");
 }
 
-/* One line of truth when an echo change cannot take effect yet: the mode
- * is frozen for this conversation, because a request has already carried
- * the field (the prefix — and with it the provider's cached prefix — must
- * not change shape mid-conversation; see
- * nm_agent_reasoning_echo_frozen / nm_agent_signature_echo_frozen).
- * Silence when the change matches the frozen mode: nothing is being
- * overridden. The two knobs freeze independently, so each key asks its
- * own latch. */
-static void note_frozen_echo(NmChatApp *app, const char *key)
-{
-    if (!app->agent || !app->cfg || !key)
-        return;
-    int reasoning = strcmp(key, NM_CFG_KEY_REASONING_ECHO) == 0;
-    int signature = strcmp(key, NM_CFG_KEY_SIGNATURE_ECHO) == 0;
-    if (!reasoning && !signature)
-        return;
-    int frozen_flag = reasoning ? nm_agent_reasoning_echo_frozen(app->agent)
-                                : nm_agent_signature_echo_frozen(app->agent);
-    if (!frozen_flag)
-        return;
-    NmReasoningEcho frozen = reasoning ? nm_agent_reasoning_echo(app->agent)
-                                       : nm_agent_signature_echo(app->agent);
-    /* What the change WOULD do (the store's key; there is no provider
-     * layer) — the agent's own resolution with the freeze
-     * ignored, so a reset back to the built-in default (which leaves
-     * the effective mode unchanged) is correctly silent. */
-    NmReasoningEcho after = reasoning
-                                ? nm_agent_reasoning_echo_next(app->agent)
-                                : nm_agent_signature_echo_next(app->agent);
-    if (after == frozen)
-        return;
-    if (reasoning)
-        sys_line(app, "config: the reasoning echo is frozen at '%s' for "
-                      "this conversation (a request already carried a "
-                      "trace) — the change applies to the next chat",
-                 nm_config_reasoning_echo_name(frozen));
-    else
-        sys_line(app, "config: the signature echo is frozen at '%s' for "
-                      "this conversation (a request already carried a "
-                      "reasoning_details field) — the change applies to "
-                      "the next chat",
-                 nm_config_reasoning_echo_name(frozen));
-}
-
 /* The effort write path (defined with /effort below): /config set
  * and reset route reasoning_effort through it. */
 static int effort_apply(NmChatApp *app, const char *arg,
@@ -4565,7 +4498,6 @@ static void config_reset(NmChatApp *app, const char *key)
         sys_line(app, "config: %s reset", key);
     else
         sys_line(app, "config: all keys reset");
-    note_frozen_echo(app, key);
 }
 
 /* The accepted-value grammar for the invalid-value refusal — the SAME
@@ -4680,7 +4612,6 @@ static void config_set(NmChatApp *app, const char *key, const char *value)
     char line[SYS_LINE_BUF];
     snprintf(line, sizeof(line), "config: %s = %s", key, eff ? eff : value);
     report_write(app, key, line);
-    note_frozen_echo(app, key);
 }
 
 /* ---------------------------------------------------------------- */

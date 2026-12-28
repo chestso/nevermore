@@ -103,26 +103,6 @@ static void usage(FILE *out)
             "  NEVERMORE_RUN_COMMAND_TIMEOUT_MS\n"
             "                          run_command silence budget in ms\n"
             "                          (default 300000; 'off' disables)\n"
-            "  NEVERMORE_REASONING_ECHO=off|tools|turn|all\n"
-            "                          re-send reasoning traces to the\n"
-            "                          provider: never / on tool-call\n"
-            "                          messages (what DeepSeek's replay\n"
-            "                          check wants) / active turn only /\n"
-            "                          on every message (default). Frozen\n"
-            "                          once a trace has been sent in a chat\n"
-            "  NEVERMORE_SIGNATURE_ECHO=off|tools|turn|all\n"
-            "                          re-send a round's reasoning_details\n"
-            "                          array (Gemini's thought signature,\n"
-            "                          OpenAI's encrypted reasoning blob)\n"
-            "                          with the tool result: never / on\n"
-            "                          tool-call messages / active turn\n"
-            "                          only / on every message (default).\n"
-            "                          Only echoes what the model itself\n"
-            "                          sent, and only arrays carrying a\n"
-            "                          real carrier (signature, encrypted/\n"
-            "                          summary element); plain text\n"
-            "                          wrappers stay off the wire. Frozen\n"
-            "                          once a request has carried it\n"
             "  NEVERMORE_DEBUG_WIRE=1  record the wire to\n"
             "                          ~/.local/state/nevermore/wire/\n"
             "  NEVERMORE_SKILLS=off    disable Agent Skills discovery\n"
@@ -405,8 +385,8 @@ static int run_interactive(const char *provider_name, const char *model,
     /* The resolved config: the app installs it as the process-wide
      * store (nm_chat_app_set_config → nm_config_set_store), so the
      * machinery resolves every setting from it at the point of use.
-     * Nothing is pushed — the agent reads `rounds`/`reasoning_echo`/
-     * `timeout`, the connect walk reads `connect_timeout`/`family_skip`/
+     * Nothing is pushed — the agent reads `rounds`/`timeout`, the
+     * connect walk reads `connect_timeout`/`family_skip`/
      * `skip_families`, the TLS handshake reads `handshake_timeout`,
      * the tools read `searxng`/`searxng_enabled`/
      * `searxng_timeout`/`run_command_timeout`. */

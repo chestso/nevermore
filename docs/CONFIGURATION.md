@@ -91,9 +91,6 @@ variable says so with an `_MS` suffix.
   body budget of one `web_fetch` result; a cut ends with a footer naming the
   next `offset` to continue from (and the page-text total when known), or the
   2 MiB fetch limit when the source body itself was capped
-- `reasoning_echo`, `signature_echo` (default `all`): what reasoning data is
-  sent back to the provider: `off`, `tools` or `all` (see [Reasoning
-  echo](#reasoning-echo))
 - `login_shell` (default off): let `exec_command` run a login shell that sources
   your profile; a call's own `login: false` always wins
 - `mentions` (default on): the prompt's `@path` picker, the underline on a
@@ -176,50 +173,26 @@ rotated.
 
 ## Reasoning echo
 
-Reasoning models send two things besides the answer: a trace
-(`reasoning_content`) and an opaque structured carrier (`reasoning_details`,
-e.g. a Gemini thought signature). Both are always received and the trace is
-shown; the two keys decide what rides back on later requests. The modes take
-the vendors' own spellings as aliases (`interleaved` / `current_turn` /
-`all_turns` / `preserved` fold into `turn` / `all`):
+Reasoning is echoed automatically by one rule: each assistant message's
+reasoning is sent back only to the model that produced it, unchanged and in
+the field it arrived in. There is no key to set — the removed `reasoning_echo`
+and `signature_echo` keys are now unknown and ignored.
 
-- `off`: nothing goes back.
-- `tools`: only assistant messages that carry tool calls.
-- `turn` (aliases `current`, `current-turn`, `interleaved`, …): the active
-  turn's messages only — the trace of the turn you are in, stripped the
-  moment a new turn starts. An old tool-call message keeps the field as an
-  empty string (the replay checks test presence, not content); an old plain
-  answer loses its field entirely.
-- `all` (default): every assistant message that has one, every turn.
+- A round that delivered a real carrier `reasoning_details` array (a
+  signature, an encrypted/summary element, a non-`unknown` format) echoes the
+  whole array as `reasoning_details`; its trace text is not also sent.
+- A trace-only round echoes the trace under the key it arrived in
+  (`reasoning_content` or `reasoning`).
+- Plain-text `reasoning.text` wrappers (e.g. DeepSeek via Fireworks) are
+  dropped; a model that has never streamed reasoning receives no placeholder.
+- `opencode:go` keeps its endpoint-level `"reasoning_content":""` placeholder
+  on traceless tool-call messages.
 
-Which to leave: on a host that honors the echo (DeepSeek V4, Kimi K2.7/K3,
-GLM 5.x, MiniMax, Claude ≥ 4.6, Gemini) old reasoning is used by the model,
-re-billed as input and cached like everything else — measured, models recall
-a fact only their hidden reasoning held 39/45 times with the echo and 0/45
-without. There `all` is the vendor contract and `turn` trades cross-turn
-continuity for a smaller prompt plus one cache re-bill at each turn's first
-request; leave `all`. On interleaved-native models the host drops old
-reasoning anyway (measured on gpt-oss, Nemotron 3 and Kimi K2.6 on Ollama
-Cloud), so `turn` is a free byte saving; it also relieves a small context
-window. `tools` is the smallest setting that satisfies the presence checks
-with real traces; `off` is the escape hatch.
-
-Some wires need the echo: `opencode:go`'s deepseek endpoint returns an
-intermittent 400 on a tool round missing `reasoning_content`, and OpenRouter's
-Gemini models require their thought signature back with the tool result. If
-nothing is failing and you pay per token on a long session, `off` is cheaper.
-The structured carrier is strict on both ends: it only rides when its array
-carries something beyond plain `reasoning.text` fragments — a signature, an
-encrypted or summary element, a non-`unknown` format. Plain text wrappers
-(e.g. DeepSeek via Fireworks, whose elements are just
-`{"type":"reasoning.text",...,"format":"unknown"}`) are kept in the session
-but stay off the wire: the model does not need them, and replaying them on
-older assistant messages trips an upstream newline-injection artifact.
-Each knob freezes for the rest of a chat once a request has carried its field
-(changing it mid-chat would invalidate the prompt cache), and `/config` shows
-what the next request will actually send. The turn boundary is the user's
-own message: mention notes and tool-image fan-outs ride user-role messages
-inside a turn and never strip it.
+The model rule is why switching model mid-chat is safe: the new model never
+receives the old model's reasoning, and switching back restores the old
+model's original bytes. A message's reasoning bytes depend only on that
+message, the current model and the endpoint, so the provider's prefix cache
+is preserved within a model.
 
 ## Prompt cache and usage
 

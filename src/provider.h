@@ -47,10 +47,8 @@
 
 #include "request.h" /* NmFetchStatus: the fetch/catalog step vocabulary */
 
-/* NmReasoningEcho: the mode of an echo-back — the SAME value space the
- * store's `reasoning_echo` / `signature_echo` keys resolve to (one
- * vocabulary, so the knob and the wire agree on what a mode means).
- * conf.h is self-contained (stddef only), so this adds no cycle. */
+/* NmConfig (the provider knob lookup below takes the store). conf.h is
+ * self-contained (stddef only), so this adds no cycle. */
 #include "conf.h"
 
 #ifdef __cplusplus
@@ -164,32 +162,20 @@ typedef struct NmMessage
      * content is a string by wire contract. */
     const char *const *image_parts;
     size_t n_images;
-    /* Assistant reasoning trace. When attached, the client serializes
-     * it as "reasoning_content" on the message (the OpenAI-compatible
-     * wire shape). Whether one is attached is the caller's decision —
-     * nevermore's agent attaches it only when its echo mode says so
-     * (`tools` on every tool-call message, `all` on those plus every
-     * assistant message with a trace; `all` by default —
-     * nm_agent_reasoning_echo / the store's `reasoning_echo` key).
-     * The field is required by DeepSeek's thinking-mode replay check
-     * on tool-call rounds (observed on opencode:go, docs/OPENCODE-API.md
-     * §3).
-     *
-     * NULL = omit the field; a non-NULL string = emit it. "" is a
-     * deliberate empty string, not "omit": the replay check tests the
-     * field's PRESENCE, so a tool-call round whose trace was never
-     * streamed must still carry `"reasoning_content":""`. */
-    const char *reasoning;
-    /* Assistant reasoning DETAILS — the round's structured
-     * reasoning_details[] array (Gemini's thought signature / OpenAI's
-     * encrypted blob), pre-serialized JSON the client embeds VERBATIM
-     * as a message-level "reasoning_details" field when the caller
-     * attaches it (the signature_echo mode — see agent.c). Strictly
-     * echo-back: it is only ever the serialization of elements the
-     * model itself sent in this conversation, so a model that never
-     * speaks reasoning_details never receives the field. NULL/"" =
-     * omit. Borrowed — the owner must outlive the request. */
-    const char *reasoning_details_json;
+    /* The message's reasoning echo: one opaque JSON OBJECT of the
+     * message-level members the client splices back (built at the wire
+     * when the round streamed reasoning, and returned to the wire
+     * unchanged):
+     *   {"reasoning_details":[…]}        a real carrier array, whole;
+     *   {"reasoning_content":"…"} or
+     *   {"reasoning":"…"}                the trace, in the key it
+     *                                    arrived under.
+     * NULL/"" = no echo (the endpoint may still add its own presence
+     * placeholder — NmOpenaiEndpoint.tool_reasoning_placeholder).
+     * Nothing between the client and the session looks inside it; the
+     * agent only decides WHICH message echoes (the model rule).
+     * Borrowed — the owner must outlive the request. */
+    const char *echo_json;
 } NmMessage;
 
 typedef struct NmToolCall
@@ -230,24 +216,25 @@ typedef struct NmToolCall
  * receiver (nevermore fetches no remote source), never a turn
  * failure.
  *
- * NM_STREAM_REASONING_DETAILS is a whole-object event too, and one per
+ * NM_STREAM_REASONING_ECHO is a whole-object event too, and one per
  * ROUND: it fires at the final (stream-completion) callback, alongside
- * the assembled tool-call delivery, when the round carried
- * `delta.reasoning_details[]` elements. delta_text is the round's
- * assembled array as ONE complete JSON text (`[{"type":…},…]`),
- * elements in arrival order, borrowed for the call (the receiver
- * copies if it keeps it); tool_calls/n_tool_calls are NULL/0 on it. It
- * fires only when the round actually carried elements (no array = no
- * event), on any round kind, whether or not reasoning TEXT streamed on
- * the same chunks — the array's presence is the trigger (wire truth:
- * docs/OPENROUTER-API.md §3.2). */
+ * the assembled tool-call delivery, when the round streamed reasoning.
+ * delta_text is ONE complete JSON object holding exactly the
+ * message-level members to send back — {"reasoning_details":[…]} when
+ * the round delivered a real carrier, else {"reasoning_content":"…"}
+ * or {"reasoning":"…"} under the key the trace arrived in — borrowed
+ * for the call (the receiver copies if it keeps it);
+ * tool_calls/n_tool_calls are NULL/0 on it. It fires only when the
+ * round has something to echo (a plain-text details wrapper is dropped
+ * and the trace rides instead). Trace deltas still stream on
+ * NM_STREAM_REASONING for display. */
 typedef enum
 {
-    NM_STREAM_CONTENT = 0,       /* the assistant answer */
-    NM_STREAM_REASONING,         /* CoT / thinking trace */
-    NM_STREAM_REASONING_DETAILS, /* the round's reasoning_details array,
-                                    ONE whole-object event per round */
-    NM_STREAM_IMAGE              /* a whole generated image (data URL) */
+    NM_STREAM_CONTENT = 0,    /* the assistant answer */
+    NM_STREAM_REASONING,      /* CoT / thinking trace */
+    NM_STREAM_REASONING_ECHO, /* the round's echo object,
+                                 ONE whole-object event per round */
+    NM_STREAM_IMAGE           /* a whole generated image (data URL) */
 } NmStreamChannel;
 
 typedef void (*NmStreamCallback)(NmStreamChannel channel,
