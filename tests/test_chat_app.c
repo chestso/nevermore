@@ -1220,10 +1220,34 @@ static void knobs_set_skip_families(int mask)
     store_set(NM_CFG_KEY_SKIP_FAMILIES, nm_family_name(mask));
 }
 
-static void harness_enter(AppHarness *h)
+/* The key dispatch's own turn: the Enter message goes through update()
+ * and the batch's flush paints what it produced — the echoed line and,
+ * for a non-slash submit, the handoff frame. The start-turn command the
+ * submit scheduled has NOT run yet (the mailbox delivers it next turn). */
+static void harness_enter_dispatch(AppHarness *h)
 {
     tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ENTER, 0, 0));
     tui_runtime_flush(h->rt);
+}
+
+/* The loop's next turn: the mailbox round (the first post-wait
+ * dispatch) and its batch's one flush. A submit's start-turn command
+ * runs here; with nothing queued (a slash command, a refused submit, a
+ * busy no-op) the turn does not happen. */
+static void harness_mailbox_turn(AppHarness *h)
+{
+    if (!h->rt->cmd_queue_count && !h->rt->msg_queue_count)
+        return;
+    tui_runtime_drain(h->rt);
+    tui_runtime_flush(h->rt);
+}
+
+/* Enter = the key's turn, then the mailbox turn its submit scheduled:
+ * the two loop iterations a real Enter takes. */
+static void harness_enter(AppHarness *h)
+{
+    harness_enter_dispatch(h);
+    harness_mailbox_turn(h);
 }
 
 /* Type a line and press Enter: the submit every command and prompt
@@ -1984,13 +2008,16 @@ static void test_dot_pulses_on_a_truecolor_terminal(void)
 
 /* The handoff (the Enter -> repaint lag): the beat that submits paints
  * the EMPTIED composer and the thinking row, before a step and before a
- * tick. Starting a turn resolves the provider's host on the UI thread
- * (the transport's connect walk needs the address list before it can arm
- * a non-blocking connect), so on a slow name service the work between the
- * keypress and the turn's first frame is hundreds of milliseconds — and
- * what the user watched for that long was their own line, still sitting
- * in the composer. The paint must therefore happen before the send does
- * any work, not after.
+ * tick — and before the turn is even composed. The non-slash submit
+ * schedules its start-turn command for the mailbox's next round, so the
+ * submit batch's flush paints the handoff frame first; the command runs
+ * on the following turn. Starting a turn resolves the provider's host on
+ * the UI thread (the transport's connect walk needs the address list
+ * before it can arm a non-blocking connect), so on a slow name service
+ * the work between the keypress and the turn's first frame is hundreds
+ * of milliseconds — and what the user watched for that long was their
+ * own line, still sitting in the composer. The paint must therefore
+ * happen before the send does any work, not after.
  *
  * The turn's first tick then hands back the SAME frame the handoff
  * painted: declaring busy is a read of the animation, not an advance of
@@ -2008,18 +2035,29 @@ static void test_submit_paints_the_handoff_frame(void)
     AppHarness *h = harness_new_rgb("ollama:local", "test-model", base);
 
     harness_type(h, "hello");
-    harness_enter(h); /* no step, no tick: the submit's own beat only */
+    harness_enter_dispatch(h); /* the submit's own beat: no turn yet */
 
-    /* The send did start the turn (this is the beat that does it). */
-    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    /* The handoff frame's bytes are in the output NOW — before the
+     * start-turn command has run and therefore before the canned server
+     * has received anything: the turn is still scheduled, not started. */
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 0);
+    ASSERT_TRUE(strstr(harness_read(h), "\xe2\x97\x8f") != NULL); /* ● */
 
-    (void)render_frame(h); /* the handoff's own paint */
+    (void)render_frame(h); /* composes the status declaration */
     /* The composer is empty: the sent line left the live region — it is
      * in the transcript, echoed once by finish_inline. */
     ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "");
     /* The status row already says thinking, in the pulse's own first
      * frame: the trough the dot fades in from. */
     ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(40, 42, 54)));
+
+    /* The next turn's mailbox round runs the scheduled command: the turn
+     * starts (the async connect is armed), and the request still cannot
+     * have reached the server before the handoff bytes above it. */
+    harness_mailbox_turn(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 0);
 
     /* And the animation is where a turn's animation starts: the tick
      * that follows paints the same frame, because the handoff read it
@@ -2028,6 +2066,111 @@ static void test_submit_paints_the_handoff_frame(void)
     tui_runtime_flush(h->rt);
     (void)render_frame(h);
     ASSERT_TRUE(status_has_in_exact(h, "\xe2\x97\x8f ", tui_color_rgb(40, 42, 54)));
+
+    /* Driving the connect sends the request: the server sees it only
+     * now, after the handoff paint. */
+    for (int i = 0; i < 50 && nm_ts_requests(sc.ts) == 0; i++)
+        harness_single_step(h);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+}
+
+/* A pasted "line\rnext\r" lands BOTH Enters in ONE stdin batch. The
+ * start-turn command is delivered on the next mailbox round, so without
+ * the turn latch the second Enter would see an idle agent, compose a
+ * second turn and schedule it too. The latch is app_busy for the
+ * handoff window: the second Enter is the busy no-op, its text stays in
+ * the prompt, and one batch schedules exactly one turn. */
+static void test_one_stdin_batch_schedules_one_turn(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    /* One stdin read: "line", Enter, "next", Enter. */
+    tui_runtime_process_input(h->rt, (const unsigned char *)"line\rnext\r",
+                              10);
+    tui_runtime_flush(h->rt);
+
+    /* Exactly one start-turn command was scheduled ... */
+    ASSERT_EQ(h->rt->cmd_queue_count, 1);
+    /* ... and the second line was the busy no-op: still in the prompt. */
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "next");
+
+    /* The mailbox turn starts that one turn: one request reaches the
+     * server, and the typed-ahead line survives the turn. */
+    harness_mailbox_turn(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_STR_EQ(tui_textinput_text(nm_chat_app_textinput(h->app)), "next");
+    ASSERT_TRUE(strstr(greq(sc.ts), "line") != NULL);
+    ASSERT_TRUE(strstr(greq(sc.ts), "next") == NULL);
+}
+
+/* Escape / Ctrl+C in the scheduled-turn window: the submit has echoed
+ * the line and painted the handoff, but its start-turn command is still
+ * in the mailbox and nothing is running on the agent. The ruling: the
+ * marker — the interrupt disarms the command and prints the cancel
+ * marker rather than silently withdrawing a submit the user saw
+ * declared; the disarmed command is still delivered next turn and
+ * no-ops, so the turn never opens and nothing reaches the wire. */
+static void test_interrupt_in_the_turn_window_disarms_the_submit(void)
+{
+    struct ServerScript sc;
+    script_init(&sc, 1);
+    sc.sse[0] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    AppHarness *h = script_harness(&sc, "ollama:local", "test-model");
+
+    /* Escape in the window. */
+    harness_type(h, "one");
+    harness_enter_dispatch(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    ASSERT_EQ(h->rt->cmd_queue_count, 1);
+
+    tui_runtime_send(h->rt, tui_msg_key(TUI_KEY_ESCAPE, 0, 0));
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       sgr16(NM_SGR_TOOL, "🛑 interrupted")) != NULL);
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+    /* The handoff animation stopped with the cancel: the thinking row
+     * is glyphless again. */
+    (void)render_frame(h);
+    ASSERT_FALSE(status_has(h, "\xe2\x97\x8f "));
+
+    /* The disarmed command arrives next turn and no-ops. */
+    harness_mailbox_turn(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_IDLE);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 0);
+
+    /* The window did not wedge the prompt: the next submit is a normal
+     * turn, and only it reaches the wire. */
+    harness_submit(h, "two");
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_STREAMING);
+    ASSERT_EQ(harness_drive(h, 500), 0);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
+    ASSERT_TRUE(strstr(greq(sc.ts), "two") != NULL);
+
+    /* Ctrl+C takes the same rung: a submit interrupted before its
+     * mailbox round is disarmed, never quit, and sends nothing. */
+    harness_type(h, "three");
+    harness_enter_dispatch(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_EQ(h->rt->cmd_queue_count, 1);
+
+    tui_runtime_send(h->rt, tui_msg_interrupt());
+    tui_runtime_flush(h->rt);
+    ASSERT_TRUE(strstr(harness_read(h),
+                       sgr16(NM_SGR_TOOL, "🛑 interrupted")) != NULL);
+    ASSERT_FALSE(tui_runtime_should_quit(h->rt));
+    harness_mailbox_turn(h);
+    ASSERT_EQ(nm_chat_app_state(h->app), NM_AGENT_DONE);
+    ASSERT_EQ(nm_ts_requests(sc.ts), 1);
 }
 
 /* The dot on a 16-COLOR terminal: no pulse — the bright ANSI16 green
@@ -12287,6 +12430,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_busy_frame_with_empty_tail_has_no_phantom_row);
     RUN_TEST(test_dot_pulses_on_a_truecolor_terminal);
     RUN_TEST(test_submit_paints_the_handoff_frame);
+    RUN_TEST(test_one_stdin_batch_schedules_one_turn);
+    RUN_TEST(test_interrupt_in_the_turn_window_disarms_the_submit);
     RUN_TEST(test_dot_blinks_and_holds_its_column_on_16_colors);
     RUN_TEST(test_spinner_clears_when_round_completes);
     RUN_TEST(test_spinner_glyphs_are_one_cell);

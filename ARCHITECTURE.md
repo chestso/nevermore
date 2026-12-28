@@ -1694,17 +1694,20 @@ still commits our rows.
 - **When it prints.** The commit pass runs at the top of every
   `tui_runtime_flush` and coalesces all units finalized since the last flush
   into one `transcript_write`. The app flushes only inside an effect, where
-  the ordering is the effect's own (`nm_chat_app_step`, `echo_and_clear`,
-  submit's handoff), **never inside a stream helper**; everything else waits
-  for the loop's batch flush.
+  the ordering is the effect's own (`nm_chat_app_step`, `echo_and_clear`),
+  **never inside a stream helper**; everything else waits for the loop's
+  batch flush.
 - **The loop paints what it dispatches.** No handler owes a wake: nacre's
   loop flushes the batch it dispatched (stdin bytes, an fd-ready, a tick, a
   capability verdict) and paints nothing for an iteration that dispatched
   nothing. The app's own flushes are the ones inside an effect —
-  `echo_and_clear` before `finish_inline` moves the cursor, submit's handoff
-  before the turn's start can block on the resolver, and the step pump's
-  per-step flush. A producer from OUTSIDE the loop would declare its source
-  in `fill_io_sources` and post from `on_io_ready`; nevermore has none. The
+  `echo_and_clear` before `finish_inline` moves the cursor and the step
+  pump's per-step flush. A submit's handoff is not one of them: the
+  non-slash submit declares the handoff state and schedules the turn's
+  start as a custom command, so the loop's batch flush paints the handoff
+  frame before the command runs (and before it can block on the resolver).
+  A producer from OUTSIDE the loop would declare its source in
+  `fill_io_sources` and post from `on_io_ready`; nevermore has none. The
   property is pinned by driving the `/model` landing through the tick entry
   point with no flush of the app's own: the dispatch completes the landing
   and one flush delivers it.
@@ -1742,11 +1745,17 @@ still commits our rows.
   echoing twice double-prints the user's line. Render the input,
   `finish_inline`, then clear it.
 - **Paint, then work.** Nothing that may block runs between a keypress and the
-  flush that shows its result. `submit` paints the **handoff frame** (emptied
-  composer, first thinking frame) before `nm_agent_start`, because starting a
-  turn resolves the provider's host on the UI thread. The dot is read from the
-  animation (`nm_spinner_frame`), not ticked, so it is exactly the frame the
-  first tick would paint. Slash commands are excluded.
+  flush that shows its result. A non-slash `submit` declares the **handoff
+  frame** (emptied composer, first thinking frame) and schedules the turn's
+  start as a custom command for the mailbox's next round, so the loop's batch
+  flush paints the handoff before `nm_agent_start` runs — and starting a turn
+  resolves the provider's host on the UI thread. The latch (`turn_pending`,
+  counted in `app_busy`) keeps a second Enter in the same stdin batch a busy
+  no-op, and an interrupt in the window disarms the scheduled command and
+  prints the cancel marker. The dot is read from the animation
+  (`nm_spinner_frame`), not ticked, so it is exactly the frame the first tick
+  would paint. Slash commands stay inline (their effect is an update result);
+  their replies are painted by the same batch flush.
 - **Reasoning is phase-sequential.** Content starting finalizes the reasoning
   stream first. Reasoning **dims**, committed and live: the renderer reads
   `blk->stream` and nacre applies `TuiStreamSpec.live_attr` (`&NM_DIM`) to live

@@ -305,6 +305,20 @@ struct NmChatApp
      * whose view would otherwise re-install the line. */
     int submitting;
 
+    /* The start-turn command a non-slash submit schedules for the
+     * mailbox's next round (the loop's bottom flush paints the handoff
+     * frame first). turn_pending is 1 from the submit that schedules it
+     * until the command runs — or an interrupt disarms it — and is
+     * counted in app_busy so a second Enter in the same stdin batch
+     * cannot schedule a second turn. turn_seq numbers each schedule;
+     * turn_cancelled_seq names the highest one an interrupt disarmed:
+     * the mailbox has no dequeue, so a disarmed command is still
+     * delivered and sees seq <= cancelled and no-ops. Monotonic, so
+     * never cleared. */
+    int turn_pending;
+    unsigned long turn_seq;
+    unsigned long turn_cancelled_seq;
+
     /* The color tier the chrome's colors were last applied under
      * (apply_chrome_colors). The prompt and popup styles are set at
      * construction — before the runtime, and so before the truecolor
@@ -1947,13 +1961,16 @@ static void shell_request(void *ud, NmProcShell *out)
             nm_config_resolve_bool(app->cfg, NM_CFG_KEY_LOGIN_SHELL, 0);
 }
 
-/* Is a MODEL turn in flight? The shell run is not this predicate's
- * business (the module knows its own state; app_busy adds it). */
+/* Is a MODEL turn in flight (or scheduled, in the submit-to-command
+ * handoff window)? The shell run is not this predicate's business (the
+ * module knows its own state; app_busy adds it). */
 static int shell_host_busy(void *ud)
 {
     NmChatApp *app = ud;
     if (!app || !app->agent)
         return 0;
+    if (app->turn_pending)
+        return 1;
     NmAgentState st = nm_agent_state(app->agent);
     return st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL;
 }
@@ -5865,6 +5882,65 @@ static void echo_and_clear(NmChatApp *app, const char *text)
     tui_textinput_clear(app->input);
 }
 
+/* The deferred half of submit. The non-slash branch echoes the user's
+ * line, declares the handoff state, and schedules this command for the
+ * mailbox's next round: the loop's bottom flush paints the handoff
+ * frame first, and the command's own turn runs the turn composition
+ * that used to follow submit's handoff flush. */
+typedef struct
+{
+    char *text;        /* the submitted line (owned) */
+    unsigned long seq; /* the schedule's turn_seq */
+} NmStartTurn;
+
+static void start_turn_free(void *data)
+{
+    NmStartTurn *st = data;
+    if (!st)
+        return;
+    free(st->text);
+    free(st);
+}
+
+/* The scheduled command's own turn. A command an interrupt disarmed in
+ * the window no-ops (the marker was printed then); otherwise it owns
+ * the turn's composition exactly as the inline submit did after its
+ * flush: the images the attach could not show, the mentions collected
+ * against the saved line, the agent start, and the pending set
+ * consumed. Returns no message: the trampoline carries effects, never a
+ * message. */
+static TuiMsg start_turn_cb(void *data)
+{
+    NmStartTurn *st = data;
+    NmChatApp *app = s_app;
+    if (!app || !st || !st->text)
+        return tui_msg_none();
+    if (st->seq <= app->turn_cancelled_seq)
+        return tui_msg_none(); /* disarmed in the window */
+    app->turn_pending = 0;
+    const char *saved = st->text;
+    /* The images the attach could not show are echoed here (right under
+     * the user's line), then the turn is handed to the agent — which
+     * copies the ids into the session message, so the pending set is
+     * consumed whatever the send does next. */
+    echo_pending_images(app);
+    size_t n_images = app->n_pending;
+    const size_t *ids = app->pending_images;
+    /* The user's `@` mentions: sent as a note, never as bytes —
+     * collected against the filesystem NOW (a path that vanished since
+     * it was typed is simply not annotated). */
+    NmMentionRef refs[NM_MENTION_MAX_REFS];
+    size_t n_refs =
+        nm_mention_ui_collect(app->mention, saved, refs, NM_MENTION_MAX_REFS);
+    nm_agent_note_mentions(app->agent, refs, n_refs);
+    /* Failure prints via on_state(ERROR); the session keeps the user
+     * message for the retry. */
+    nm_agent_start(app->agent, saved, ids, n_images);
+    nm_mention_refs_free(refs, n_refs);
+    pending_clear(app);
+    return tui_msg_none();
+}
+
 static void submit(NmChatApp *app, TuiCmd **cmd_out)
 {
     const char *text = tui_textinput_text(app->input);
@@ -5873,6 +5949,10 @@ static void submit(NmChatApp *app, TuiCmd **cmd_out)
     if (!text)
         text = "";
     if (!*text && app->n_pending == 0)
+        return;
+    /* Every submit path writes through the runtime: the echo flush, the
+     * transcript posts, the scheduled start-turn command. */
+    if (!app->rt)
         return;
 
     /* A send retires the picker: the popup must not outlive the line it
@@ -5899,6 +5979,16 @@ static void submit(NmChatApp *app, TuiCmd **cmd_out)
         return;
     echo_and_clear(app, saved);
 
+    /* Slash commands stay inline: their one effect is an update result
+     * (/quit's cmd_out chain), which a scheduled custom command cannot
+     * return — a command callback returns only a TuiMsg. Their replies
+     * are painted by the batch's flush like every other dispatch. */
+    if (saved[0] == '/') {
+        run_command(app, saved, cmd_out);
+        free(saved);
+        return;
+    }
+
     /* The handoff frame. Everything between here and the turn's first
      * tick can block for as long as the machine's name service takes —
      * starting a turn resolves the provider's host on THIS thread (the
@@ -5906,12 +5996,11 @@ static void submit(NmChatApp *app, TuiCmd **cmd_out)
      * before it arms the non-blocking connect), and a resolver that is
      * slow costs a few hundred milliseconds in which the composer still
      * shows the line that was just sent. So the composer's empty row and
-     * the status row's first thinking frame are painted HERE, before the
-     * send does any work: what the user sees at the moment they press
-     * Enter is decided by the paint, not by the network.
-     *
-     * A slash command is excluded: it has no turn to announce, and the
-     * command's own output is the handoff.
+     * the status row's first thinking frame are declared HERE, and the
+     * loop's bottom flush paints them BEFORE the scheduled start-turn
+     * command runs: what the user sees at the moment they press Enter
+     * is decided by the paint, not by the network. No flush here — the
+     * loop paints the batch it dispatched.
      *
      * The busy declaration is the app's own policy (spinner_follow_state
      * is how an agent state becomes an animation) and the frame is READ,
@@ -5921,37 +6010,31 @@ static void submit(NmChatApp *app, TuiCmd **cmd_out)
      * own on_state(STREAMING) re-asserts the style a moment later, which
      * the spinner model treats as a no-op; a send that fails before it
      * opens a stream goes through on_state(ERROR), which stops it. */
-    if (saved[0] != '/') {
-        spinner_follow_state(app, NM_AGENT_STREAMING);
-        app->spinner_frame = nm_spinner_frame(app->spinner, color_depth(app));
-    }
-    tui_runtime_flush(app->rt);
+    spinner_follow_state(app, NM_AGENT_STREAMING);
+    app->spinner_frame = nm_spinner_frame(app->spinner, color_depth(app));
 
-    if (saved[0] == '/') {
-        run_command(app, saved, cmd_out);
-    } else {
-        /* The images the attach could not show are echoed here (right
-         * under the user's line), then the turn is handed to the agent
-         * — which copies the ids into the session message, so the
-         * pending set is consumed whatever the send does next. */
-        echo_pending_images(app);
-        size_t n_images = app->n_pending;
-        const size_t *ids = app->pending_images;
-        /* The user's `@` mentions: sent as a note, never as bytes —
-         * collected against the filesystem NOW (a path that vanished
-         * since it was typed is simply not annotated). The input is
-         * already cleared, so the text to scan is the one saved above. */
-        NmMentionRef refs[NM_MENTION_MAX_REFS];
-        size_t n_refs = nm_mention_ui_collect(app->mention, saved, refs,
-                                              NM_MENTION_MAX_REFS);
-        nm_agent_note_mentions(app->agent, refs, n_refs);
-        /* Failure prints via on_state(ERROR); the session keeps the
-         * user message for the retry. */
-        nm_agent_start(app->agent, saved, ids, n_images);
-        nm_mention_refs_free(refs, n_refs);
-        pending_clear(app);
+    NmStartTurn *st = malloc(sizeof(*st));
+    if (!st) {
+        spinner_follow_state(app, NM_AGENT_IDLE);
+        sys_role(app, NM_SGR_ERROR, "nevermore: out of memory");
+        free(saved);
+        return;
     }
-    free(saved);
+    st->text = saved; /* owned by the command from here */
+    app->turn_seq++;
+    st->seq = app->turn_seq;
+    TuiCmd *start = tui_cmd_custom(start_turn_cb, st, start_turn_free);
+    if (!start) {
+        start_turn_free(st);
+        spinner_follow_state(app, NM_AGENT_IDLE);
+        sys_role(app, NM_SGR_ERROR, "nevermore: out of memory");
+        return;
+    }
+    /* The latch: the turn is declared NOW (app_busy) even though the
+     * command is delivered on the next mailbox round — a second Enter in
+     * the same stdin batch is a busy no-op, never a second schedule. */
+    app->turn_pending = 1;
+    tui_runtime_schedule(app->rt, start);
 }
 
 /* ---------------------------------------------------------------- */
@@ -6117,17 +6200,39 @@ static void popup_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
         *cmd_out = r.cmd;
 }
 
-/* The ONE busy predicate: a model turn in flight, or a shell command
- * running. Enter during either is the silent type-ahead no-op (D6), and
- * Escape / Ctrl+C route by which one it is (D7). */
+/* The ONE busy predicate: a model turn in flight (the agent's turn, or
+ * the scheduled start-turn command between submit and its mailbox
+ * round), or a shell command running. Enter during any of them is the
+ * silent type-ahead no-op (D6), and Escape / Ctrl+C route by which one
+ * it is (D7). */
 static int app_busy(const NmChatApp *app)
 {
     if (!app)
         return 0;
     if (nm_shell_ui_running(app->shell))
         return 1;
+    if (app->turn_pending)
+        return 1;
     NmAgentState st = nm_agent_state(app->agent);
     return st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL;
+}
+
+/* Escape / Ctrl+C in the scheduled-turn window: the submit has echoed
+ * the line and declared the handoff state, but its start-turn command
+ * has not run yet (the mailbox delivers it on the next turn). Nothing
+ * is cancellable yet — there is no stream — so the interrupt disarms
+ * the command, stops the handoff animation, and prints the cancel
+ * marker. The ruling is the MARKER, not a silent drop: the submit was
+ * declared on screen (the line echoed, the thinking row up), and a
+ * quiet withdrawal reads as a lost submit, while the marker says the
+ * user cancelled it. The disarmed command is still delivered next turn
+ * and no-ops. */
+static void cancel_pending_turn(NmChatApp *app)
+{
+    app->turn_pending = 0;
+    app->turn_cancelled_seq = app->turn_seq;
+    spinner_follow_state(app, NM_AGENT_IDLE);
+    sys_role(app, NM_SGR_TOOL, "🛑 interrupted");
 }
 
 /* Interrupt (Ctrl+C): a shell command, then a clipboard fetch, then
@@ -6149,6 +6254,10 @@ static TuiCmd *chat_interrupt(NmChatApp *app)
     NmAgentState st = nm_agent_state(app->agent);
     if (st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL) {
         nm_agent_cancel(app->agent); /* on_state(IDLE) prints the marker */
+        return NULL;
+    }
+    if (app->turn_pending) {
+        cancel_pending_turn(app);
         return NULL;
     }
     if (tui_list_popup_is_visible(app->popup)) {
@@ -6202,6 +6311,10 @@ static void handle_key(NmChatApp *app, const TuiKeyMsg *key, TuiCmd **cmd_out)
             return;
         }
         if (busy) {
+            if (app->turn_pending) {
+                cancel_pending_turn(app);
+                return;
+            }
             nm_agent_cancel(app->agent); /* on_state(IDLE) prints the marker */
             return;
         }
@@ -6483,8 +6596,7 @@ static TuiUpdateResult chat_app_update(TuiModel *model, TuiMsg msg)
          * chat_interrupt and nm_chat_app_tick_ms use — testing the enum
          * for IDLE made Ctrl+D quit exactly once: on the very first
          * prompt, before any turn had ever run. */
-        NmAgentState st = nm_agent_state(app->agent);
-        int busy = (st == NM_AGENT_STREAMING || st == NM_AGENT_RUNNING_TOOL);
+        int busy = app_busy(app);
         if (tui_list_popup_is_visible(app->popup)) {
             nm_mention_ui_close(app->mention);
             tui_list_popup_hide(app->popup);
