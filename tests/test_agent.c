@@ -2412,14 +2412,10 @@ static void test_agent_reasoning_echo_tools_scope(void)
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
 }
 
-/* A tool-call round that streamed NO trace still rides back the FIELD
- * (as an empty string). The upstream replay check tests presence, not
- * content (docs/OPENCODE-API.md §3), so `tools` must not treat "no
- * trace this round" as "omit the field" — the 2026-09-22 wire dump is
- * exactly this shape: round 1 streams a trace, round 2 answers
- * straight to a tool call, and the next request 400s unless the second
- * message carries `"reasoning_content":""`. Scripted: two tool rounds
- * (first with a trace, second without) and a final answer. */
+/* A tool-call round that streamed NO trace carries no field from the
+ * agent: the presence placeholder is an endpoint quirk (OpenCode Go's
+ * DeepSeek endpoint), not the composer's to invent. Scripted: two tool
+ * rounds (first with a trace, second without) and a final answer. */
 static void test_agent_reasoning_echo_tools_covers_traceless_round(void)
 {
     reset_capture();
@@ -2476,9 +2472,9 @@ static void test_agent_reasoning_echo_tools_covers_traceless_round(void)
     ASSERT_TRUE(strstr(g_requests[1], "\"reasoning_content\"") != NULL);
     ASSERT_TRUE(strstr(g_requests[1], "trace one") != NULL);
     /* Round 3's request replays BOTH tool rounds: round 1's trace rides
-     * back as before, and round 2 — which streamed none — still carries
-     * the field, empty. */
-    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\":\"\"") != NULL);
+     * back as before, and round 2 — which streamed none — carries no
+     * field (the placeholder is an endpoint fact, not the agent's). */
+    ASSERT_TRUE(strstr(g_requests[2], "\"reasoning_content\":\"\"") == NULL);
     ASSERT_TRUE(strstr(g_requests[2], "trace one") != NULL);
     /* The trace-less round is a tool-call message like any other: the
      * field's presence on the wire froze the mode. */
@@ -2490,6 +2486,53 @@ static void test_agent_reasoning_echo_tools_covers_traceless_round(void)
     ag_stop(s, sc.n_rounds);
     remove(FIXTURE);
     nm_config_runtime_clear(g_cfg, NM_CFG_KEY_REASONING_ECHO);
+}
+
+/* The trace-less tool-call placeholder is an endpoint fact: OpenCode Go
+ * (whose DeepSeek endpoint 400s without the field) sends
+ * `"reasoning_content":""` on a tool-call message with no echo; another
+ * provider sends nothing. Scripted: one trace-less tool round then a
+ * final answer, run once per provider. */
+static void test_agent_tool_placeholder_is_opencode_go_only(void)
+{
+    const char *sse[2] = {
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"id\":\"call_ph\",\"type\":\"function\",\"function\":"
+        "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"nope"
+        "\\\"}\"}}]}}]}\n\n"
+        "data: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"
+        "data: [DONE]\n\n"
+    };
+    const char *names[2] = { "opencode:go", "ollama:local" };
+    for (int k = 0; k < 2; k++) {
+        reset_capture();
+        NmTsServer *s = ag_start(sse, 2);
+        ASSERT_NOT_NULL(s);
+        char base[64];
+        snprintf(base, sizeof(base), "http://127.0.0.1:%d/v1",
+                 nm_ts_port(s));
+        const NmProvider *p = nm_provider_by_name(names[k]);
+        ASSERT_NOT_NULL(p);
+        NmToolset *tools = nm_toolset_new_defaults();
+        NmAgent *agent = nm_agent_new(p, "test-model", tools, NULL);
+        nm_agent_set_endpoint(agent, base, NULL);
+        nm_agent_on_delta(agent, cap_delta);
+        nm_agent_on_tool(agent, cap_tool);
+        nm_agent_on_state(agent, cap_state);
+
+        nm_agent_start(agent, "go", NULL, 0);
+        ASSERT_EQ(agent_drive(s, agent, 2000), 0);
+        ag_take(s);
+        ASSERT_EQ(nm_agent_state(agent), NM_AGENT_DONE);
+        ASSERT_EQ(g_n_requests >= 2, 1);
+        int has = strstr(g_requests[1], "\"reasoning_content\":\"\"") != NULL;
+        ASSERT_EQ(has, k == 0 ? 1 : 0);
+
+        nm_agent_free(agent);
+        nm_toolset_free(tools);
+        ag_stop(s, 2);
+    }
 }
 
 /* Nothing has ridden the wire yet, so nothing is frozen: the mode
@@ -2747,10 +2790,10 @@ static void test_agent_reasoning_echo_turn_scope(void)
     ASSERT_TRUE(memcmp(m1, m2, (size_t)(end1 + 1 - m1) - 1) == 0);
 
     /* Request 3 (turn 2's tool round; turn 1 is now OLDER): the old
-     * tool-call message keeps the field as "" and the old answer loses
-     * its field entirely — the strip, and nothing else changed. */
+     * tool-call message loses its field and the old answer loses its
+     * field entirely — the strip, and nothing else changed. */
     ASSERT_TRUE(strstr(g_requests[2], "the quick brown fox") != NULL);
-    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 1);
+    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 0);
     ASSERT_TRUE(strstr(g_requests[2], "call trace one") == NULL);
     ASSERT_TRUE(strstr(g_requests[2], "answer trace one") == NULL);
 
@@ -2758,7 +2801,7 @@ static void test_agent_reasoning_echo_turn_scope(void)
      * stays stripped. */
     ASSERT_TRUE(strstr(g_requests[3], "call trace two") != NULL);
     ASSERT_TRUE(strstr(g_text, "answer two") != NULL);
-    ASSERT_EQ(count_substr(g_requests[3], "\"reasoning_content\":\"\""), 1);
+    ASSERT_EQ(count_substr(g_requests[3], "\"reasoning_content\":\"\""), 0);
     ASSERT_TRUE(strstr(g_requests[3], "call trace one") == NULL);
     ASSERT_TRUE(strstr(g_requests[3], "answer trace one") == NULL);
     /* And request 4's messages extend request 3's byte-for-byte: the
@@ -2915,8 +2958,8 @@ static void test_agent_reasoning_echo_turn_interrupted_turn(void)
     ASSERT_EQ(nm_agent_state(agent), NM_AGENT_IDLE);
 
     /* The next turn: the interrupted turn's messages are older, so the
-     * request strips their trace and keeps the presence placeholder —
-     * exactly the shape of an ordinary old turn. Nothing special. */
+     * request strips their trace — exactly the shape of an ordinary old
+     * turn. Nothing special. */
     ASSERT_EQ(nm_agent_start(agent, "carry on", NULL, 0), 0);
     ASSERT_EQ(agent_drive(s, agent, 2000), 0);
     ag_take(s);
@@ -2926,7 +2969,7 @@ static void test_agent_reasoning_echo_turn_interrupted_turn(void)
     ASSERT_TRUE(strstr(g_requests[1], "carry on") != NULL);
     ASSERT_TRUE(strstr(g_requests[1], "\"tool_call_id\":\"call_ix\"") != NULL);
     ASSERT_TRUE(strstr(g_requests[1], "interrupted trace") == NULL);
-    ASSERT_EQ(count_substr(g_requests[1], "\"reasoning_content\":\"\""), 1);
+    ASSERT_EQ(count_substr(g_requests[1], "\"reasoning_content\":\"\""), 0);
 
     nm_agent_free(agent);
     nm_toolset_free(tools);
@@ -3004,7 +3047,7 @@ static void test_agent_reasoning_echo_turn_freezes_once_sent(void)
      * frozen mode. */
     ASSERT_TRUE(strstr(g_requests[2], "latch trace") == NULL);
     ASSERT_TRUE(strstr(g_requests[2], "answer trace one") == NULL);
-    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 1);
+    ASSERT_EQ(count_substr(g_requests[2], "\"reasoning_content\":\"\""), 0);
     ASSERT_EQ(nm_agent_reasoning_echo(agent), NM_REASONING_ECHO_TURN);
     ASSERT_EQ(nm_agent_reasoning_echo_frozen(agent), 1);
 
@@ -7550,6 +7593,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_agent_reasoning_echo_user_overrides_the_default);
     RUN_TEST(test_agent_reasoning_echo_tools_scope);
     RUN_TEST(test_agent_reasoning_echo_tools_covers_traceless_round);
+    RUN_TEST(test_agent_tool_placeholder_is_opencode_go_only);
     RUN_TEST(test_agent_reasoning_echo_turn_scope);
     RUN_TEST(test_agent_reasoning_echo_turn_boundary_is_real_message);
     RUN_TEST(test_agent_reasoning_echo_turn_interrupted_turn);

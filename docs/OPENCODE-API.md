@@ -350,8 +350,12 @@ lands on `deepseek` (roughly half the attempts during this probe).
 Echoing is validation-safe everywhere probed: the tolerant endpoints
 and this one accept the field wherever it is present, including on
 plain assistant messages, and an empty string is enough for a round
-whose trace the client did not keep. Nevermore echoes the trace back by
-default (`all` — every assistant message with one), so this route's
+whose trace the client did not keep. Nevermore's `opencode:go` endpoint
+sets the tool-call presence placeholder
+(`NmOpenaiEndpoint.tool_reasoning_placeholder`) so a trace-less tool-call
+message still carries `"reasoning_content":""`. Nevermore echoes the
+trace back by default (`all` — every assistant message with one), so
+this route's
 requirement is met without the user knowing anything about it. It is
 granular — `off` / `tools` / `turn` / `all` — and the store's
 `reasoning_echo` key, `$NEVERMORE_REASONING_ECHO`, or
@@ -389,6 +393,19 @@ Spot-checked again 2026-12-05: three replays of the baseline shape
 200/200/200. `x-opencode-endpoint-id` is still absent; a new
 `x-zen-model` reply header names the model id — the model, not the
 upstream, so endpoint attribution is as impossible as it was.
+
+**Trace-form echo probe (2026-12-28).** Go's chat-completions routes
+return `reasoning_content` only — no `reasoning_details` array — on the
+models probed (`deepseek-v4.1-flash`, `kimi-k3.2-flash`, `minimax-m4`,
+`glm-5.3`, `glm-5.4`). Replaying the trace as `reasoning_content`
+restored a token held only in turn 1's reasoning on kimi-k3.2-flash,
+minimax-m4 and glm-5.3 (both question phrasings answered the stored
+token; with none they did not); the `reasoning` alias did not restore
+it on minimax-m4/glm-5.3, so `reasoning_content` is the field this wire
+reads. DeepSeek v4.1-flash did not restore it under either field, on a
+plain answer replay or a tool-call replay. Nevermore sends the trace as
+`reasoning_content` for trace-form messages; a message carrying a
+`reasoning_details` carrier never also carries `reasoning_content`.
 
 ### Endpoint variants (Zen, per the docs' endpoint table)
 

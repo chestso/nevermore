@@ -101,12 +101,16 @@ static void opencode_chat_endpoint(const NmProvider *p,
                                    NmRequestHeader hdrs[NM_EXTRA_HEADERS_MAX],
                                    NmOpenaiEndpoint *ep)
 {
-    (void)p;
     opencode_session_header(opencode_conv_for(req), hdrs);
     ep->auth_header = "Bearer %s";
     ep->api_key = api_key;
     ep->extra_headers = hdrs;
     ep->n_extra_headers = 1;
+    /* Go's DeepSeek endpoint 400s a tool-call turn replayed without
+     * reasoning_content; the empty placeholder satisfies the check
+     * (docs/OPENCODE-API.md §3). Go only: Zen has no such requirement. */
+    if (p && p->id == NM_PROVIDER_OPENCODE)
+        ep->tool_reasoning_placeholder = 1;
     /* Reasoning effort rides the top-level field — the object shape
      * is REJECTED by Go (probed 2026-11-07), so TOP is the only
      * shape either tier speaks. */

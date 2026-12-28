@@ -181,14 +181,21 @@ static char *compose_body(const NmOpenaiEndpoint *ep,
          * assistant message with a trace; `all` by default — see
          * nm_agent_reasoning_echo). The client serializes what it was
          * handed, nothing more. NULL omits the field; a non-NULL
-         * string emits it, and "" is a deliberate empty string (the
-         * presence is what DeepSeek's thinking-mode replay check
-         * demands on a tool-call round whose trace was never
-         * streamed — observed on opencode:go, docs/OPENCODE-API.md
-         * §3; elsewhere it is inert documentation of the thinking). */
+         * string emits it, and "" is a deliberate empty string. */
         if (req->messages[i].reasoning)
             nm_json_set(m, "reasoning_content",
                         nm_json_new_string(req->messages[i].reasoning));
+        else if (ep->tool_reasoning_placeholder &&
+                 req->messages[i].tool_calls_json &&
+                 *req->messages[i].tool_calls_json &&
+                 !(req->messages[i].reasoning_details_json &&
+                   *req->messages[i].reasoning_details_json)) {
+            /* The endpoint's presence placeholder: a tool-call message
+             * with no echo still carries the field ("" satisfies
+             * DeepSeek's thinking-mode replay check, docs/OPENCODE-API.md
+             * §3). Another provider never sees it. */
+            nm_json_set(m, "reasoning_content", nm_json_new_string(""));
+        }
         /* Reasoning details echo-back: an assistant message may carry
          * its round's reasoning_details[] array as pre-serialized JSON
          * (the thought signature — see provider.h's NmMessage field).

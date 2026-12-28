@@ -1669,12 +1669,12 @@ static void chat_failure(NmAgent *a, const NmChatResult *r, char *out,
  * older tool-call traces `tools` keeps, and adds active-turn answers
  * `tools` omits); `all` is a superset of both. */
 /* The trace (the session's `reasoning_content` text, NULL when the
- * round streamed none). A tool-call message always carries the field
- * under tools/turn/all — the round's trace, or "" when there was
- * none — because the replay check tests the field's PRESENCE, not its
- * content (docs/OPENCODE-API.md §3). `turn`'s one strip is an older
- * turn: the placeholder stays (presence), the text does not. A plain
- * answer echoes its trace only under turn/all, only when it has one. */
+ * round streamed none). A message echoes its trace only when it has
+ * one: a trace-less tool-call round's presence placeholder is an
+ * endpoint quirk (NmOpenaiEndpoint.tool_reasoning_placeholder), not the
+ * agent's to invent. `turn`'s one strip is an older turn: the field is
+ * dropped, the bytes with it. A plain answer echoes its trace only
+ * under turn/all, only when it has one. */
 static const char *echo_trace(NmReasoningEcho mode, int calls, int in_turn,
                               const char *trace)
 {
@@ -1682,8 +1682,8 @@ static const char *echo_trace(NmReasoningEcho mode, int calls, int in_turn,
         return NULL;
     if (calls) {
         if (mode == NM_REASONING_ECHO_TURN && !in_turn)
-            return ""; /* the strip: presence without the bytes */
-        return (trace && *trace) ? trace : "";
+            return NULL; /* the strip */
+        return (trace && *trace) ? trace : NULL;
     }
     /* A plain answer echoes its trace only when the mode keeps
      * answers AND the message is in the active turn: `all` keeps

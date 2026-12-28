@@ -692,10 +692,11 @@ Rules:
   `{"type":"reasoning.text","text":…,"format":"unknown"}`) are kept in the
   session but never sent — the model does not need them, and replaying them on
   older assistant messages trips an upstream token-boundary newline artifact
-  (2026-12-21 wire, `deepseek/deepseek-v4.1-flash-1214` on Fireworks). The
-  trace echo differs by design: under `tools`/`all` a tool-call message sends
-  `"reasoning_content":""` even with no trace, because upstream replay checks
-  test the field's presence.
+  (2026-12-21 wire, `deepseek/deepseek-v4.1-flash-1214` on Fireworks).
+  The trace-less presence placeholder is an ENDPOINT fact, not a composer
+  decision: `NmOpenaiEndpoint.tool_reasoning_placeholder` (set for
+  `opencode:go` only) makes the client emit `"reasoning_content":""` on an
+  assistant tool-call message with no echo; another provider sends nothing.
 - **Each knob freezes separately** once a request has actually carried its field
   (`nm_agent_reasoning_echo_frozen`). A prefix that gains or loses either field
   is a different prefix, so a mid-chat change would throw the prompt cache away
