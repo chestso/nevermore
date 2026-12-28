@@ -54,7 +54,9 @@ at its root (refactor the types and seams), not by patching around it.
   provider's prompt cache keys on. Anything that would alter earlier bytes
   mid-chat (the system prompt, the reasoning echo fields, an image's text
   marker) is either frozen once, resolved while the prefix is cold, or
-  appended at the end of the session. The cache is now
+  appended at the end of the session. Capture, not reference: an attached image
+  is read once and frozen into the session, so editing the file later cannot
+  change what the model was sent. The cache is now
   REQUESTED on the Anthropic family (docs/OPENROUTER-API.md §10), so the
   guarantee is load-bearing on the bill and not only on the wire: a byte that
   drifts is a paid-for cache miss.
@@ -1638,9 +1640,11 @@ it may ever hold, material only), and nevermore owns two records — the
 **session** (`session.h`, the wire conversation, which rides every request) and
 the **transcript** (`transcript.h`, the recording of everything that happens
 interactively: submissions, agent runs, system lines, tool panels, images,
-notices, `!` shell output). chat_app does not own transcript mechanics: it
-owns a nacre `TuiTranscript` and posts stream messages; nacre is the only
-caller of `tui_runtime_transcript_write`.
+notices, `!` shell output). The words name only those records: the session is
+the wire, the transcript is nevermore's record, and what the terminal retains
+and scrolls is its scrollback, never ours. chat_app does not own transcript
+mechanics: it owns a nacre `TuiTranscript` and posts stream messages; nacre is
+the only caller of `tui_runtime_transcript_write`.
 
 The record is fed at the funnels, in the same breath as their posts (the
 append rule, `transcript.h`): nacre freezes units in post order, so the

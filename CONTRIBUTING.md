@@ -41,7 +41,27 @@ Commits are `scope: lowercase summary`, one behavior each.
   with `tui_text_fit`: a printf field width counts bytes, so `%-16s` on a cell
   carrying `·` shifts every row that has a tag.
 - **Never name a file that does not ship.** A commit message, doc or comment
-  pointing at an untracked path dangles for every other checkout.
+  pointing at an untracked path dangles for every other checkout. Describe what
+  the commit does to the tree, not the state of a working copy: no "the file
+  was missing from git" or "the local exclude hid it". Check before committing:
+
+  ```sh
+  git status --ignored --porcelain   # everything a reference could name
+  git grep -n "docs/"                # references in code and documents
+  ```
+
+- **Keep machine-local agent tooling out of the repository.** The `AGENTS.md`
+  _format_ is nevermore's product and appears throughout the docs and code on
+  purpose; a checkout's local agent configuration is not. No `CLAUDE.md`,
+  `.claude/`, `.crush/`, `crush.json`, `.crushignore`, `opencode.jsonc`,
+  `.cursor*`, `.aider*`, `.cline*`, `.windsurf*`, `.copilot*`, `.mcp*`,
+  `memory-bank/` in the tree, `.gitignore` or history — they belong in the
+  machine-local `.git/info/exclude`. When one turns up, remove it from both the
+  tree and the log.
+- **`TODO.md` holds open work only.** A landed item leaves it: its durable half
+  moves to the owning document (`CONTRIBUTING.md`, `ARCHITECTURE.md`,
+  `docs/`), and the rest belongs to git history. Gate numbers, push statuses
+  and per-commit narratives are diary, not items.
 - **Docs move with behavior.** A changed key, protocol or rule updates the
   document that owns it — `README.md`, `ARCHITECTURE.md`, `docs/*-API.md` or the
   user guide under `docs/` — in the same commit.
@@ -186,8 +206,12 @@ workflow tests its installer against the bundle it built with a `file://`
 download base (`scripts/ci-test-install.{sh,ps1}`).
 
 - Push master, see it green, THEN tag: a red required job skips the release.
-- Notes go on afterwards with `gh release edit`, one line per paragraph and per
-  bullet (a release body renders newlines as hard breaks).
+- Notes go on afterwards with `gh release edit <tag> -R chestso/nevermore
+  --notes-file notes.md`, one line per paragraph and per bullet (a release body
+  renders newlines as hard breaks).
+- The Windows portable bundle is packed from the wine cross tree
+  (`make -C build-rel dist-portable DIST_TARGET=windows`); after unzipping it,
+  `wine nevermore-*/nevermore.exe --version` proves self-containment.
 - Codeberg mirrors master and tags but has no CI and no release automation: a
   tag there never releases.
 
