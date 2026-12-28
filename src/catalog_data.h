@@ -14,7 +14,7 @@
 
 #include "provider.h"
 
-/* openrouter: 399 models.
+/* openrouter: 402 models.
  * Source: GET https://openrouter.ai/api/v1/models?limit=1000
  */
 static const NmModel nm_catalog_openrouter[] = {
@@ -70,6 +70,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "deepseek/deepseek-v3.1-terminus", "DeepSeek: DeepSeek V3.1 Terminus", 0, 0, 163840, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "deepseek/deepseek-v3.2", "DeepSeek: DeepSeek V3.2", 0, 0, 163840, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "deepseek/deepseek-v3.2-exp", "DeepSeek: DeepSeek V3.2 Exp", 0, 0, 163840, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
+    { "deepseek/deepseek-v3.2:tee", "DeepSeek: DeepSeek V3.2 (TEE)", 0, 0, 163840, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "deepseek/deepseek-v4-flash", "DeepSeek: DeepSeek V4 Flash 0423", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "deepseek/deepseek-v4-flash-0731", "DeepSeek: DeepSeek V4 Flash 0731", 0, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "deepseek/deepseek-v4-flash-vision-exp", "DeepSeek: DeepSeek V4 Flash Vision Exp", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
@@ -145,6 +146,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "meta/muse-ember", "Meta: Muse Ember", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "meta/muse-ember-1.1", "Meta: Muse Ember 1.1", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "meta/muse-glimmer-1.5", "Meta: Muse Glimmer 1.5", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
+    { "meta/muse-glimmer-1.5:tee", "Meta: Muse Glimmer 1.5 (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "meta/muse-glimmer-30b", "Meta: Muse Glimmer 30B", 1, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "meta/muse-spark-1.1", "Meta: Muse Spark 1.1", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "meta/muse-spark-1.2", "Meta: Muse Spark 1.2", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
@@ -167,6 +169,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "mistralai/mistral-large-4-0", "Mistral: Mistral Large 4", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-medium-3-5", "Mistral: Mistral Medium 3.5", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-nemo", "Mistral: Mistral Nemo", 0, 0, 131072, 1, NULL, NULL },
+    { "mistralai/mistral-nemo:tee", "Mistral: Mistral Nemo (TEE)", 0, 0, 131072, 1, NULL, NULL },
     { "mistralai/mistral-small-24b-instruct-2501", "Mistral: Mistral Small 3", 0, 0, 32768, -1, NULL, NULL },
     { "mistralai/mistral-small-2603", "Mistral: Mistral Small 4", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", "high" },
     { "mistralai/mistral-small-3.1-24b-instruct", "Mistral: Mistral Small 3.1 24B", 1, 0, 128000, 1, NULL, NULL },
@@ -180,7 +183,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3.1-pro:tee", "MoonshotAI: Kimi K3.1 Pro (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "moonshotai/kimi-k3.2-flash", "MoonshotAI: Kimi K3.2 Flash", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
-    { "moonshotai/kimi-k3:tee", "MoonshotAI: Kimi K3 (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "morph/morph-v3-fast", "Morph: Morph V3 Fast", 0, 0, 262144, -1, NULL, NULL },
     { "morph/morph-v3-large", "Morph: Morph V3 Large", 0, 0, 262144, -1, NULL, NULL },
     { "motif-technologies/motif-3", "Motif Technologies: Motif 3", 0, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -249,6 +251,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "openai/gpt-audio-mini", "OpenAI: GPT Audio Mini", 0, 0, 128000, 1, NULL, NULL },
     { "openai/gpt-chat-latest", "OpenAI: GPT Chat Latest", 1, 0, 400000, 1, NULL, NULL },
     { "openai/gpt-oss-120b", "OpenAI: gpt-oss-120b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
+    { "openai/gpt-oss-120b:tee", "OpenAI: gpt-oss-120b (TEE)", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-oss-20b", "OpenAI: gpt-oss-20b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "openai/gpt-oss-safeguard-20b", "OpenAI: gpt-oss-safeguard-20b", 0, 0, 131072, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "openrouter/auto", "Auto Router", 1, 1, 2000000, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -289,6 +292,7 @@ static const NmModel nm_catalog_openrouter[] = {
     { "qwen/qwen3-next-80b-a3b-instruct", "Qwen: Qwen3 Next 80B A3B Instruct", 0, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-vl-235b-a22b-instruct", "Qwen: Qwen3 VL 235B A22B Instruct", 1, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-vl-30b-a3b-instruct", "Qwen: Qwen3 VL 30B A3B Instruct", 1, 0, 262144, 1, NULL, NULL },
+    { "qwen/qwen3-vl-30b-a3b-instruct:tee", "Qwen: Qwen3 VL 30B A3B Instruct (TEE)", 1, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3-vl-8b-instruct", "Qwen: Qwen3 VL 8B Instruct", 1, 0, 262144, 1, NULL, NULL },
     { "qwen/qwen3.5-122b-a10b", "Qwen: Qwen3.5-122B-A10B", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
     { "qwen/qwen3.5-27b", "Qwen: Qwen3.5-27B", 1, 0, 262144, 1, "none|minimal|low|medium|high|xhigh|max", NULL },
@@ -401,7 +405,6 @@ static const NmModel nm_catalog_openrouter[] = {
     { "~google/gemini-neon-latest", "Google: Gemini Neon Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "~google/gemini-pro-latest", "Google: Gemini Pro Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
     { "~moonshotai/kimi-latest", "MoonshotAI: Kimi Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
-    { "~moonshotai/kimi-latest:tee", "MoonshotAI: Kimi Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~moonshotai/kimi-pro-latest", "MoonshotAI: Kimi Pro Latest", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~moonshotai/kimi-pro-latest:tee", "MoonshotAI: Kimi Pro Latest (TEE)", 1, 0, 1048576, 1, "none|minimal|low|medium|high|xhigh|max", "max" },
     { "~openai/gpt-astra-latest", "OpenAI: GPT Astra Latest", 1, 0, 1050000, 1, "none|minimal|low|medium|high|xhigh|max", "medium" },
